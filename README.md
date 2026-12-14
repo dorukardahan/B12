@@ -605,6 +605,13 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.85.0 (2026-12-14)
+
+- Search groups near-identical results without deleting memories. Similar new memories stay separate by default.
+- SessionStart reports health issues and can backfill missing embeddings in the background.
+- Nightly consolidation limits deduplication and keeps memory text out of its automatic report.
+- The installer and package now support Sentence Transformers 6. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.84.0 (2026-10-22)
 
 - Codex searches B12 only for missing cross-session history or an explicit memory request; the hooks own session start and end.
