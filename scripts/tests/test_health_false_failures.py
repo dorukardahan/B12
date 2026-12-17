@@ -50,7 +50,7 @@ def test_b12_hook_outside_the_hook_dir_still_fails(home):
 def _agy(monkeypatch, home, outputs):
     stage = home / ".B12" / "antigravity-plugin" / "b12"
     stage.mkdir(parents=True)
-    for name in ("plugin.json", "mcp_config.json", "hooks.json"):
+    for name in ("plugin.json", "hooks.json"):
         (stage / name).write_text("{}")
     monkeypatch.setattr(H.shutil, "which", lambda name: "/bin/agy")
     calls = []
@@ -64,13 +64,20 @@ def _agy(monkeypatch, home, outputs):
     return calls
 
 
-B12 = {"name": "b12", "enabled": True, "mcpServers": ["B12"], "hooks": ["b12-memory"]}
+B12 = {"name": "b12", "enabled": True, "mcpServers": [], "hooks": ["b12-memory"]}
 
 
 def test_agy_json_list_is_understood(home, monkeypatch):
     _agy(monkeypatch, home, {"plugin list --json": (0, json.dumps([B12]))})
     ok, detail = H._antigravity_plugin_loadable()
     assert ok, detail
+
+
+def test_b12_plugin_with_duplicate_mcp_server_is_reported(home, monkeypatch):
+    dup = dict(B12, mcpServers=["B12"])
+    _agy(monkeypatch, home, {"plugin list --json": (0, json.dumps([dup]))})
+    ok, detail = H._antigravity_plugin_loadable()
+    assert not ok and "b12_B12" in detail
 
 
 def test_a_second_enabled_b12_plugin_is_reported(home, monkeypatch):

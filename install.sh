@@ -1863,14 +1863,19 @@ verify_antigravity() {
     errors=$((errors + 1))
   fi
 
-  if [ -f "$STAGE_DIR/plugin.json" ] && [ -f "$STAGE_DIR/mcp_config.json" ] && [ -f "$STAGE_DIR/hooks.json" ]; then
+  if [ -f "$STAGE_DIR/plugin.json" ] && [ -f "$STAGE_DIR/hooks.json" ] && [ ! -f "$STAGE_DIR/mcp_config.json" ]; then
     info "Verify: Antigravity plugin structure present at $STAGE_DIR"
   else
-    warn "Verify: Antigravity plugin structure incomplete at $STAGE_DIR"
+    warn "Verify: Antigravity plugin structure incomplete or has duplicate mcp_config.json at $STAGE_DIR"
     errors=$((errors + 1))
   fi
 
-  if command -v agy >/dev/null 2>&1 && agy plugin list 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert any(x.get("name") == "b12" for x in d.get("imports", []))' 2>/dev/null; then
+  if command -v agy >/dev/null 2>&1 && (agy plugin list --json 2>/dev/null || agy plugin list 2>/dev/null) | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+items = d if isinstance(d, list) else (d.get("imports", []) if isinstance(d, dict) else [])
+assert any(isinstance(x, dict) and x.get("name") == "b12" for x in items)
+' 2>/dev/null; then
     info "Verify: B12 Antigravity plugin is installed"
   else
     warn "Verify: B12 Antigravity plugin is not listed as installed"

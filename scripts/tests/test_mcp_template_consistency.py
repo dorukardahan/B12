@@ -55,7 +55,6 @@ def test_all_mcp_templates_consistent(validator):
                      for p, issues in drift.items())
     )
     assert ".mcp.json" in results
-    assert "plugins/antigravity/b12/mcp_config.json" in results
     assert ".grok/plugins-available/b12/.mcp.json" in results
 
 

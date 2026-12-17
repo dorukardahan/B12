@@ -172,11 +172,10 @@ def test_invalid_input_and_missing_hooks_are_safe_json(tmp_path: Path):
 def test_antigravity_plugin_template_structure_and_privacy_safe_paths():
     plugin = ROOT / "plugins" / "antigravity" / "b12"
     assert (plugin / "plugin.json").exists()
-    assert (plugin / "mcp_config.json").exists()
+    assert not (plugin / "mcp_config.json").exists()
     assert (plugin / "hooks.json").exists()
-    mcp = json.loads((plugin / "mcp_config.json").read_text())
-    assert mcp["mcpServers"]["B12"]["command"] == "python3"
-    assert "mcpServers" in mcp
+    rule_text = (plugin / "rules" / "b12-memory.md").read_text()
+    assert "trigger: always_on" in rule_text
     manifest = json.loads((plugin / "plugin.json").read_text())
     assert manifest["$schema"] == "https://antigravity.google/schemas/v1/plugin.json"
     assert set(manifest) == {"$schema", "name", "description"}
@@ -205,6 +204,7 @@ def test_antigravity_config_merge_preserves_existing_servers(tmp_path: Path):
 
     dest = tmp_path / "plugin"
     stage_plugin(ROOT, dest, "/venv/bin/python3", "/repo/scripts/b12_mcp_server.py", "/repo/scripts/antigravity_hook_adapter.py")
+    assert not (dest / "mcp_config.json").exists()
     staged_hooks = json.loads((dest / "hooks.json").read_text())["b12-memory"]
     assert "PreInvocation" in staged_hooks
     assert "/venv/bin/python3" in staged_hooks["PreInvocation"][0]["command"]
@@ -431,5 +431,6 @@ def test_installer_antigravity_flag_installs_plugin_in_isolated_home(tmp_path: P
     assert proc.returncode == 0, proc.stdout + proc.stderr
     config = json.loads((home / ".gemini" / "config" / "mcp_config.json").read_text())
     assert "B12" in config["mcpServers"]
+    assert not (home / ".B12" / "antigravity-plugin" / "b12" / "mcp_config.json").exists()
     hooks = json.loads((home / ".B12" / "antigravity-plugin" / "b12" / "hooks.json").read_text())
     assert hooks["b12-memory"]["PostToolUse"][0]["matcher"] == "*"
