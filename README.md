@@ -217,7 +217,7 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 - **Health report** — comprehensive weekly report with health score, trends, and recommendations
 - **Porter stemming search** — `memory_fts_stemmed` table matches word variants ("running" → "run")
 - **MCP resources** — `b12://` URIs for protocol-standard context access (stats, profile, health)
-- **Antigravity CLI plugin** — native plugin layout (`plugin.json`, `mcp_config.json`, `hooks.json`, `rules/`) with Antigravity-specific hook adapters for PreInvocation, PostToolUse, and Stop. Installer stages a runtime copy under `~/.B12/antigravity-plugin/b12/` so hook/MCP commands contain absolute executable paths without committing private paths, then installs it with `agy plugin install`.
+- **Antigravity CLI plugin** — native plugin layout (`plugin.json`, `hooks.json`, `rules/`) with Antigravity-specific hook adapters for PreInvocation, PostToolUse, and Stop, paired with a single global `B12` MCP entry in `~/.gemini/config/mcp_config.json` (avoiding duplicate `b12_B12` server registration). Installer stages a runtime copy under `~/.B12/antigravity-plugin/b12/` so hook commands contain absolute executable paths without committing private paths, then installs it with `agy plugin install`.
 - **Gemini CLI hooks** — legacy Gemini CLI adapter scripts remain available for Standard/Enterprise/Cloud or paid API-key Gemini CLI users; `--gemini` is not repointed to Antigravity.
 - **LoCoMo benchmark** — retrieval quality evaluation with MRR, NDCG, and regression detection
 - **Multi-setup support** — works across `.claude`, `.claude-work`, etc. with shared database

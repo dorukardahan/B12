@@ -400,9 +400,10 @@ Nobody runs a health check by hand, so when the snapshot is an hour old SessionS
 `plugins/antigravity/b12/` is the native Antigravity package template. `install.sh --antigravity` stages it to `~/.B12/antigravity-plugin/b12/` with runtime absolute paths, installs that bundle through `agy plugin install`, and registers B12's stdio MCP server in Antigravity's global `~/.gemini/config/mcp_config.json` shape:
 
 - **`plugin.json`**: plugin metadata.
-- **`mcp_config.json`**: `mcpServers.B12.command,args,env` for the local B12 stdio server.
 - **`hooks.json`**: Antigravity-native `PreInvocation`, `PostToolUse`, and `Stop` commands.
-- **`rules/`**: B12 memory-use guidance for Antigravity.
+- **`rules/`**: B12 memory-use guidance for Antigravity (`trigger: always_on`).
+
+The `B12` stdio MCP server is registered once in `~/.gemini/config/mcp_config.json` (not duplicated inside the plugin bundle) so Antigravity exposes a single `B12` server rather than both `B12` and `b12_B12`.
 
 `scripts/antigravity_hook_adapter.py` implements Antigravity's hook contracts directly, not by renaming Gemini adapters:
 

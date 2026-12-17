@@ -76,7 +76,12 @@ def stage_plugin(repo_root: Path, dest: Path, venv_python: str, server_script: s
         shutil.rmtree(dest)
     shutil.copytree(src, dest)
 
-    write_json(dest / "mcp_config.json", {"mcpServers": {"B12": b12_mcp_server(venv_python, server_script)}})
+    # B12's MCP server is registered once in ~/.gemini/config/mcp_config.json.
+    # Shipping mcp_config.json inside the plugin too causes Antigravity to load
+    # both `B12` (global) and `b12_B12` (plugin-namespaced) simultaneously.
+    stale_plugin_mcp = dest / "mcp_config.json"
+    if stale_plugin_mcp.exists():
+        stale_plugin_mcp.unlink()
     command = f"{shlex.quote(venv_python)} {shlex.quote(hook_adapter)}"
     write_json(
         dest / "hooks.json",

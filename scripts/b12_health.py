@@ -855,7 +855,7 @@ def _opencode_plugin_loadable(opencode_dir: Path) -> tuple[bool, str]:
 def _antigravity_plugin_loadable() -> tuple[bool, str]:
     """Verify the staged Antigravity plugin is installed, not just its MCP entry."""
     stage_dir = _HOME / ".B12" / "antigravity-plugin" / "b12"
-    required = ("plugin.json", "mcp_config.json", "hooks.json")
+    required = ("plugin.json", "hooks.json")
     missing = [name for name in required if not (stage_dir / name).is_file()]
     if missing:
         return False, f"plugin structure incomplete: missing {', '.join(missing)}"
@@ -888,10 +888,16 @@ def _antigravity_plugin_loadable() -> tuple[bool, str]:
     if not any(item.get("name") == "b12" for item in items):
         return False, "B12 Antigravity plugin is not listed as installed"
     extra = [item.get("name") for item in items if item.get("name") != "b12"
-             and item.get("enabled", True) and "B12" in (item.get("mcpServers") or [])]
+             and item.get("enabled", True)
+             and ("B12" in (item.get("mcpServers") or [])
+                  or "b12-memory" in (item.get("hooks") or []))]
     if extra:
         return False, (f"B12 is also enabled as {', '.join(map(str, extra))}, so its hooks and MCP "
                        f"server load twice; remove the extra directory from ~/.gemini/config/plugins/")
+    b12_item = next((item for item in items if item.get("name") == "b12"), {})
+    if b12_item.get("enabled", True) and "B12" in (b12_item.get("mcpServers") or []):
+        return False, ("b12 plugin also defines mcpServers.B12 while ~/.gemini/config/mcp_config.json "
+                       "registers B12, causing duplicate B12 and b12_B12 servers; rerun ./install.sh --antigravity")
     return True, f"plugin installed: {stage_dir}"
 
 

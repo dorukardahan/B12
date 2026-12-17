@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: "B12 persistent cross-session memory usage rules for Antigravity"
+---
+
 # B12 memory rules for Antigravity
 
 - Use the B12 MCP tools when the user asks about prior decisions, lessons, project context, or cross-session memory.
