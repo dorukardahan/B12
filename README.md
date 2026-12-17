@@ -605,6 +605,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.85.1 (2026-12-17)
+
+- Antigravity CLI installs a single global `B12` MCP server while the `b12` plugin provides hooks and `trigger: always_on` rules, avoiding duplicate `B12` / `b12_B12` servers; health checks and `install.sh` now validate hooks-only plugins and `agy plugin list --json`. See [CHANGELOG.md](CHANGELOG.md) for full details.
+
 ### v11.85.0 (2026-12-14)
 
 - Search groups near-identical results without deleting memories. Similar new memories stay separate by default.
