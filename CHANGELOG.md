@@ -2,6 +2,16 @@
 
 All notable changes to B12 are documented in this file.
 
+## [v11.85.1] — 2026-12-17
+
+Cleaner Antigravity CLI installation with a single B12 MCP server and valid plugin rule frontmatter.
+
+### Fixed
+- `install.sh --antigravity` and `antigravity_install.py` no longer ship a duplicate `mcp_config.json` inside the staged `b12` plugin bundle. Antigravity now registers a single global `B12` MCP server in `~/.gemini/config/mcp_config.json` while the plugin provides `hooks.json` and `rules/`, eliminating duplicate `B12` and `b12_B12` server registration.
+- `plugins/antigravity/b12/rules/b12-memory.md` now includes the required `trigger: always_on` YAML frontmatter so Antigravity loads the rule and `agy plugin validate` passes.
+- `b12_health.py` accepts hooks-only Antigravity plugins, flags stale `b12` plugins that still declare a duplicate `mcpServers.B12` entry, and continues to catch duplicate `b12-memory` plugins.
+- `install.sh` `verify_antigravity` parses `agy plugin list --json` (Antigravity CLI 1.5+ list output) with fallback to the legacy `agy plugin list` JSON shape.
+
 ## [v11.85.0] — 2026-12-14
 
 More varied search results, safer memory storage, and health warnings at session start.
