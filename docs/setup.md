@@ -108,7 +108,7 @@ B12 uses a dedicated venv to avoid conflicts with your system Python:
 
 ```bash
 python3 -m venv ~/.local/b12-venv
-~/.local/b12-venv/bin/pip install mcp sentence-transformers sqlite-vec
+~/.local/b12-venv/bin/pip install 'mcp>=1.0,<2' 'sentence-transformers>=2.2,<7' 'sqlite-vec>=0.1,<0.2' 'fsrs>=6,<7'
 ```
 
 Verify the installation:
