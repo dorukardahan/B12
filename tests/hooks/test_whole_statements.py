@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -112,3 +113,34 @@ def test_session_summary_bullets_are_whole_sentences(paragraphs, hooks_dir, hook
     body = summary.split("- **Scope tags**", 1)[1].splitlines()[1:]
     bullets = [line[2:] for line in body if line.startswith("- ")]
     assert bullets and not [b for b in bullets if b not in _runs(paragraphs)], bullets
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import shared_patterns as sp  # noqa: E402
+
+PATTERNS = [(sp.DECISION_RE, "decision", 8), (sp.ERROR_RE, "error", 8), (sp.REASON_RE, "reasoning", 6)]
+
+
+@pytest.mark.parametrize("text, expected", [
+    # Hard-wrapped lines are one sentence; a date like "25. Kasım" does not end one.
+    ("Redis yerine SQLite kullanıyoruz, çünkü tek makinede ayrı bir sunucu istemiyor ve\n25. Kasım sürümü de böyle.",
+     ["Redis yerine SQLite kullanıyoruz, çünkü tek makinede ayrı bir sunucu istemiyor ve 25. Kasım sürümü de böyle."]),
+    # A sentence may open with a code name.
+    ("- `build.sh` stops early, because the cache folder is missing.",
+     ["`build.sh` stops early, because the cache folder is missing."]),
+    # The match may run on into the next sentence; only its own sentence is stored.
+    ("The new parser is fixed now. Old files still load.", ["The new parser is fixed now."]),
+    # Decisions come first, whatever the order in the text.
+    ("The job ran twice because the timer was doubled. We decided to keep a single timer.",
+     ["We decided to keep a single timer.", "The job ran twice because the timer was doubled."]),
+    # Nothing to store: quotes, code, open ends, questions, next steps, a lean on nothing.
+    ("> We decided to move the service to another region.", []),
+    ("```\nWe decided to move the service to another region.\n```", []),
+    ("We decided to move three services, because of the cost:", []),
+    ("Should we use Postgres instead of SQLite because of the load?", []),
+    ("I'll use the review skill for this because the diff is large.", []),
+    ("This is slower, because every row is read twice.", []),
+    ("since the reboot the job has been stuck on the first step.", []),
+])
+def test_only_statements_that_stand_alone(text, expected):
+    assert [s for s, _, _ in sp.extract_statements(text, PATTERNS)] == expected

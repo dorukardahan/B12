@@ -443,50 +443,162 @@ def summary_filter(text: str) -> bool:
     return sum(1 for m in _SUMMARY_MARKERS if m in text) >= 2
 
 
-# ── Signal extraction helpers (used by lightweight platform hooks) ──
-# Mirror the SessionEnd extraction semantics (hooks/memory-session-end.sh):
-# a 250-char context window starting 50 chars before each match, after the
-# session-summary recitation filter. Returns deduped windows. Kept here so
-# every platform's hooks share ONE extraction definition rather than copying
-# the regex-application logic.
+# ── Whole statements ────────────────────────────────────────
+# The patterns match on a word ("because", "since", "yerine", "çünkü"), so a
+# match begins wherever that word stands. Storing the match, or a fixed window
+# around it, stored half sentences: 91% of the captures on a sample of real
+# sessions. Here a pattern only picks a sentence; the sentence is what is stored.
 
-def _extract_windows(pattern, text, *, window=250, lookback=50, limit=20):
-    """Return up to `limit` deduped context windows around `pattern` matches in
-    `text`. Empty list when `text` is a session-summary recitation."""
+_NOT_PROSE_RE = re.compile(
+    r'^\s*(?:\||#{1,6}\s|</?[a-zA-Z!]|[-=*_]{3,}\s*$|\*\*[^*]+\*\*:?\s*$'
+    r'|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
+_LIST_ITEM_RE = re.compile(r'^\s*(?:[-*•+]|(\d{1,2})[.)])\s+(?:\[[ xX]\]\s+)?')
+_OPENERS, _CLOSERS = '"“‘«([*_`', '"”’»)]*_`'
+_SENTENCE_END_RE = re.compile(
+    r'(?<=[.!?…])([%s]*)\s+(?=[%s]*[A-ZÇĞİÖŞÜ0-9$@#~/]|[`(]|https?://)' % (re.escape(_CLOSERS), re.escape(_OPENERS)))
+# "e.g. X", "25. Kasım" and "J. Doe" do not end a sentence.
+_ABBREVIATION_RE = re.compile(
+    r'(?:\b(?:e\.g|i\.e|vs|etc|approx|no|fig|dr|mr|mrs|ms|prof|st|inc|ltd|örn|vb|bkz|yak|doç|a\.ş)'
+    r'|(?<![\w.,:/-])\d{1,3}|(?<!\w)[A-ZÇĞİÖŞÜ])\.$', re.IGNORECASE)
+# These words point at the sentence before them, so that sentence comes along.
+_LEANS_BACK_RE = re.compile(
+    r'^(?:this|that|these|those|it|its|they|their|them|he|she|his|her|because|but|and|so|or|then|thus|hence'
+    r'|which|instead|otherwise|however|still|since then'
+    r'|bu|bun[au]n?|bunda|bundan|bunlar\w*|bununla|şu|şun[au]n?|o|on[au]n?|onda|ondan|onlar\w*|onunla|böyle\w*|öyle\w*'
+    r'|çünkü|zira|ama|fakat|ancak|ve|veya|yani|yoksa|yine de|yerine|sebebi|nedeni|oysa|dolayısıyla|böylece)(?=[\s,:;\x27’]|$)',
+    re.IGNORECASE)
+# The agent announcing its next step, or an offer to the user, settles nothing.
+_NEXT_STEP_RE = re.compile(
+    r"^(?:(?:now |next,? )?(?:I['’]ll|I will|I['’]m going to|let me)|if you (?:want|like)|şimdi|birazdan|istersen)\b",
+    re.IGNORECASE)
+
+
+def _prose_blocks(text):
+    """Paragraphs and list items as single lines. Code, tables, headings, quoted
+    lines and markup are left out; hard-wrapped lines are joined again."""
+    block, in_list, in_code, last = [], False, False, ''
+    for line in text.split('\n') + ['']:
+        fence = line.lstrip().startswith(('```', '~~~'))
+        in_code ^= fence
+        item = _LIST_ITEM_RE.match(line)
+        if item and block and not in_list and item.group(1) not in (None, '1'):
+            item = None  # "25. Kasım" at the start of a wrapped line
+        skip = fence or in_code or not line.strip() or line.lstrip().startswith('>') or bool(_NOT_PROSE_RE.match(line))
+        # A line break ends the block when the text does not run on: a short line
+        # before a capital, or a finished sentence before a lowercase start.
+        ended, upper = last.rstrip(_CLOSERS).endswith(('.', '!', '?', '…')), line.strip()[:1].isupper()
+        own_line = not upper if ended else upper and len(last) < 60
+        if block and (skip or item or own_line):
+            yield re.sub(r'\s+', ' ', ' '.join(block))
+            block = []
+        if not skip:
+            in_list = bool(item) or (in_list and bool(block))
+            last = re.sub(r'`?[─━═]{3,}`?', '', line[item.end():] if item else line).replace('**', '').strip()
+            block.append(last)
+
+
+def _is_balanced(s):
+    return s.count('"') % 2 == 0 and s.count('`') % 2 == 0 and all(
+        s.count(a) == s.count(b) for a, b in ('()', '[]', '“”', '«»'))
+
+
+def _sentences(block):
+    """(start, sentence) pairs of a block."""
+    out, start = [], 0
+    for m in _SENTENCE_END_RE.finditer(block):
+        head = block[start:m.end(1)]
+        # A quote or bracket that spans two sentences keeps them together.
+        if not _ABBREVIATION_RE.search(head.rstrip(_CLOSERS)) and _is_balanced(head):
+            out.append((start, head))
+            start = m.end()
+    return out + [(start, block[start:])]
+
+
+def _match_begins_in(regex, block, start, end):
+    """True when a match begins at a word start between `start` and `end`; it may
+    run on into the next sentence."""
+    m = regex.search(block, start)
+    while m and m.start() < end:
+        if not block[:m.start()][-1:].isalnum():
+            return True
+        m = regex.search(block, m.start() + 1)
+    return False
+
+
+def is_whole_sentence(s):
+    """True when `s` starts and ends like a sentence and leaves no bracket open."""
+    first, end = s.lstrip(_OPENERS)[:1], s.rstrip(_CLOSERS)
+    return ((first.isupper() or first.isdigit() or first in ('$', '@', '#', '~', '/') or s.startswith('`'))
+            and end.endswith(('.', '!', '…')) and not end.endswith('...') and _is_balanced(s))
+
+
+def extract_statements(text, patterns, limit=20, max_len=450):
+    """Sentences of `text` that match one of `patterns` ((regex, category, score)).
+
+    Returns (statement, category, score) in the order of `patterns`. A sentence
+    that leans on the one before it ("This ...", "Bu yüzden ...") is returned
+    together with it, and dropped when nothing stands before it.
+    """
+    found = {}
+    for n, block in enumerate(_prose_blocks(text or '')):
+        starts, sentences = zip(*_sentences(block))
+        for i, sentence in enumerate(sentences):
+            rank = next((r for r, p in enumerate(patterns) if _match_begins_in(
+                p[0], block, starts[i], starts[i] + len(sentence))), None)
+            if rank is None or not is_whole_sentence(sentence):
+                continue
+            first = i
+            while first and _LEANS_BACK_RE.match(sentences[first].lstrip(_OPENERS)):
+                first -= 1
+            opening = sentences[first].lstrip(_OPENERS)
+            statement = ' '.join(sentences[first:i + 1])
+            if (_LEANS_BACK_RE.match(opening) or _NEXT_STEP_RE.match(opening) or not is_whole_sentence(sentences[first])
+                    or not 25 <= len(statement) <= max_len or len(statement.split()) < 5
+                    or looks_like_code(re.sub(r'`[^`]*`', 'x', statement))):
+                continue
+            # The longer of two statements that open with the same sentence wins.
+            found[n, first] = (min(rank, found.get((n, first), (rank,))[0]), statement)
+    unique = {statement: rank for rank, statement in sorted(found.values(), key=lambda f: -f[0])}
+    ordered = sorted(unique.items(), key=lambda f: f[1])
+    return [(s, patterns[r][1], patterns[r][2]) for s, r in ordered[:limit]]
+
+
+def leading_sentences(text, max_len=300):
+    """The whole sentences `text` opens with, as many as fit; '' when none does."""
+    out = ''
+    for _, sentence in _sentences(next(_prose_blocks(text or ''), '')):
+        if not is_whole_sentence(sentence) or len(out) + len(sentence) >= max_len:
+            break
+        out = f'{out} {sentence}'.strip()
+    return out
+
+
+def _extract(pattern, text):
+    """Statements for the lightweight platform hooks. Empty when `text` is a
+    session-summary recitation."""
     if not text or summary_filter(text):
         return []
-    out = []
-    seen = set()
-    for m in pattern.finditer(text):
-        start = max(0, m.start() - lookback)
-        frag = text[start:start + window].strip()
-        key = frag.lower()
-        if frag and key not in seen:
-            seen.add(key)
-            out.append(frag)
-            if len(out) >= limit:
-                break
-    return out
+    return [s for s, _, _ in extract_statements(text, [(pattern, '', 0)])]
 
 
 def extract_decisions(text):
     """Decision-shaped statements (EN + TR) — `decided`, `chose`, `karar verdik`…"""
-    return _extract_windows(DECISION_RE, text)
+    return _extract(DECISION_RE, text)
 
 
 def extract_gotchas(text):
     """Error/fix/gotcha statements (EN + TR) — `fixed`, `root cause`, `düzelttik`…"""
-    return _extract_windows(ERROR_RE, text)
+    return _extract(ERROR_RE, text)
 
 
 def extract_learnings(text):
     """Learnings/insights (EN + TR) — `TIL`, `turns out`, `meğer`, `öğrendik`…"""
-    return _extract_windows(LEARNING_RE, text)
+    return _extract(LEARNING_RE, text)
 
 
 def extract_preferences(text):
     """User preferences (EN + TR) — `user prefers`, `always use`, `kullanıcı tercih`…"""
-    return _extract_windows(PREFERENCE_RE, text)
+    return _extract(PREFERENCE_RE, text)
 
 
 # ── Layer 1: [Label] prefix auto-classification ─────────────

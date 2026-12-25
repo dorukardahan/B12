@@ -10,7 +10,7 @@
 # Flow:
 #   1. Increment call counter, check rate limit
 #   2. Extract text from tool_result + tool_input
-#   3. Scan with shared_patterns.py regex patterns
+#   3. Pick the whole sentences that match a shared_patterns.py pattern
 #   4. Score ≥ 6 → add to batch buffer
 #   5. Buffer ≥ 3 items → batch INSERT to DB
 #   Fallback: DB contention or daemon down → skip silently
@@ -88,14 +88,15 @@ fi
 echo "0" > "$COUNTER_FILE"
 
 # ── Extract scannable text ───────────────────────────────────
-# Written file content and the tool result, truncated to 4000 chars. The shell
+# Written prose (not code files) and the tool result, truncated to 4000 chars. The shell
 # command, search pattern and file path are left out: they are never sentences,
 # and the prose patterns cut pieces such as `since 2026-07-16 --full 2>&1 | tail -8`
 # out of them (`--since`) and stored those as memories.
 SCAN_TEXT=$(echo "$INPUT" | jq -r '
   [
     (.tool_input | if type == "object" then
-      (.content // "")
+      if (.file_path // "" | test("(^|/)[^./]*$|\\.(md|mdx|markdown|txt|rst)$"; "i"))
+      then (.content // "") else "" end
     else . end),
     (.tool_result // "" | if length > 3000 then .[:3000] else . end)
   ] | map(select(. != null and . != "")) | join("\n")
@@ -217,7 +218,7 @@ try:
         TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, CORRECTION_RE,
         IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
         DB_PATH, content_hash, validate_metadata,
-        summary_filter, classify_by_prefix, looks_like_code,
+        summary_filter, classify_by_prefix, extract_statements, leading_sentences,
     )
 except ImportError:
     # shared_patterns not available — skip silently
@@ -240,11 +241,12 @@ if summary_filter(scan_text):
 # ── Layer 1: Check for [Label] prefix auto-classification ───
 prefix_classified = False
 prefix_result = classify_by_prefix(scan_text)
-if prefix_result:
-    h = content_hash(scan_text[:200])
+prefix_text = leading_sentences(scan_text) if prefix_result else ""
+if prefix_text:
+    h = content_hash(prefix_text)
     with open(buffer_file, "a") as f:
         f.write(json.dumps({
-            "content": _pii_scrub(scan_text[:300]),
+            "content": _pii_scrub(prefix_text),
             "category": prefix_result["type"],
             "score": 9,
             "hash": h,
@@ -267,26 +269,9 @@ PATTERNS = [
     (BLOCKER_RE,           "blocker",            8),
 ]
 
-matches = []
-seen_hashes = set()
-
 if not prefix_classified:
-    for regex, category, base_score in PATTERNS:
-        for m in regex.finditer(scan_text):
-            text = m.group(0).strip()
-            if len(text) < 15 or len(text) > 500 or looks_like_code(text):
-                continue
-            h = content_hash(text)
-            if h in seen_hashes:
-                continue
-            seen_hashes.add(h)
-            matches.append({
-                "content": text,
-                "category": "general",
-                "score": base_score,
-                "hash": h,
-            })
-
+    matches = [{"content": text, "category": "general", "score": score, "hash": content_hash(text)}
+               for text, _, score in extract_statements(scan_text, PATTERNS)]
     if not matches:
         sys.exit(0)
 

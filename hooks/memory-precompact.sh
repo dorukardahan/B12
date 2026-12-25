@@ -37,7 +37,7 @@ import sys, json, os, re
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-                             summary_filter)
+                             summary_filter, extract_statements, leading_sentences)
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -56,6 +56,9 @@ PRIORITY_WEIGHTS = {
     'progress': 5,
     'general_work': 2,
 }
+
+PATTERNS = [(regex, category, PRIORITY_WEIGHTS[category]) for regex, category in (
+    (DECISION_RE, 'decision'), (ERROR_RE, 'error_fix'), (LEARNING_RE, 'learning'), (PREFERENCE_RE, 'preference'))]
 
 # Scored items: [(priority, category, text)]
 scored_items = []
@@ -95,23 +98,19 @@ try:
                         if isinstance(block, dict):
                             if block.get('type') == 'text' and block.get('text', '').strip():
                                 text = block['text']
-                                snippet = text[:400]
 
                                 # Layer 0: Skip session summary recitations (v12.2)
                                 if summary_filter(text[:2000]):
                                     continue
 
-                                # Score by pattern match
-                                if DECISION_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['decision'], 'decision', snippet[:200]))
-                                elif ERROR_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['error_fix'], 'error_fix', snippet[:200]))
-                                elif LEARNING_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['learning'], 'learning', snippet[:200]))
-                                elif PREFERENCE_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['preference'], 'preference', snippet[:200]))
-                                elif len(text) > 100:
-                                    scored_items.append((PRIORITY_WEIGHTS['general_work'], 'general', snippet[:200]))
+                                # The strongest matching statement, else what the text opens with.
+                                # Whole sentences only: these lines are read again after
+                                # the compaction and the best ones go to the store.
+                                best = extract_statements(text, PATTERNS, limit=1, max_len=300)
+                                if best:
+                                    scored_items.append((best[0][2], best[0][1], best[0][0]))
+                                elif len(text) > 100 and leading_sentences(text, 200):
+                                    scored_items.append((PRIORITY_WEIGHTS['general_work'], 'general', leading_sentences(text, 200)))
 
                             elif block.get('type') == 'tool_use':
                                 inp = block.get('input', {})
@@ -158,7 +157,7 @@ lines.append("")
 char_used = sum(len(l) for l in lines)
 lines.append("RECENT WORK:")
 for priority, category, text in unique_items:
-    entry = f"  [{category}] {text[:300]}"
+    entry = f"  [{category}] {text}"
     if char_used + len(entry) > CHAR_BUDGET:
         break
     lines.append(entry)

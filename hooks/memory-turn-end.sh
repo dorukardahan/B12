@@ -68,8 +68,8 @@ sys.path.insert(0, scripts_dir)
 try:
     from shared_patterns import (
         DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-        CORRECTION_RE, REASON_RE, BLOCKER_RE,
-        content_hash, summary_filter, classify_by_prefix,
+        CORRECTION_RE, REASON_RE, BLOCKER_RE, content_hash,
+        summary_filter, classify_by_prefix, extract_statements, leading_sentences,
     )
 except ImportError:
     sys.exit(0)
@@ -79,26 +79,14 @@ except ImportError:
 if summary_filter(response_text):
     sys.exit(0)
 
-# Truncate to 8 KB — turn responses can be long, but decision signals
-# usually live in the final paragraphs, so we keep the tail.
-text = response_text[-8000:]
+# The whole response: a tail cut inside a code block would read prose as code.
+text = response_text
 
 # Layer 1: prefix-classified sentences (e.g. "[Decision] ..." lines).
-candidates = []
-seen_hashes = set()
-
+found = []
 prefix_result = classify_by_prefix(text)
-if prefix_result:
-    snippet = text[:300].strip()
-    h = content_hash(snippet[:200])
-    candidates.append({
-        "content": snippet,
-        "category": prefix_result["type"],
-        "score": 9,
-        "hash": h,
-        "source": "turn_end",
-    })
-    seen_hashes.add(h)
+if prefix_result and leading_sentences(text):
+    found.append((leading_sentences(text), prefix_result["type"], 9))
 
 # Layer 2: pattern scan. Tighter score floor than checkpoint hook —
 # end-of-turn fires once per turn, so we can afford to be selective.
@@ -112,27 +100,9 @@ PATTERNS = [
     (BLOCKER_RE,    "blocker",    8),
 ]
 
-for regex, category, score in PATTERNS:
-    for m in regex.finditer(text):
-        snippet = m.group(0).strip()
-        if len(snippet) < 30 or len(snippet) > 500:
-            continue
-        h = content_hash(snippet)
-        if h in seen_hashes:
-            continue
-        seen_hashes.add(h)
-        candidates.append({
-            "content": snippet,
-            "category": category,
-            "score": score,
-            "hash": h,
-            "source": "turn_end",
-        })
-        # Cap: a single response shouldn't flood the buffer.
-        if len(candidates) >= 5:
-            break
-    if len(candidates) >= 5:
-        break
+# Cap of 5: a single response shouldn't flood the buffer.
+candidates = [{"content": c, "category": category, "score": score, "hash": content_hash(c), "source": "turn_end"}
+              for c, category, score in (found + extract_statements(text, PATTERNS))[:5]]
 
 if not candidates:
     sys.exit(0)

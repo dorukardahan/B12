@@ -186,7 +186,7 @@ Process:
 
 Process:
 1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions)
-2. Categorizes content by priority (errors > decisions > preferences > general)
+2. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), and ranks it by category (decisions > errors > learnings, preferences > general)
 3. Extracts within token budget (~8000 chars)
 4. Writes structured summary to `memory-staging/precompact-{session_id}.txt`
 5. Cleans up staging files older than 2 hours
@@ -200,7 +200,7 @@ Process:
 
 Process:
 1. Parses the transcript JSONL file
-2. Extracts structured categories: decisions, errors/fixes, learnings, preferences
+2. Extracts structured categories in whole sentences: decisions, errors/fixes, learnings, preferences
 3. Scores items by category-specific heuristics
 4. Writes to `{project}-latest.md` (overwritten each session)
 5. Appends to `{project}-history.md` (rolling, separated by `<!-- SESSION_BREAK -->`)
@@ -257,7 +257,9 @@ split by `memory_type`, and excludes secret-suppressed rows; full design in
 
 **Feedback hook** (v3): Logs every memory store/search/update/quality call to `feedback.jsonl`. Tracks: action, query text, result count, session sequence number, scope compliance. Used by the weekly feedback digest.
 
-**Checkpoint hook**: every 15 tool calls or 10 minutes, scans the written file content and the tool result (first 3,000 characters) with the shared prose patterns and stores the matches. The shell command, search pattern and file path are not scanned, and a match that `shared_patterns.looks_like_code()` flags (shell plumbing such as `2>&1 | tail`, several CLI flags, brace or quote runs, fewer than four words) is dropped. The reasoning pattern does not match inside a word or a flag, so `--since 2026-07-16` is not a reason. Before this, command pieces such as `since 2026-07-16 --full 2>&1 | tail -8` made up 11% of the active memories on one install.
+<a id="whole-statements"></a>**Whole statements** (`shared_patterns.extract_statements()`): the capture patterns match on a word such as "because", "since", "yerine" or "çünkü". A match therefore begins wherever that word stands, and the hooks used to store the match itself or a fixed window around it: on a sample of real sessions 91% of the captures were half sentences. Now a pattern only picks a sentence. Code blocks, tables, headings and quoted lines are skipped, hard-wrapped lines are joined, and a sentence counts only when it starts and ends like one and leaves no quote or bracket open. A sentence that points at the one before it ("This ...", "Bu yüzden ...") is stored together with it, or not at all when nothing stands before it. The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, `codex_session_end.py` and the Grok hooks all use it. The OpenCode plugin has its own TypeScript extraction and still stores the match.
+
+**Checkpoint hook**: every 15 tool calls or 10 minutes, scans written prose (`.md`, `.txt` and similar, not code files) and a `tool_result` field when the host sends one, and stores the statements that match the shared patterns. The shell command, search pattern and file path are not scanned, and a statement that `shared_patterns.looks_like_code()` flags (shell plumbing such as `2>&1 | tail`, several CLI flags, brace or quote runs, fewer than four words) is dropped. The reasoning pattern does not match inside a word or a flag, so `--since 2026-07-16` is not a reason. Before this, command pieces such as `since 2026-07-16 --full 2>&1 | tail -8` made up 11% of the active memories on one install.
 
 **Working Context hook** (v1): Fires on Read/Edit/Write/Glob/Grep. Extracts the file path or search pattern. Persists to `working-memory.json` with atomic writes (tmp + rename). Tracks session ID to reset on session change.
 
