@@ -147,15 +147,16 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
     sentences = re.split(r'(?<=[.!?])\s+|\n+', text)
     naming = ' '.join(s for s in sentences if not weight.keys().isdisjoint(_terms(s)))
     query = np.asarray(encode(f'{project}: {naming}'[:1000]), dtype=np.float32).tobytes()
-    # Retired memories keep their vector, so they are left out before the nearest are taken.
-    nearest = ('SELECT rowid, distance FROM memory_embeddings WHERE content_embedding MATCH ? AND k = ?'
-               f' AND rowid IN (SELECT id FROM memories WHERE {_SHOWABLE}')
-    near = dict(conn.execute(nearest + ')', (query, NEAREST)).fetchall()) if common else {}
+    # What cannot be shown (retired memories keep their vector) is left out before the nearest are taken.
+    seen = list(skip_ids)
+    nearest = ('SELECT rowid, distance FROM memory_embeddings WHERE content_embedding MATCH ? AND k = ? AND rowid IN'
+               f" (SELECT id FROM memories WHERE {_SHOWABLE} AND id NOT IN ({','.join('?' * len(seen))})")
+    near = dict(conn.execute(nearest + ')', [query, NEAREST, *seen]).fetchall()) if common else {}
     ids = sorted(shared, key=lambda i: -sum(weight[t] for t in shared[i]))[:MAX_CANDIDATES]
-    near.update(conn.execute(f"{nearest} AND id IN ({','.join('?' * len(ids))}))", [query, NEAREST, *ids]).fetchall())
+    near.update(conn.execute(f"{nearest} AND id IN ({','.join('?' * len(ids))}))", [query, NEAREST, *seen, *ids]).fetchall())
     many = NAMES * max(0.0, math.log(max(1, len(weight) - len(common)) / 8))
-    best, skip = KEPT + SAME_PROJECT + 3 * RARITY - many, set(skip_ids)
-    near = {i: 1.0 - d for i, d in near.items() if 1.0 - d + best >= MIN_SCORE and i not in skip}
+    best = KEPT + SAME_PROJECT + 3 * RARITY - many
+    near = {i: 1.0 - d for i, d in near.items() if 1.0 - d + best >= MIN_SCORE}
 
     rows = conn.execute(
         f"SELECT id, content, memory_type, metadata, created_at, {exact_tag_predicate('tags')} FROM memories"

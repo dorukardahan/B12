@@ -95,6 +95,17 @@ def test_retired_memories_do_not_crowd_out_a_live_one(recall, retired, named):
     assert recall.ids("when does the polaris backup run?") == [1]
 
 
+@pytest.mark.parametrize("named", [320, 60], ids=["rare", "common"])
+def test_memories_seen_before_do_not_crowd_out_a_new_one(recall, named):
+    if named == 320:
+        for n in range(12000):   # so many memories that a name in 320 of them is still a rare one
+            recall.add(20000 + n, "Another ordinary note.", OTHER)
+    for n in range(320):
+        recall.add(5000 + n, f"Backup note {n} {'of Polaris ' if n < named else ''}is done.")
+    recall.add(1, "The backup of Polaris runs at two in the morning.", [0.9, 0.436, 0, 0])
+    assert recall.ids("when does the polaris backup run?", skip_ids=list(range(5000, 5320))) == [1]
+
+
 def test_a_common_name_counts_for_the_nearest_memories(recall):
     for n in range(60):   # the project's own name stands in one memory out of eight
         recall.add(5000 + n, f"Note {n} says that Polaris is fine.", OTHER)
