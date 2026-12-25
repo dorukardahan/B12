@@ -486,7 +486,8 @@ _NEXT_STEP_RE = re.compile(
 
 def clip(text, limit):
     """The first `limit` characters, cut back to the end of a sentence, paragraph or list item."""
-    ends = [m.start() for m in re.finditer(r'(?<=[.!?…])\s|\n(?=\s*\n|\s*[-*•] )', text[:limit])]
+    ends = [m.start() for m in re.finditer(r'(?<=[.!?…])\s|\n(?=\s*\n|\s*[-*•] )', text[:limit])
+            if not _runs_on(text[max(0, m.start() - 16):m.start()], text[m.end():m.end() + 12])]
     return text if len(text) <= limit else text[:ends[-1] if ends else 0]
 
 

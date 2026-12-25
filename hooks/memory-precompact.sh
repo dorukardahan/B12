@@ -103,9 +103,8 @@ try:
                                 if summary_filter(text[:2000]):
                                     continue
 
-                                # The strongest matching statement, else what the text opens with.
-                                # Whole sentences only: these lines are read again after
-                                # the compaction and the best ones go to the store.
+                                # The strongest matching statement, else the sentences the text opens with.
+                                # These lines are read after the compaction, the best go to the store.
                                 best = extract_statements(clip(text, 4000), PATTERNS, limit=1)
                                 if best:
                                     scored_items.append((best[0][2], best[0][1], best[0][0]))
