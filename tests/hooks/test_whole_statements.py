@@ -144,3 +144,14 @@ PATTERNS = [(sp.DECISION_RE, "decision", 8), (sp.ERROR_RE, "error", 8), (sp.REAS
 ])
 def test_only_statements_that_stand_alone(text, expected):
     assert [s for s, _, _ in sp.extract_statements(text, PATTERNS)] == expected
+
+
+@pytest.mark.parametrize("text", [
+    "We kept the old parser because it still works. " * 4000,
+    "1. " * 40000 + "because the list never ends.",
+], ids=["one endless paragraph", "one endless row of numbers"])
+def test_time_grows_with_the_text_only(text):
+    """The Stop hook has a few seconds for the whole reply."""
+    start = time.monotonic()
+    sp.extract_statements(text, PATTERNS)
+    assert time.monotonic() - start < 5

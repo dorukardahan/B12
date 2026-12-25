@@ -507,8 +507,9 @@ def _sentences(block):
     out, start = [], 0
     for m in _SENTENCE_END_RE.finditer(block):
         head = block[start:m.end(1)]
-        # A quote or bracket that spans two sentences keeps them together.
-        if not _ABBREVIATION_RE.search(head.rstrip(_CLOSERS)) and _is_balanced(head):
+        # A quote or bracket that spans two sentences keeps them together. Nothing
+        # this long is stored, so there the cut only keeps the loop linear.
+        if len(head) > 2000 or (not _ABBREVIATION_RE.search(head.rstrip(_CLOSERS)[-12:]) and _is_balanced(head)):
             out.append((start, head))
             start = m.end()
     return out + [(start, block[start:])]
@@ -517,11 +518,11 @@ def _sentences(block):
 def _match_begins_in(regex, block, start, end):
     """True when a match begins at a word start between `start` and `end`; it may
     run on into the next sentence."""
-    m = regex.search(block, start)
+    m = regex.search(block, start, end + 300)
     while m and m.start() < end:
-        if not block[:m.start()][-1:].isalnum():
+        if not block[max(0, m.start() - 1):m.start()].isalnum():
             return True
-        m = regex.search(block, m.start() + 1)
+        m = regex.search(block, m.start() + 1, end + 300)
     return False
 
 
@@ -548,7 +549,7 @@ def extract_statements(text, patterns, limit=20, max_len=450):
             if rank is None or not is_whole_sentence(sentence):
                 continue
             first = i
-            while first and _LEANS_BACK_RE.match(sentences[first].lstrip(_OPENERS)):
+            while first and starts[i] - starts[first] < max_len and _LEANS_BACK_RE.match(sentences[first].lstrip(_OPENERS)):
                 first -= 1
             opening = sentences[first].lstrip(_OPENERS)
             statement = ' '.join(sentences[first:i + 1])
