@@ -1,9 +1,7 @@
 """Automatic capture stores whole statements, never a piece of a sentence.
 
-The capture patterns match on a word such as "because", "since", "yerine" or
-"çünkü". The hooks stored the match itself (or a fixed window around it), so a
-memory began wherever that word stood. These tests run the real hooks on made-up
-text and compare every capture with the sentences of that text.
+The hooks stored the match of a word such as "because" or "çünkü", so a memory began wherever that
+word stood. These tests run the real hooks on made-up text and compare every capture with its sentences.
 """
 from __future__ import annotations
 
@@ -86,9 +84,9 @@ def test_buffered_captures_are_whole_sentences(hook, paragraphs, hooks_dir, hook
     assert not [c for c in got if c.startswith(paragraphs[0][2][:6])], got
 
 
-def _transcript(tmp_path, paragraphs):
+def _transcript(tmp_path, *replies):
     path = tmp_path / "transcript.jsonl"
-    rows = [{"type": "assistant", "message": {"content": [{"type": "text", "text": _text(paragraphs)}]}}]
+    rows = [{"type": "assistant", "message": {"content": [{"type": "text", "text": _text(paragraphs)}]}} for paragraphs in replies]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     return path
 
@@ -140,13 +138,15 @@ def test_the_checkpoint_hook_reads_prose_files_only(hooks_dir, hook_env, tmp_pat
     assert _buffer(hook_env, "prose-only") == ["We chose rsync instead of scp for /w/notes.adoc, because it resumes uploads."]
 
 
-def test_handoff_lists_open_work_and_no_solved_cause(hooks_dir, hook_env, tmp_path):
+def test_handoff_lists_open_work_but_no_solved_error(hooks_dir, hook_env, tmp_path):
     (tmp_path / "demo").mkdir()
     _run(hooks_dir, hook_env, "memory-session-end.sh", {"session_id": "whole-ho", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(
-        _transcript(tmp_path, [["The root cause was a lock file that the cleanup step never removed."],
-                               ["## Remaining\n\n- Run the migration on staging\n- Update the docs"]]))})
+        _transcript(tmp_path, [["The root cause was a lock file that the cleanup step never removed.", "The bug is fixed now."]],
+                    [["The error was caused by a missing credential, and the release is still blocked."]],
+                    [["## Remaining\n\n- Run the migration on staging\n- Update the docs"]]))})
     handoff = (Path(hook_env["B12_DATA_DIR"]) / "memory-summaries" / "demo-handoff.md").read_text()
-    assert "  - Remaining: Run the migration on staging; Update the docs" in handoff and "Blockers" not in handoff
+    assert handoff.endswith("**Pending**:\n  - Remaining: Run the migration on staging; Update the docs\n"
+                            "**Blockers**:\n  - The error was caused by a missing credential, and the release is still blocked.")
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))

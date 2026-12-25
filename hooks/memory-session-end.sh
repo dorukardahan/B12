@@ -243,10 +243,9 @@ try:
                                     text = re.sub(r'<(?:antml:)?thinking>.*?</(?:antml:)?thinking>', '', text, flags=re.DOTALL).strip()
                                     if not text:
                                         continue
-                                    assistant_messages.append(clip(text, 2000))
-
                                     # Pattern matching on the assistant text (the first 4000 chars)
                                     scan_text = clip(text, 4000)
+                                    assistant_messages.append(scan_text)
 
                                     # Layer 0: Skip session summary recitations (v12.2)
                                     if summary_filter(scan_text):
@@ -597,9 +596,10 @@ if pending:
 # Blockers (errors without resolution)
 blockers = []
 for e in errors_fixes:
-    e_lower = e.lower()
-    has_fix = any(w in e_lower for w in ['fixed', 'resolved', 'solved', 'workaround', 'caused by', 'root cause',
-                                          'düzelttik', 'çözdük', 'giderdik', 'sebebi', 'nedeni'])
+    near = next((m[max(0, m.find(e) - 50):m.find(e) + len(e) + 100] for m in assistant_messages if e in m), e)
+    e_lower = near.lower()   # the fix may stand in the next sentence
+    has_fix = any(w in e_lower for w in ['fixed', 'resolved', 'solved', 'workaround',
+                                          'düzelttik', 'çözdük', 'giderdik'])
     if not has_fix:
         blockers.append(e)
 if blockers:
