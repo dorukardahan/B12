@@ -86,14 +86,15 @@ _RESP=$(printf '%s' "$INPUT" | jq -c --arg db "$DB_PATH" --arg proj "$PROJECT_NA
     skip_ids: [$seen | splits("[^0-9]+") | select(. != "") | tonumber]}' | nc -U "$EMBED_SOCK" -w 4 2>/dev/null)
 _RESP="${_RESP:-null}"   # no daemon, or it is still loading the model
 
-# One "id<TAB>line" per memory, as many whole lines as fit the per-turn cap (T1).
-_ROWS=$(printf '%s' "$_RESP" | jq -r --argjson cap "$B12_TOK_PER_TURN_CHARS" '
-  reduce (.results // [])[] as $r ([];
-    "[\($r.type)|src:\($r.source_session | if . == "" then "?" else . end)|imp:\($r.importance)|proj:\($r.project | if . == "" then "?" else . end)] \($r.text)" as $line
-    | if (map(.line | length) | add // 0) + ($line | length) <= $cap then . + [{id: $r.id, line: $line}] else . end)
-  | .[] | "\(.id)\t\(.line)"' 2>/dev/null)
-RESULT_IDS=$(printf '%s' "$_ROWS" | cut -f1 | tr '\n' ',' | sed 's/,*$//')
-RESULT_COUNT=$(printf '%s' "$_ROWS" | grep -c . )
+# The ids in the first line, then the text: as many whole memories as fit the per-turn cap (T1).
+_OUT=$(printf '%s' "$_RESP" | jq -r --argjson cap "$B12_TOK_PER_TURN_CHARS" '
+  def shown: "Memory retrieval (auto, shared names: \([.[].names[]] | unique | join(", "))):" + (map(
+    "\n[\(.type)|src:\(.source_session | if . == "" then "?" else . end)|imp:\(.importance)|proj:\(.project | if . == "" then "?" else . end)] \(.text)") | join(""));
+  reduce (.results // [])[] as $r ([]; if (. + [$r] | shown | length) <= $cap then . + [$r] else . end)
+  | (map(.id | tostring) | join(",")), shown' 2>/dev/null)
+RESULT_IDS="${_OUT%%$'\n'*}"
+_CONTEXT="${_OUT#*$'\n'}"
+RESULT_COUNT=$(printf '%s' "$RESULT_IDS" | tr ',' '\n' | grep -c .)
 
 # ── Feedback logging ───────────────────────────────────────────
 FEEDBACK_DIR="$B12_BASE_FOR_STATE/memory-logs"
@@ -142,8 +143,7 @@ if [ -n "$_CONTRA_HITS" ]; then
   done <<< "$_CONTRA_HITS"
 fi
 
-_NAMES=$(printf '%s' "$_RESP" | jq -r '[.results[].names[]] | unique | join(", ")' 2>/dev/null)
-_CONTEXT="Memory retrieval (auto, shared names: ${_NAMES}):"$'\n'"$(printf '%s' "$_ROWS" | cut -f2-)${CONTRADICTION_WARN}"
+[ $(( ${#_CONTEXT} + ${#CONTRADICTION_WARN} )) -le "$B12_TOK_PER_TURN_CHARS" ] && _CONTEXT="${_CONTEXT}${CONTRADICTION_WARN}"
 
 # ── T2 cumulative cap (~80K per session) ──────────────────────
 # Char-based proxy: chars / 4 ≈ tokens (R10 — no real tokenizer in hooks).

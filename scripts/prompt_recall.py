@@ -33,6 +33,8 @@ RARE_SHARE, NAME_SHARE = 0.03, 0.2      # a rare name is looked up in all memori
 NAME_COUNT = 100                        # them (or in 100) counts only for the memories nearest to the prompt
 MAX_CHARS, MAX_TERMS, MAX_CANDIDATES, NEAREST = 3000, 60, 4000, 300
 
+_SHOWABLE = """deleted_at IS NULL AND (valid_until IS NULL OR valid_until > datetime('now'))
+    AND COALESCE(memory_type, '') NOT IN ('session_summary', 'progress') AND COALESCE(tags, '') NOT LIKE '%session-summary%'"""
 _STOP_WORDS = set("""
 the and for are but not you all can had was one has how its may new now see who did get him she too use this that with
 from have will been they what when which would could should about there their these where some than them then into also
@@ -145,22 +147,19 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
     sentences = re.split(r'(?<=[.!?])\s+|\n+', text)
     naming = ' '.join(s for s in sentences if not weight.keys().isdisjoint(_terms(s)))
     query = np.asarray(encode(f'{project}: {naming}'[:1000]), dtype=np.float32).tobytes()
-    nearest = 'SELECT rowid, distance FROM memory_embeddings WHERE content_embedding MATCH ? AND k = ?'
-    near = dict(conn.execute(nearest, (query, NEAREST)).fetchall()) if common else {}
+    # Retired memories keep their vector, so they are left out before the nearest are taken.
+    nearest = ('SELECT rowid, distance FROM memory_embeddings WHERE content_embedding MATCH ? AND k = ?'
+               f' AND rowid IN (SELECT id FROM memories WHERE {_SHOWABLE}')
+    near = dict(conn.execute(nearest + ')', (query, NEAREST)).fetchall()) if common else {}
     ids = sorted(shared, key=lambda i: -sum(weight[t] for t in shared[i]))[:MAX_CANDIDATES]
-    if ids:   # the -1: SQLite reads a list of one as "=", which sqlite-vec does not apply to such a search
-        near.update(conn.execute(f"{nearest} AND rowid IN (-1{',?' * len(ids)})", [query, NEAREST, *ids]).fetchall())
+    near.update(conn.execute(f"{nearest} AND id IN ({','.join('?' * len(ids))}))", [query, NEAREST, *ids]).fetchall())
     many = NAMES * max(0.0, math.log(max(1, len(weight) - len(common)) / 8))
     best, skip = KEPT + SAME_PROJECT + 3 * RARITY - many, set(skip_ids)
     near = {i: 1.0 - d for i, d in near.items() if 1.0 - d + best >= MIN_SCORE and i not in skip}
 
     rows = conn.execute(
-        f"SELECT m.id, m.content, m.memory_type, m.metadata, m.created_at, {exact_tag_predicate('m.tags')}"
-        " FROM memories m WHERE m.id IN (%s) AND m.deleted_at IS NULL"
-        " AND (m.valid_until IS NULL OR m.valid_until > datetime('now'))"
-        " AND COALESCE(m.memory_type, '') NOT IN ('session_summary', 'progress')"
-        " AND COALESCE(m.tags, '') NOT LIKE '%%session-summary%%'" % ','.join('?' * len(near)),
-        [exact_tag_param(f'proj:{project}'), *near]).fetchall()
+        f"SELECT id, content, memory_type, metadata, created_at, {exact_tag_predicate('tags')} FROM memories"
+        f" WHERE id IN ({','.join('?' * len(near))})", [exact_tag_param(f'proj:{project}'), *near]).fetchall()
     written = {i: _names(shared.get(i, []) + common, _LABELS_RE.sub('', content)[:600]) for i, content, *_ in rows}
     proper = set().union(*(sure for sure, _ in written.values()))   # a name elsewhere is one at the start, too
 

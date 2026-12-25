@@ -86,6 +86,15 @@ def test_the_only_memory_with_the_name_is_found_among_nearer_ones(recall):
     assert recall.ids("when does the polaris backup run?") == [1]
 
 
+@pytest.mark.parametrize("retired", [{"deleted_at": NOW}, {"memory_type": "session_summary"}, {"valid_until": "2020-01-01"}])
+@pytest.mark.parametrize("named", [5, 60], ids=["rare", "common"])
+def test_retired_memories_do_not_crowd_out_a_live_one(recall, retired, named):
+    for n in range(320):
+        recall.add(5000 + n, f"Backup note {n} {'of Polaris ' if n < named else ''}is done.", **retired)
+    recall.add(1, "The backup of Polaris runs at two in the morning.", [0.9, 0.436, 0, 0])
+    assert recall.ids("when does the polaris backup run?") == [1]
+
+
 def test_a_common_name_counts_for_the_nearest_memories(recall):
     for n in range(60):   # the project's own name stands in one memory out of eight
         recall.add(5000 + n, f"Note {n} says that Polaris is fine.", OTHER)

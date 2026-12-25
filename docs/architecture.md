@@ -152,7 +152,7 @@ At most three memories are shown, as `[type|src:session|imp:importance|proj:proj
 
 Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), and gives up after 1.5 s. Further limits:
 
-- **T1 per-turn cap** (~800 tokens): only whole memories, as many as fit
+- **T1 per-turn cap** (~800 tokens, header included): only whole memories, as many as fit
 - **T2 cumulative cap** (~80K tokens per session): logs to `memory-logs/token-budget-skips.jsonl` and shows nothing more
 - **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory is shown once per session
 

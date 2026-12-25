@@ -91,7 +91,8 @@ def test_fitting_memories_are_shown_once_per_session(run):
 
 def test_the_cap_drops_whole_memories(run):
     reply = {"ok": True, "results": [_hit(1, "We keep SQLite. " * 9), _hit(2, "SQLite runs in WAL mode.")]}
-    shown = run("why did we keep SQLite in this service?", reply, B12_MAX_INJECT_TOKENS="25")
-    assert "WAL mode." in shown and "We keep" not in shown
+    shown = run("why did we keep SQLite in this service?", reply, B12_MAX_INJECT_TOKENS="30")
+    assert "WAL mode." in shown and "We keep" not in shown and len(shown) <= 30 * 4
+    assert run("why did we keep SQLite in this service?", reply, sid="fits-session-2", B12_MAX_INJECT_TOKENS="20") == ""   # the header counts
     run("and how is SQLite set up here?", {"ok": True, "results": []})
     assert run.asked[-1]["skip_ids"] == [2]
