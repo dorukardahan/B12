@@ -115,35 +115,104 @@ def test_session_summary_bullets_are_whole_sentences(paragraphs, hooks_dir, hook
     assert bullets and not [b for b in bullets if b not in _runs(paragraphs)], bullets
 
 
+FILLER = ["Nothing else happened today."] * 9
+
+
+@pytest.mark.parametrize("hook", ["memory-turn-end.sh", "memory-subagent-stop.sh"])
+def test_the_conclusion_at_the_end_of_a_reply_is_kept(hook, hooks_dir, hook_env, tmp_path):
+    early = [[f"We went with the {part} module first and read its tests."] for part in ("parser", "writer", "cache", "timer", "report")]
+    text = _text(early + [FILLER, ["We decided to ship the smaller importer in March."]])
+    _run(hooks_dir, hook_env, hook, {"session_id": f"end-{len(hook)}", "cwd": str(tmp_path), **HOOKS[hook](text)})
+    assert "We decided to ship the smaller importer in March." in map(_bare, _buffer(hook_env, f"end-{len(hook)}"))
+
+
+@pytest.mark.parametrize("hook", ["memory-turn-end.sh", "memory-checkpoint.sh"])
+def test_a_labelled_note_is_kept_once_and_whole(hook, hooks_dir, hook_env, tmp_path):
+    text = _text([["[Decision] Use pnpm for every install, because one store serves all repositories"], FILLER])
+    _run(hooks_dir, hook_env, hook, {"session_id": f"label-{len(hook)}", "cwd": str(tmp_path), **HOOKS[hook](text)})
+    assert _buffer(hook_env, f"label-{len(hook)}") == [text.split("\n")[0]]
+
+
+def test_the_checkpoint_hook_reads_prose_files_only(hooks_dir, hook_env, tmp_path):
+    for path in ("/w/a.py", "/w/bin/deploy", "/w/notes.adoc"):
+        _run(hooks_dir, hook_env, "memory-checkpoint.sh", {"session_id": "prose-only", "cwd": str(tmp_path), "tool_name": "Write", "tool_input": {
+            "file_path": path, "content": f"We chose rsync instead of scp for {path}, because it resumes uploads."}})
+    assert _buffer(hook_env, "prose-only") == ["We chose rsync instead of scp for /w/notes.adoc, because it resumes uploads."]
+
+
+def test_handoff_lists_open_work_and_no_solved_cause(hooks_dir, hook_env, tmp_path):
+    (tmp_path / "demo").mkdir()
+    _run(hooks_dir, hook_env, "memory-session-end.sh", {"session_id": "whole-ho", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(
+        _transcript(tmp_path, [["The root cause was a lock file that the cleanup step never removed."],
+                               ["Remaining:\n- Run the migration on staging\n- Update the docs"]]))})
+    handoff = (Path(hook_env["B12_DATA_DIR"]) / "memory-summaries" / "demo-handoff.md").read_text()
+    assert "  - Remaining: Run the migration on staging; Update the docs" in handoff and "Blockers" not in handoff
+
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import shared_patterns as sp  # noqa: E402
 
-PATTERNS = [(sp.DECISION_RE, "decision", 8), (sp.ERROR_RE, "error", 8), (sp.REASON_RE, "reasoning", 6)]
+PATTERNS = [(sp.DECISION_RE, "decision", 8), (sp.ERROR_RE, "error", 8), (sp.LEARNING_RE, "learning", 7), (sp.REASON_RE, "reasoning", 6)]
+
+
+@pytest.mark.parametrize("paragraphs", [EN, TR], ids=["en", "tr"])
+def test_codex_and_grok_paths_return_whole_sentences(paragraphs, tmp_path, monkeypatch):
+    import codex_session_end as codex
+    rows = [{"type": "session_meta", "payload": {"id": "whole-codex-1", "cwd": "/w/demo", "timestamp": "2026-01-01T00:00:00Z"}}] + [
+        {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "output_text", "text": _text(paragraphs)}]}}
+        for role in ("assistant", "assistant", "assistant")]
+    (tmp_path / "rollout.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    seen = []
+    monkeypatch.setattr(codex, "_scrub_text", lambda t: seen.append(t) or t)
+    codex.process_rollout(str(tmp_path / "rollout.jsonl"), force=True)
+    summary = next(t for t in reversed(seen) if t.startswith("# Session Summary"))
+    bullets = [line[2:] for line in summary.split("## ", 1)[1].splitlines() if line.startswith("- ")]
+    grok = [c for extract in (sp.extract_decisions, sp.extract_gotchas) for c in extract(_text(paragraphs))]
+    assert bullets and grok and not [c for c in bullets + grok if c not in _runs(paragraphs)], (bullets, grok)
+
+
+WHOLE = [  # stored exactly as written
+    "We moved to Node 22. The old one was slow.", "The client uses max. 3 retries, because the API bans faster callers.",
+    "It turns out that the cache folder is wiped on every reboot.", "Because the new parser drops comments, we decided to keep the old one.",
+    "Instead of Redis we decided to use SQLite, because one machine needs no server.", "%40 daha hızlı çalışıyor, çünkü önbellek bellekte duruyor.",
+    "Bu projede npm yerine pnpm kullanıyoruz, çünkü kilit dosyası daha küçük.", "Redis yerine SQLite kullanmaya karar verdik.",
+    "Why SQLite? Because the app runs on one machine."]
 
 
 @pytest.mark.parametrize("text, expected", [
+    *[(text, [text]) for text in WHOLE[1:]],
+    (WHOLE[0].replace("moved to", "switched to"), ["We switched to Node 22."]),
+    # A list item and a paragraph end without a period, and may open with a product name.
+    ("What changed:\n\n- npm was replaced with pnpm because installs took four minutes\n- ✅ Fixed the race in the timer\n\n**We decided to keep SQLite.** 🎉",
+     ["We decided to keep SQLite.", "Fixed the race in the timer", "npm was replaced with pnpm because installs took four minutes"]),
+    ("We went with two rules:\n- keep SQLite\n- drop the cache", ["We went with two rules: keep SQLite; drop the cache"]),
     # Hard-wrapped lines are one sentence; a date like "25. Kasım" does not end one.
     ("Redis yerine SQLite kullanıyoruz, çünkü tek makinede ayrı bir sunucu istemiyor ve\n25. Kasım sürümü de böyle.",
      ["Redis yerine SQLite kullanıyoruz, çünkü tek makinede ayrı bir sunucu istemiyor ve 25. Kasım sürümü de böyle."]),
-    # A sentence may open with a code name.
-    ("- `build.sh` stops early, because the cache folder is missing.",
-     ["`build.sh` stops early, because the cache folder is missing."]),
-    # The match may run on into the next sentence; only its own sentence is stored.
-    ("The new parser is fixed now. Old files still load.", ["The new parser is fixed now."]),
+    ("- `build.sh` stops early, because the cache folder is missing.", ["`build.sh` stops early, because the cache folder is missing."]),
+    # An open bracket does not swallow the sentences after it.
+    ("The screen is 27\" wide. We decided to keep it. The rest is unchanged.", ["We decided to keep it."]),
     # Decisions come first, whatever the order in the text.
     ("The job ran twice because the timer was doubled. We decided to keep a single timer.",
      ["We decided to keep a single timer.", "The job ran twice because the timer was doubled."]),
-    # Nothing to store: quotes, code, open ends, questions, next steps, a lean on nothing.
+    ("```make```\n\nWe decided to keep a single timer.", ["We decided to keep a single timer."]),
+    # Nothing to store: quotes, code, front matter, open ends, questions, next steps, a lean on nothing.
     ("> We decided to move the service to another region.", []),
     ("```\nWe decided to move the service to another region.\n```", []),
+    ("---\nname: note\ndescription: we decided to move the service because of the cost.\n---\n", []),
     ("We decided to move three services, because of the cost:", []),
+    ("We changed the address in the settings because of\n```\nregion = 2\n```\nsince the old region closes in March.", []),
     ("Should we use Postgres instead of SQLite because of the load?", []),
     ("I'll use the review skill for this because the diff is large.", []),
     ("This is slower, because every row is read twice.", []),
-    ("since the reboot the job has been stuck on the first step.", []),
 ])
 def test_only_statements_that_stand_alone(text, expected):
     assert [s for s, _, _ in sp.extract_statements(text, PATTERNS)] == expected
+
+
+def test_clip_leaves_no_piece_of_a_sentence():
+    text = "We keep config.toml small. " * 9
+    assert not [n for n in range(len(text)) if sp.clip(text, n).replace("We keep config.toml small.", "").strip()]
 
 
 @pytest.mark.parametrize("text", [

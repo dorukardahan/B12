@@ -88,19 +88,19 @@ fi
 echo "0" > "$COUNTER_FILE"
 
 # ── Extract scannable text ───────────────────────────────────
-# Written prose (not code files) and the tool result, truncated to 4000 chars. The shell
+# Written prose (not code files) and the tool result, the first 4000 chars. The shell
 # command, search pattern and file path are left out: they are never sentences,
 # and the prose patterns cut pieces such as `since 2026-07-16 --full 2>&1 | tail -8`
 # out of them (`--since`) and stored those as memories.
 SCAN_TEXT=$(echo "$INPUT" | jq -r '
   [
     (.tool_input | if type == "object" then
-      if (.file_path // "" | test("(^|/)[^./]*$|\\.(md|mdx|markdown|txt|rst)$"; "i"))
+      if (.file_path // .path // "README" | test("(^|/)(README|NOTES|TODO|CHANGELOG)$|\\.(md|mdx|mdc|markdown|txt|rst|adoc|asciidoc|org|qmd|rmd|tex|textile)$"; "i"))
       then (.content // "") else "" end
     else . end),
-    (.tool_result // "" | if length > 3000 then .[:3000] else . end)
-  ] | map(select(. != null and . != "")) | join("\n")
-' 2>/dev/null | head -c 4000)
+    (.tool_result // "")
+  ] | map(select(. != null and . != "")) | join("\n") | tostring | .[:20000]
+' 2>/dev/null)
 
 # Skip if nothing to scan
 if [ -z "$SCAN_TEXT" ] || [ ${#SCAN_TEXT} -lt 20 ]; then
@@ -218,7 +218,7 @@ try:
         TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, CORRECTION_RE,
         IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
         DB_PATH, content_hash, validate_metadata,
-        summary_filter, classify_by_prefix, extract_statements, leading_sentences,
+        summary_filter, classify_by_prefix, clip, extract_statements, leading_sentences,
     )
 except ImportError:
     # shared_patterns not available — skip silently
@@ -233,6 +233,8 @@ try:
 except ImportError:
     def _pii_scrub(_s):
         return _s
+
+scan_text = clip(scan_text, 4000)
 
 # ── Layer 0: Skip session summary recitations ───────────────
 if summary_filter(scan_text):

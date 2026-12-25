@@ -5,7 +5,7 @@ All notable changes to B12 are documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- Automatic capture stores whole statements instead of the piece around a matched word. The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, the Codex session end and the Grok hooks share one extraction: a pattern picks a sentence, and only a complete sentence is stored, together with the one before it when it leans on that. On a sample of 477 real hook events the share of half sentences fell from 91% to 0. Quoted lines, code blocks and code files are no longer captured.
+- Automatic capture stores whole statements instead of the piece around a matched word. The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, the Codex session end and the Grok hooks share one extraction: a pattern picks a sentence, and only the complete sentence is stored, together with the one before it when it leans on that. On a sample of 477 real hook events the share of half sentences fell from 91% to 0. Quoted lines, code blocks, front matter and written code files are no longer captured.
 
 ## [v11.85.1] — 2026-12-17
 

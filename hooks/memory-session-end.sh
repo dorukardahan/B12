@@ -164,7 +164,7 @@ sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
                              CORRECTION_RE, INFRA_RE, CONTENT_RE,
-                             summary_filter, extract_statements)
+                             summary_filter, clip, extract_statements)
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -243,17 +243,17 @@ try:
                                     text = re.sub(r'<(?:antml:)?thinking>.*?</(?:antml:)?thinking>', '', text, flags=re.DOTALL).strip()
                                     if not text:
                                         continue
-                                    assistant_messages.append(text[:500])
+                                    assistant_messages.append(clip(text, 2000))
 
-                                    # Pattern matching on full assistant text (scan up to 2000 chars)
-                                    scan_text = text[:2000]
+                                    # Pattern matching on the assistant text (the first 4000 chars)
+                                    scan_text = clip(text, 4000)
 
                                     # Layer 0: Skip session summary recitations (v12.2)
                                     if summary_filter(scan_text):
                                         continue
 
                                     for bucket, regex in BUCKETS:
-                                        bucket += [c for c, _, _ in extract_statements(scan_text, [(regex, '', 0)], limit=1, max_len=250)]
+                                        bucket += [c for c, _, _ in extract_statements(scan_text, [(regex, '', 0)], limit=1)]
 
                                 elif block.get('type') == 'tool_use':
                                     tool_name = block.get('name', '')
@@ -274,7 +274,7 @@ try:
                         text = ' '.join(b.get('text', '') for b in content if isinstance(b, dict))
                     for bucket, regex in ((preferences, PREFERENCE_RE), (corrections, CORRECTION_RE)):
                         bucket += [f"[user] {c}" for c, _, _ in
-                                   extract_statements(text[:2000], [(regex, '', 0)], limit=1, max_len=250)]
+                                   extract_statements(clip(text, 2000), [(regex, '', 0)], limit=1, min_words=3)]
 
             except (json.JSONDecodeError, KeyError, TypeError):
                 continue
@@ -585,7 +585,7 @@ if completed_parts:
 # Pending items (scan assistant messages for NEXT_STEP patterns)
 pending = []
 for msg in assistant_messages[-10:]:
-    pending += [c for c, _, _ in extract_statements(msg, [(NEXT_STEP_RE, '', 0)], limit=1, max_len=250)]
+    pending += [c for c, _, _ in extract_statements(msg, [(NEXT_STEP_RE, '', 0)], limit=1)]
 if pending:
     seen_p = set()
     handoff_lines.append("**Pending**:")
@@ -598,8 +598,8 @@ if pending:
 blockers = []
 for e in errors_fixes:
     e_lower = e.lower()
-    has_fix = any(w in e_lower for w in ['fixed', 'resolved', 'solved', 'workaround',
-                                          'düzelttik', 'çözdük', 'giderdik'])
+    has_fix = any(w in e_lower for w in ['fixed', 'resolved', 'solved', 'workaround', 'caused by', 'root cause',
+                                          'düzelttik', 'çözdük', 'giderdik', 'sebebi', 'nedeni'])
     if not has_fix:
         blockers.append(e)
 if blockers:

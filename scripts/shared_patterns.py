@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import sys
+from functools import lru_cache
 
 
 _UNUSABLE_SESSION_IDS = frozenset(
@@ -260,6 +261,7 @@ DECISION_RE = re.compile(
     r'|(?:switching from|replacing|migrating from)\s+\S+\s+(?:to|with)\s+'
     # Turkish patterns
     r'|(?:karar verdik?|seçtik?|tercih ettik?|bununla gid|bunu kullan)\s*.{5,}'
+    r'|(?:karar verdik|seçtik|tercih ettik)(?=\s*(?:[.!]|\Z))'
     r'|(?:yerine|değil de|bunun yerine)\s+\S+\s+.{3,}'
     r'|(?:planımız|yaklaşımımız|çözüm(?:ümüz)?)\s+.{5,}'
     r')'
@@ -274,6 +276,7 @@ ERROR_RE = re.compile(
     r'|(?:had to|needed to)\s+.{3,40}(?:because|due to|since)\s+.{3,}(?:error|bug|fail|broke|crash)'
     # Turkish patterns
     r'|(?:düzelttik?|çözdük?|giderdik?|fix.?ledik?)\s+.{5,}'
+    r'|(?:düzelttik|çözdük|giderdik)(?=\s*(?:[.!]|\Z))'
     r'|(?:hata|bug|sorun)\s+.{0,40}(?:sebebi|nedeni|çözümü|düzeltmesi)'
     r'|(?:sorun şuydu|hata şuydu|sebebi şuydu)\s*(?::)?\s+'
     r')'
@@ -450,22 +453,30 @@ def summary_filter(text: str) -> bool:
 # sessions. Here a pattern only picks a sentence; the sentence is what is stored.
 
 _NOT_PROSE_RE = re.compile(
-    r'^\s*(?:\||#{1,6}\s|</?[a-zA-Z!]|[-=*_]{3,}\s*$|\*\*[^*]+\*\*:?\s*$'
+    r'^\s*(?:#{1,6}\s|</?[a-zA-Z!]|[-=*_]{3,}\s*$|\*\*[^*]*[^*.!…]\*\*:?\s*$'
     r'|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
 _LIST_ITEM_RE = re.compile(r'^\s*(?:[-*•+]|(\d{1,2})[.)])\s+(?:\[[ xX]\]\s+)?')
+_EMOJI_RE = re.compile('^[→⇒►▶\\s]+|\\s*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')
 _OPENERS, _CLOSERS = '"“‘«([*_`', '"”’»)]*_`'
 _SENTENCE_END_RE = re.compile(
-    r'(?<=[.!?…])([%s]*)\s+(?=[%s]*[A-ZÇĞİÖŞÜ0-9$@#~/]|[`(]|https?://)' % (re.escape(_CLOSERS), re.escape(_OPENERS)))
-# "e.g. X", "25. Kasım" and "J. Doe" do not end a sentence.
-_ABBREVIATION_RE = re.compile(
-    r'(?:\b(?:e\.g|i\.e|vs|etc|approx|no|fig|dr|mr|mrs|ms|prof|st|inc|ltd|örn|vb|bkz|yak|doç|a\.ş)'
-    r'|(?<![\w.,:/-])\d{1,3}|(?<!\w)[A-ZÇĞİÖŞÜ])\.$', re.IGNORECASE)
+    r'(?<=[.!?…])([%s]*)\s+(?=[%s]*[A-ZÇĞİÖŞÜ0-9$@#~/%%]|[`(]|https?://)' % (re.escape(_CLOSERS), re.escape(_OPENERS)))
+# A dot that does not end the sentence: "e.g. X", "max. 3", "25. Kasım", "J. Doe".
+# "Node 22. The old one ..." does end one, as the word after it shows.
+_ABBREVIATION_RE = re.compile(r'(?<![\w.])(?:e\.g|i\.e|vs|dr|mr|mrs|ms|prof|st|örn|bkz|yak|doç)\.$', re.IGNORECASE)
+_BEFORE_NUMBER_RE = re.compile(
+    r'(?<![\w.])(?:max|min|approx|ca|no|nr|fig|incl|est|md|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.$', re.IGNORECASE)
+_ORDINAL_RE = re.compile(r'(?:(?<![\w.,:/-])\d{1,3}|(?<!\w)[A-ZÇĞİÖŞÜ])\.$')
+_OPENING_WORD_RE = re.compile(
+    r'(?:The|This|That|These|It|We|I|You|They|A|An|In|On|So|But|And|If|When|Now|Then|After|Before|All|Each|Both|No'
+    r'|Bu|Şu|O|Ve|Ama|Şimdi|Sonra|Artık|Yani|Eğer)\b')
 # These words point at the sentence before them, so that sentence comes along.
 _LEANS_BACK_RE = re.compile(
-    r'^(?:this|that|these|those|it|its|they|their|them|he|she|his|her|because|but|and|so|or|then|thus|hence'
-    r'|which|instead|otherwise|however|still|since then'
-    r'|bu|bun[au]n?|bunda|bundan|bunlar\w*|bununla|şu|şun[au]n?|o|on[au]n?|onda|ondan|onlar\w*|onunla|böyle\w*|öyle\w*'
-    r'|çünkü|zira|ama|fakat|ancak|ve|veya|yani|yoksa|yine de|yerine|sebebi|nedeni|oysa|dolayısıyla|böylece)(?=[\s,:;\x27’]|$)',
+    r'^(?:this(?! (?:repo\w*|project|machine|codebase|package|library|app|setup|server|branch)\b)|that|these|those'
+    r'|it(?! turn(?:s|ed) out)|its|they|their|them|he|she|his|her|because(?: of (?:this|that|it)|(?![^,]*,))|but|and|so|or'
+    r'|then|thus|hence|which|instead(?! of)|otherwise|however|still|since then|both|neither'
+    r'|bu(?! (?:proje|repo|depo|makine|sunucu|uygulama|kurulum|paket))|bun[au]n?|bunda|bundan|bunlar\w*|bununla'
+    r'|şu(?! an)|şun[au]n?|o|on[au]n?|onda|ondan|onlar\w*|onunla|böyle\w*|öyle\w*|ikisi\w*|burada'
+    r'|çünkü|zira|ama|fakat|ancak|ve|veya|yani|yoksa|yine de|yerine|sebebi|nedeni|oysa|dolayısıyla)(?=[\s,:;\x27’]|$)',
     re.IGNORECASE)
 # The agent announcing its next step, or an offer to the user, settles nothing.
 _NEXT_STEP_RE = re.compile(
@@ -473,28 +484,10 @@ _NEXT_STEP_RE = re.compile(
     re.IGNORECASE)
 
 
-def _prose_blocks(text):
-    """Paragraphs and list items as single lines. Code, tables, headings, quoted
-    lines and markup are left out; hard-wrapped lines are joined again."""
-    block, in_list, in_code, last = [], False, False, ''
-    for line in text.split('\n') + ['']:
-        fence = line.lstrip().startswith(('```', '~~~'))
-        in_code ^= fence
-        item = _LIST_ITEM_RE.match(line)
-        if item and block and not in_list and item.group(1) not in (None, '1'):
-            item = None  # "25. Kasım" at the start of a wrapped line
-        skip = fence or in_code or not line.strip() or line.lstrip().startswith('>') or bool(_NOT_PROSE_RE.match(line))
-        # A line break ends the block when the text does not run on: a short line
-        # before a capital, or a finished sentence before a lowercase start.
-        ended, upper = last.rstrip(_CLOSERS).endswith(('.', '!', '?', '…')), line.strip()[:1].isupper()
-        own_line = not upper if ended else upper and len(last) < 60
-        if block and (skip or item or own_line):
-            yield re.sub(r'\s+', ' ', ' '.join(block))
-            block = []
-        if not skip:
-            in_list = bool(item) or (in_list and bool(block))
-            last = re.sub(r'`?[─━═]{3,}`?', '', line[item.end():] if item else line).replace('**', '').strip()
-            block.append(last)
+def clip(text, limit):
+    """The first `limit` characters, cut back to the end of a line or a sentence."""
+    head = text[:limit]
+    return text if len(text) <= limit else head[:max(head.rfind('\n'), head.rfind('. ') + 1)]
 
 
 def _is_balanced(s):
@@ -502,84 +495,153 @@ def _is_balanced(s):
         s.count(a) == s.count(b) for a, b in ('()', '[]', '“”', '«»'))
 
 
+def _runs_on(tail, rest):
+    """True when the dot at the end of `tail` does not end the sentence."""
+    tail = tail.rstrip(_CLOSERS)
+    return bool(_ABBREVIATION_RE.search(tail) or (rest[:1].isdigit() and _BEFORE_NUMBER_RE.search(tail))
+                or (_ORDINAL_RE.search(tail) and not _OPENING_WORD_RE.match(rest)))
+
+
 def _sentences(block):
-    """(start, sentence) pairs of a block."""
-    out, start = [], 0
-    for m in _SENTENCE_END_RE.finditer(block):
-        head = block[start:m.end(1)]
-        # A quote or bracket that spans two sentences keeps them together. Nothing
-        # this long is stored, so there the cut only keeps the loop linear.
-        if len(head) > 2000 or (not _ABBREVIATION_RE.search(head.rstrip(_CLOSERS)[-12:]) and _is_balanced(head)):
-            out.append((start, head))
-            start = m.end()
-    return out + [(start, block[start:])]
+    out, start, ends = [], 0, list(_SENTENCE_END_RE.finditer(block))
+    for n, m in enumerate(ends):
+        end = m.end(1)
+        if end - start <= 2000:   # nothing longer is stored, the cut only keeps the loop linear
+            if _runs_on(block[max(start, end - 16):end], block[m.end():m.end() + 12]):
+                continue
+            later = [e.end(1) for e in ends[n + 1:n + 5]] + [len(block)]
+            if not _is_balanced(block[start:end]) and any(
+                    e - start <= 2000 and _is_balanced(block[start:e]) for e in later):
+                continue   # the open quote or bracket closes in one of the next sentences
+        out.append(block[start:end])
+        start = m.end()
+    return out + [block[start:]]
 
 
-def _match_begins_in(regex, block, start, end):
-    """True when a match begins at a word start between `start` and `end`; it may
-    run on into the next sentence."""
-    m = regex.search(block, start, end + 300)
+@lru_cache(maxsize=8)
+def _prose_blocks(text):
+    """Paragraphs and list items as (sentences, begins, ends, intro). Code, tables,
+    headings, quoted lines and markup are left out; hard-wrapped lines are joined.
+
+    `begins` and `ends`: the block really starts and stops there, so a product name may
+    open it in lower case and a list item needs no period. Code, a table or a quote is no
+    such edge. A line that ends in a colon takes the items under it when all of them fit;
+    `intro` is the length of that line.
+    """
+    blocks, in_code, is_open, edge = [], False, False, True
+    for raw in re.sub(r'\A---\n.*?\n---\n', '', text, flags=re.DOTALL).split('\n'):   # no front matter
+        line = raw.strip()
+        fence = line.startswith(('```', '~~~'))
+        if fence and line.count(line[:3]) == 1:   # ```cmd``` on one line opens nothing
+            in_code = not in_code
+        if fence or in_code or line.startswith(('>', '|')):
+            if is_open:
+                blocks[-1][2] = False
+            is_open = edge = False
+            continue
+        if not line or _NOT_PROSE_RE.match(raw):
+            is_open, edge = False, True
+            continue
+        item, last = _LIST_ITEM_RE.match(raw), blocks[-1][0][-1] if is_open else ''
+        if item and is_open and not blocks[-1][3] and item.group(1) not in (None, '1'):
+            item = None   # "25. Kasım" at the start of a wrapped line
+        # A line break ends the block when the text does not run on: the next word starts
+        # with a capital although it had room on the line, or a sentence is finished and
+        # the next line starts in lower case.
+        done = last.rstrip(_CLOSERS).endswith(('.', '!', '?', '…')) and not _runs_on(last[-16:], line)
+        room = len(last) + len(line.split()[0]) < 60 and not re.fullmatch(r'\[[^\]]{2,30}\]', last)
+        if is_open and (item or (not line[0].isupper() if done else line[0].isupper() and room)):
+            is_open, edge = False, True
+        body = _EMOJI_RE.sub('', raw[item.end():] if item else line)
+        body = re.sub(r'`?[─━═]{3,}`?', '', body).replace('**', '').strip()
+        if is_open:
+            blocks[-1][0].append(body)
+        else:
+            blocks.append([[body], edge or bool(item), True, bool(item)])
+        is_open, edge = True, False
+    out, items = [], []
+    for lines, begins, ends, is_item in reversed(blocks):
+        block = re.sub(r'\s+', ' ', ' '.join(lines)).strip()
+        sentences, intro = _sentences(block), 0
+        under = '; '.join(i.rstrip('.;,') for i in reversed(items))
+        if block.endswith(':') and 0 < len(items) < 9 and len(sentences[-1]) + len(under) < 400:
+            intro = len(sentences[-1])
+            sentences[-1] += ' ' + under
+        items = (items + [block])[:9] if is_item else []
+        out.append((sentences, begins, ends, intro))
+    return out[::-1]
+
+
+def _is_whole(sentence, begins, ends):
+    """Starts and ends like a sentence, or at an edge of its block, with nothing left open."""
+    first, tail = sentence.lstrip(_OPENERS)[:1], sentence.rstrip(_CLOSERS)
+    starts = first.isupper() or first.isdigit() or first in ('$', '@', '#', '~', '/', '%') or sentence.startswith('`')
+    stops = tail.endswith(('.', '!', '…')) and not tail.endswith('...') and not _ABBREVIATION_RE.search(tail[-12:])
+    return ((starts or (begins and first.isalpha())) and _is_balanced(sentence)
+            and (stops or (ends and not tail.endswith((':', ',', ';', '?', '...', '-', '–', '—')))))
+
+
+def _match_begins(regex, text, end):
+    """True when a match begins at a word start in the first `end` characters."""
+    m = regex.search(text)
     while m and m.start() < end:
-        if not block[max(0, m.start() - 1):m.start()].isalnum():
+        if not text[max(0, m.start() - 1):m.start()].isalnum():
             return True
-        m = regex.search(block, m.start() + 1, end + 300)
+        m = regex.search(text, m.start() + 1)
     return False
 
 
-def is_whole_sentence(s):
-    """True when `s` starts and ends like a sentence and leaves no bracket open."""
-    first, end = s.lstrip(_OPENERS)[:1], s.rstrip(_CLOSERS)
-    return ((first.isupper() or first.isdigit() or first in ('$', '@', '#', '~', '/') or s.startswith('`'))
-            and end.endswith(('.', '!', '…')) and not end.endswith('...') and _is_balanced(s))
-
-
-def extract_statements(text, patterns, limit=20, max_len=450):
+def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, latest=False):
     """Sentences of `text` that match one of `patterns` ((regex, category, score)).
 
-    Returns (statement, category, score) in the order of `patterns`. A sentence
-    that leans on the one before it ("This ...", "Bu yüzden ...") is returned
-    together with it, and dropped when nothing stands before it.
+    Returns (statement, category, score) in the order of `patterns`, and within one
+    pattern in the order of the text, or backwards with `latest`. A sentence that
+    leans on the one before it ("This ...", "Bu yüzden ...") is returned together
+    with it, and dropped when nothing stands before it.
     """
     found = {}
-    for n, block in enumerate(_prose_blocks(text or '')):
-        starts, sentences = zip(*_sentences(block))
-        for i, sentence in enumerate(sentences):
-            rank = next((r for r, p in enumerate(patterns) if _match_begins_in(
-                p[0], block, starts[i], starts[i] + len(sentence))), None)
-            if rank is None or not is_whole_sentence(sentence):
+    for n, (sentences, begins, ends, intro) in enumerate(_prose_blocks(text or '')):
+        block = ' '.join(sentences)
+        live = [(rank, p[0]) for rank, p in enumerate(patterns) if p[0].search(block)]
+        for i, sentence in enumerate(sentences if live else ()):
+            final = i == len(sentences) - 1
+            # A match may run on into the next sentence, but not begin among the added items.
+            ahead = '' if final else ' ' + sentences[i + 1][:300]
+            rank = next((r for r, regex in live if _match_begins(
+                regex, sentence + ahead, intro if final and intro else len(sentence))), None)
+            if rank is None or not _is_whole(sentence, begins and not i, ends and final):
                 continue
             first = i
-            while first and starts[i] - starts[first] < max_len and _LEANS_BACK_RE.match(sentences[first].lstrip(_OPENERS)):
+            while first and i - first < 8 and _LEANS_BACK_RE.match(sentences[first].lstrip(_OPENERS)):
                 first -= 1
-            opening = sentences[first].lstrip(_OPENERS)
-            statement = ' '.join(sentences[first:i + 1])
-            if (_LEANS_BACK_RE.match(opening) or _NEXT_STEP_RE.match(opening) or not is_whole_sentence(sentences[first])
-                    or not 25 <= len(statement) <= max_len or len(statement.split()) < 5
+            opening, statement = sentences[first].lstrip(_OPENERS), ' '.join(sentences[first:i + 1])
+            if (_LEANS_BACK_RE.match(opening) or _NEXT_STEP_RE.match(opening)
+                    or not (first == i or _is_whole(sentences[first].replace('?', '.'), begins and not first, False))
+                    or not 5 * min_words <= len(statement) <= max_len or len(statement.split()) < min_words
                     or looks_like_code(re.sub(r'`[^`]*`', 'x', statement))):
                 continue
             # The longer of two statements that open with the same sentence wins.
             found[n, first] = (min(rank, found.get((n, first), (rank,))[0]), statement)
-    unique = {statement: rank for rank, statement in sorted(found.values(), key=lambda f: -f[0])}
-    ordered = sorted(unique.items(), key=lambda f: f[1])
-    return [(s, patterns[r][1], patterns[r][2]) for s, r in ordered[:limit]]
+    ordered = sorted(found.items(), key=lambda f: (f[1][0], [-k if latest else k for k in f[0]]))
+    ranks = {statement: rank for _, (rank, statement) in reversed(ordered)}   # the first one of equal texts counts
+    return [(s, *patterns[ranks[s]][1:]) for s in dict.fromkeys(s for _, (_, s) in ordered)][:limit]
 
 
 def leading_sentences(text, max_len=300):
-    """The whole sentences `text` opens with, as many as fit; '' when none does."""
-    out = ''
-    for _, sentence in _sentences(next(_prose_blocks(text or ''), '')):
-        if not is_whole_sentence(sentence) or len(out) + len(sentence) >= max_len:
+    """The whole sentences `text` opens with, as many as fit; '' when there are none."""
+    out, (sentences, begins, ends, _) = '', next(iter(_prose_blocks(text or '')), ((), False, False, 0))
+    for i, sentence in enumerate(sentences):
+        if not _is_whole(sentence, begins and not i, ends and i == len(sentences) - 1) or len(out) + len(sentence) >= max_len:
             break
         out = f'{out} {sentence}'.strip()
-    return out
+    return out if len(out.split()) > 3 else ''
 
 
-def _extract(pattern, text):
-    """Statements for the lightweight platform hooks. Empty when `text` is a
-    session-summary recitation."""
+def _extract(pattern, text, min_words=4):
+    """Statements for the lightweight platform hooks; none from a recited session summary."""
     if not text or summary_filter(text):
         return []
-    return [s for s, _, _ in extract_statements(text, [(pattern, '', 0)])]
+    return [s for s, _, _ in extract_statements(clip(text, 8000), [(pattern, '', 0)], min_words=min_words)]
 
 
 def extract_decisions(text):
@@ -599,7 +661,7 @@ def extract_learnings(text):
 
 def extract_preferences(text):
     """User preferences (EN + TR) — `user prefers`, `always use`, `kullanıcı tercih`…"""
-    return _extract(PREFERENCE_RE, text)
+    return _extract(PREFERENCE_RE, text, min_words=3)
 
 
 # ── Layer 1: [Label] prefix auto-classification ─────────────

@@ -62,7 +62,7 @@ PROJECT_NAME=$(basename "${PWD:-/tmp}")
 python3 - "$RESPONSE" "$BUFFER_FILE" "$_B12_HOOK_DIR/scripts" "$PROJECT_NAME" << 'PYEOF'
 import sys, os, json, fcntl
 
-response_text, buffer_file, scripts_dir, project_name = sys.argv[1:5]
+text, buffer_file, scripts_dir, project_name = sys.argv[1:5]
 
 sys.path.insert(0, scripts_dir)
 try:
@@ -76,17 +76,13 @@ except ImportError:
 
 # Skip "this is a summary of what I just did" recitations — the
 # session-end pipeline already handles those.
-if summary_filter(response_text):
+if summary_filter(text):
     sys.exit(0)
 
-# The whole response: a tail cut inside a code block would read prose as code.
-text = response_text
-
 # Layer 1: prefix-classified sentences (e.g. "[Decision] ..." lines).
-found = []
 prefix_result = classify_by_prefix(text)
-if prefix_result and leading_sentences(text):
-    found.append((leading_sentences(text), prefix_result["type"], 9))
+labelled = leading_sentences(text) if prefix_result else ""
+found = [(labelled, prefix_result["type"], 9)] if labelled else []
 
 # Layer 2: pattern scan. Tighter score floor than checkpoint hook —
 # end-of-turn fires once per turn, so we can afford to be selective.
@@ -100,9 +96,11 @@ PATTERNS = [
     (BLOCKER_RE,    "blocker",    8),
 ]
 
-# Cap of 5: a single response shouldn't flood the buffer.
+# Cap of 5: a single response shouldn't flood the buffer. The latest first, since the
+# conclusion stands at the end of a reply.
+found += [s for s in extract_statements(text, PATTERNS, latest=True) if s[0] not in labelled]
 candidates = [{"content": c, "category": category, "score": score, "hash": content_hash(c), "source": "turn_end"}
-              for c, category, score in (found + extract_statements(text, PATTERNS))[:5]]
+              for c, category, score in found[:5]]
 
 if not candidates:
     sys.exit(0)

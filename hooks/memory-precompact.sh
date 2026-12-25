@@ -37,7 +37,7 @@ import sys, json, os, re
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-                             summary_filter, extract_statements, leading_sentences)
+                             summary_filter, clip, extract_statements, leading_sentences)
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -106,7 +106,7 @@ try:
                                 # The strongest matching statement, else what the text opens with.
                                 # Whole sentences only: these lines are read again after
                                 # the compaction and the best ones go to the store.
-                                best = extract_statements(text, PATTERNS, limit=1, max_len=300)
+                                best = extract_statements(clip(text, 4000), PATTERNS, limit=1)
                                 if best:
                                     scored_items.append((best[0][2], best[0][1], best[0][0]))
                                 elif len(text) > 100 and leading_sentences(text, 200):

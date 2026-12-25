@@ -87,9 +87,10 @@ PATTERNS = [
     (BLOCKER_RE,   "blocker",    8),
 ]
 
+# The latest first: a subagent puts its findings at the end.
 candidates = [{"content": prefix + text_, "category": category, "score": score, "hash": content_hash(prefix + text_),
                "source": f"subagent_stop:{agent_type or 'unknown'}"}
-              for text_, category, score in extract_statements(response_text, PATTERNS, limit=4)]
+              for text_, category, score in extract_statements(response_text, PATTERNS, limit=4, latest=True)]
 
 if not candidates:
     sys.exit(0)

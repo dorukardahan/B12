@@ -35,7 +35,7 @@ from transcript_adapter import (
 from shared_patterns import (
     DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
     IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
-    TOOL_PREF_RE, CORRECTION_RE, extract_statements,
+    TOOL_PREF_RE, CORRECTION_RE, clip, extract_statements,
 )
 
 
@@ -463,11 +463,11 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
     blockers = []
 
     for text in assistant_texts:
-        snippet = _scrub_text(text[:2000])
+        snippet = _scrub_text(clip(text, 4000))
         for bucket, regexes in ((decisions, (DECISION_RE, IMPLICIT_DECISION_RE)), (errors, (ERROR_RE, CORRECTION_RE)),
                                 (learnings, (LEARNING_RE, REASON_RE)), (preferences, (PREFERENCE_RE, TOOL_PREF_RE)),
                                 (blockers, (BLOCKER_RE,))):
-            bucket += [s for s, _, _ in extract_statements(snippet, [(r, "", 0) for r in regexes], limit=1, max_len=250)]
+            bucket += [s for s, _, _ in extract_statements(snippet, [(r, "", 0) for r in regexes], limit=1)]
 
     # Build session summary
     summary_lines = []
