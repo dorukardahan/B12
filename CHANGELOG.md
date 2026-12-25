@@ -2,6 +2,14 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- The installer leaves a target alone that is a link and names it in a message: instruction files, rules, skills and their folders, and MCP and settings files. Before, it wrote through the link, so installing B12 for one tool changed the rule file of all tools that share it. To write through links, for example into a dotfiles repository, set `B12_FOLLOW_LINKS=1`.
+
+### Fixed
+- `./install.sh --codex` no longer deletes a skill behind a link when it removes old copies from `~/.codex/skills`.
+
 ## [v11.85.1] — 2026-12-17
 
 Cleaner Antigravity CLI installation with a single B12 MCP server and valid plugin rule frontmatter.
