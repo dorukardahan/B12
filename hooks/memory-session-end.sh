@@ -584,7 +584,7 @@ if completed_parts:
 # Pending items (scan assistant messages for NEXT_STEP patterns)
 pending = []
 for msg in assistant_messages[-10:]:
-    pending += [c for c, _, _ in extract_statements(msg, [(NEXT_STEP_RE, '', 0)], limit=1)]
+    pending += [c for c, _, _ in extract_statements(msg, [(NEXT_STEP_RE, 'next_step', 0)], limit=1)]
 if pending:
     seen_p = set()
     handoff_lines.append("**Pending**:")

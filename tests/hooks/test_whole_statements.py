@@ -143,9 +143,9 @@ def test_handoff_lists_open_work_but_no_solved_error(hooks_dir, hook_env, tmp_pa
     _run(hooks_dir, hook_env, "memory-session-end.sh", {"session_id": "whole-ho", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(
         _transcript(tmp_path, [["The root cause was a lock file that the cleanup step never removed.", "The bug is fixed now."]],
                     [["The error was caused by a missing credential, and the release is still blocked."]],
-                    [["## Remaining\n\n- Run the migration on staging\n- Update the docs"]]))})
+                    [["## Remaining\n\n- Run the migration on staging\n- Update the docs"]], [["I will write the remaining tests tomorrow."]]))})
     handoff = (Path(hook_env["B12_DATA_DIR"]) / "memory-summaries" / "demo-handoff.md").read_text()
-    assert handoff.endswith("**Pending**:\n  - Remaining: Run the migration on staging; Update the docs\n"
+    assert handoff.endswith("**Pending**:\n  - Remaining: Run the migration on staging; Update the docs\n  - I will write the remaining tests tomorrow.\n"
                             "**Blockers**:\n  - The error was caused by a missing credential, and the release is still blocked.")
 
 

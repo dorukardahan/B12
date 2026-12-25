@@ -478,7 +478,7 @@ _LEANS_BACK_RE = re.compile(
     r'|şu(?! an)|şun[au]n?|o|on[au]n?|onda|ondan|onlar\w*|onunla|böyle\w*|öyle\w*|ikisi\w*|burada'
     r'|çünkü|zira|ama|fakat|ancak|ve|veya|yani|yoksa|yine de|yerine|sebebi|nedeni|oysa|dolayısıyla)(?=[\s,:;\x27’]|$)',
     re.IGNORECASE)
-# The agent announcing its next step, or an offer to the user, settles nothing.
+# The agent announcing its next step, or an offer to the user, settles nothing (but is open work).
 _NEXT_STEP_RE = re.compile(
     r"^(?:(?:now |next,? )?(?:I['’]ll|I will|I['’]m going to|let me)|if you (?:want|like)|şimdi|birazdan|istersen)\b",
     re.IGNORECASE)
@@ -617,7 +617,7 @@ def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, lates
             while first and i - first < 8 and _LEANS_BACK_RE.match(sentences[first].lstrip(_OPENERS)):
                 first -= 1
             opening, statement = sentences[first].lstrip(_OPENERS), ' '.join(sentences[first:i + 1])
-            if (_LEANS_BACK_RE.match(opening) or _NEXT_STEP_RE.match(opening)
+            if (_LEANS_BACK_RE.match(opening) or (_NEXT_STEP_RE.match(opening) and patterns[rank][1] != 'next_step')
                     or not (first == i or _is_whole(sentences[first].replace('?', '.'), begins and not first, False))
                     or not 5 * min_words <= len(statement) <= max_len or len(statement.split()) < min_words
                     or looks_like_code(re.sub(r'`[^`]*`', 'x', statement))):
