@@ -169,6 +169,7 @@ def test_codex_and_grok_paths_return_whole_sentences(paragraphs, tmp_path, monke
     bullets = [line[2:] for line in summary.split("## ", 1)[1].splitlines() if line.startswith("- ")]
     grok = [c for extract in (sp.extract_decisions, sp.extract_gotchas) for c in extract(_text(paragraphs))]
     assert bullets and grok and not [c for c in bullets + grok if c not in _runs(paragraphs)], (bullets, grok)
+    assert sp.extract_preferences("Always use pnpm.") == ["Always use pnpm."]   # a preference may have three words
 
 
 WHOLE = [  # stored exactly as written

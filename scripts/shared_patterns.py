@@ -620,7 +620,7 @@ def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, lates
             if (_LEANS_BACK_RE.match(opening) or (_NEXT_STEP_RE.match(opening) and patterns[rank][1] != 'next_step')
                     or not (first == i or _is_whole(sentences[first].replace('?', '.'), begins and not first, False))
                     or not 5 * min_words <= len(statement) <= max_len or len(statement.split()) < min_words
-                    or looks_like_code(re.sub(r'`[^`]*`', 'x', statement))):
+                    or looks_like_code(re.sub(r'`[^`]*`', 'x', statement), min_words)):
                 continue
             # The longer of two statements that open with the same sentence wins.
             found[n, first] = (min(rank, found.get((n, first), (rank,))[0]), statement)
@@ -818,12 +818,12 @@ _CLI_FLAG_RE = re.compile(r"(?:^|\s)--?[a-zA-Z][\w-]*")
 _SHELL_PIPE_RE = re.compile(r"2>&1|\|\s*(?:head|tail|grep|jq|sed|awk|wc|sort|uniq|xargs|cut|tee)\b")
 
 
-def looks_like_code(text):
+def looks_like_code(text, min_words=4):
     """True for a regex match that is a shell command or code fragment, not a
     sentence. Pattern matches over tool output kept pieces such as
     `since 2026-07-16 --full 2>&1 | tail -8` as memories."""
     t = text.strip()
-    if len(re.findall(r"[^\W\d_]{2,}", t)) < 4 or _SHELL_PIPE_RE.search(t):
+    if len(re.findall(r"[^\W\d_]{2,}", t)) < min_words or _SHELL_PIPE_RE.search(t):
         return True
     flags = len(_CLI_FLAG_RE.findall(t))
     hits = sum(1 for m in _CODE_MARKS if m.search(t)) + (flags >= 2) + (flags >= 4)
