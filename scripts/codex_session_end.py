@@ -204,9 +204,7 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
     # caller's deliberate per-category importance (0.6-0.8 fractional micro-memories
     # / 1.0-2.0 level macro-verbs) is preserved otherwise — finalize's type floor /
     # content heuristic are NOT applied here: they would override the context-
-    # assigned value and, being fractional, could drop a level value below the
-    # un-normalized downstream filters that read importance_score raw
-    # (b12_long_session >= 0.7/0.8).
+    # assigned value.
     try:
         import b12_importance as _b12imp
         if _b12imp.is_secret(content):

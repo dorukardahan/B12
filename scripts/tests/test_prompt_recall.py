@@ -1,0 +1,152 @@
+"""prompt_recall returns a memory only when it names what the prompt names and means something similar."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+np = pytest.importorskip("numpy")
+sqlite_vec = pytest.importorskip("sqlite_vec")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import embed_daemon  # noqa: E402
+
+BACKUP, LOGO, OTHER = np.eye(4, dtype=np.float32)[:3]
+KEPT, HOOK = {"source_type": "user"}, {"source": "checkpoint"}
+NOW = time.time()
+
+
+class _Model:
+    """Everything a prompt says is about backups."""
+
+    def __init__(self):
+        self.asked = []
+
+    def encode(self, texts, normalize_embeddings=True):
+        self.asked += texts
+        return np.array([BACKUP] * len(texts))
+
+
+@pytest.fixture
+def recall(tmp_path):
+    db = sqlite3.connect(tmp_path / "mem.db")
+    db.enable_load_extension(True)
+    sqlite_vec.load(db)
+    db.executescript(
+        "CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, memory_type TEXT, tags TEXT, metadata TEXT, created_at REAL,"
+        " deleted_at REAL, valid_until TEXT);"
+        "CREATE VIRTUAL TABLE memory_fts USING fts5(content, tags, content='memories', content_rowid='id', tokenize='unicode61');"
+        "CREATE VIRTUAL TABLE memory_embeddings USING vec0(content_embedding FLOAT[4] distance_metric=cosine);")
+
+    def add(mid, content, vector=BACKUP, meta=KEPT, **columns):
+        row = {"id": mid, "content": content, "memory_type": "decision", "tags": "proj:demo", "metadata": json.dumps(meta), "created_at": NOW, **columns}
+        db.execute(f"INSERT INTO memories ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+        db.execute("INSERT INTO memory_fts (rowid, content, tags) VALUES (?, ?, ?)", (mid, content, row["tags"]))
+        db.execute("INSERT INTO memory_embeddings (rowid, content_embedding) VALUES (?, ?)", (mid, np.asarray(vector, dtype=np.float32).tobytes()))
+
+    for n in range(400):   # an ordinary store, in which a name is rare
+        add(1000 + n, f"Ordinary note {n}: the Report was checked and the backup is fine.", OTHER)
+    model = _Model()
+
+    def go(prompt, **data):
+        db.commit()
+        reply = embed_daemon.handle_request(model, {
+            "op": "prompt_recall", "prompt": prompt, "db_path": str(tmp_path / "mem.db"), "project": "demo", **data}, 0.0, 0)
+        assert reply["ok"], reply
+        return reply["results"]
+
+    def empty():
+        for table in ("memories", "memory_embeddings"):
+            db.execute(f"DELETE FROM {table}")
+        db.execute("INSERT INTO memory_fts (memory_fts) VALUES ('delete-all')")
+
+    go.add, go.empty, go.asked, go.ids = add, empty, model.asked, lambda prompt, **data: [r["id"] for r in go(prompt, **data)]
+    return go
+
+
+def test_needs_a_shared_name_and_a_similar_meaning(recall):
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    recall.add(2, "Polaris got a new logo.", LOGO)
+    recall.add(3, "Every backup runs at two in the morning.")
+    (hit,) = recall("when does the polaris backup run?")
+    assert (hit["id"], hit["type"], hit["project"], hit["names"]) == (1, "decision", "", ["Polaris"])
+    assert hit["text"] == "The backup of Polaris runs at two in the morning."
+
+
+def test_the_only_memory_with_the_name_is_found_among_nearer_ones(recall):
+    # SQLite turns "rowid IN (x)" into "rowid = x", which sqlite-vec does not apply to a nearest-neighbour search.
+    for n in range(320):
+        recall.add(5000 + n, f"Backup note {n} is fine.")
+    recall.add(1, "The backup of Polaris runs at two in the morning.", [0.8, 0.6, 0, 0])
+    assert recall.ids("when does the polaris backup run?") == [1]
+
+
+def test_a_common_name_counts_for_the_nearest_memories(recall):
+    for n in range(60):   # the project's own name stands in one memory out of eight
+        recall.add(5000 + n, f"Note {n} says that Polaris is fine.", OTHER)
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    assert recall.ids("when does the polaris backup run?") == [1]
+
+
+def test_a_young_store_finds_its_only_project(recall):
+    recall.empty()
+    for n in range(10):
+        recall.add(10 + n, f"Step {n} of the Polaris logo is done.", LOGO)
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    assert recall.ids("when does the polaris backup run?") == [1]
+
+
+def test_nothing_is_shown_and_nothing_embedded_without_a_name(recall):
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    assert recall("earlier you said the backup is fine, please check the report again") == []
+    assert recall.asked == []
+
+
+@pytest.mark.parametrize("memory, prompt", [
+    ("Yedekler artık İzmir sunucusunda.", "izmirdeki yedekleme ne zaman bitiyor?"),
+    ("Yedekleme betiği IZMIR sunucusunda çalışıyor.", "İzmir'deki yedekleme betiği nerede?"),
+    ("Yedekler artık Işık sunucusunda duruyor.", "ışık sunucusundaki yedekleri sil"),
+    ("Yedekler artık Işık sunucusunda duruyor.", "isik sunucusundaki yedekleri sil"),
+    ("The nightly job calls backup-bot twice.", "why does backup-bot run two times?"),
+    ("Backups need `zstd` on the server.", "which zstd level do the backups use?"),
+])
+def test_names_match_across_spelling_and_endings(recall, memory, prompt):
+    recall.add(1, memory)
+    assert recall.ids(prompt) == [1]
+
+
+def test_only_the_sentences_with_a_name_are_compared(recall):
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    assert recall.ids("Thanks, that looks good. The Polaris backup failed again! What now?") == [1]
+    assert recall.asked == ["demo: The Polaris backup failed again!"]
+
+
+def test_leftovers_of_automatic_capture_are_not_shown(recall):
+    recall.add(1, "because Polaris keeps the backup open.", meta=HOOK)
+    recall.add(2, "[error] Bash failed in Polaris: the backup is locked.", meta=HOOK)
+    recall.add(3, "polaris-cli: use it for every Polaris backup.")          # stored on purpose, so the start is meant
+    recall.add(4, "Polaris is the only server with a backup, so Polaris stays up.", meta=HOOK)
+    assert recall.ids("is there a polaris backup?") == [3, 4]
+
+
+def test_seen_repeated_and_retired_memories_are_left_out(recall):
+    recall.add(1, "The backup of Polaris runs at night.")
+    recall.add(2, "[Decision] The backup of Polaris runs at night!")
+    recall.add(3, "The backup of Polaris went to a new disk.")
+    for mid, columns in enumerate(({"deleted_at": NOW}, {"valid_until": "2020-01-01"}, {"memory_type": "session_summary"}, {"tags": "session-summary"}), 4):
+        recall.add(mid, f"Summary {mid} of the Polaris backup.", **columns)
+    first = recall.ids("is there a polaris backup?")
+    assert len(first) == 2 and 3 in first
+    assert recall.ids("is there a polaris backup?", skip_ids=[1, 2]) == [3]
+    assert recall.ids("is there a polaris backup?", limit=1) == first[:1]
+
+
+def test_a_newer_memory_wins_and_an_untyped_one_has_a_type(recall):
+    recall.add(1, "We keep ten backups on Polaris.", created_at=NOW - 300 * 86400)
+    recall.add(2, "Polaris keeps three backups.", memory_type=None)   # a name, as the older memory shows
+    assert [(r["id"], r["type"]) for r in recall("how many backups does polaris keep?")] == [(2, "general"), (1, "decision")]

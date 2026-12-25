@@ -2,6 +2,14 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- The prompt hook shows only memories that belong to the prompt, and nothing when none does. A memory has to share a name with the prompt and mean something similar; the embed daemon decides in one call (op `prompt_recall`). Judged by hand on 101 real prompts, 13% of the shown memories belonged to the prompt before and 88% now, and the memories that were needed are found about as often. A lookup takes about 0.3 s instead of 0.7 s.
+
+### Removed
+- The line that told the agent to "surface these memories aggressively" after a word such as "earlier", the filler results (graph neighbours, keyword matches without the embed daemon, the hint on few results), and the periodic and topic-shift re-surfacing with `scripts/b12_long_session.py`, `B12_RESURFACE_EVERY_N` and `B12_TOPICSHIFT_*`.
+
 ## [v11.85.1] — 2026-12-17
 
 Cleaner Antigravity CLI installation with a single B12 MCP server and valid plugin rule frontmatter.

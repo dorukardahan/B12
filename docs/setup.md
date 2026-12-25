@@ -402,7 +402,7 @@ cat ~/.B12/memory-summaries/<your-project>-latest.md
 # Test SessionStart
 echo '{"source":"startup","cwd":"/tmp","session_id":"test"}' | ~/.B12/hooks/memory-session-start.sh
 
-# Test retrieval
+# Test retrieval (prints nothing when no memory belongs to the prompt)
 echo '{"prompt":"how does authentication work","cwd":"/tmp","session_id":"test"}' | ~/.B12/hooks/memory-retrieval.sh
 ```
 

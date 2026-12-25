@@ -53,10 +53,9 @@ Session lifecycle:
        |                                + cross-project hints
        |                                + feedback alerts
        v
-[UserPromptSubmit] ─── every prompt ──> Extract keywords
-       |                                 FTS5 hybrid retrieval
-       |                                 Effective-stability combined scoring
-       |                                 Strength boost top results
+[UserPromptSubmit] ─── every prompt ──> Memories that share a name with the
+       |                                 prompt and mean something similar,
+       |                                 or nothing
        v
 [PreToolUse] ─── memory_store ────────> Auto-inject scope tags
        |                                 (proj:<name>, user:<setup>)
@@ -139,35 +138,25 @@ On `compact`:
 - waits up to 120 s for the daemon to answer a `health` request (a leftover socket file is not enough), and does not touch the stamp if it never does
 - embeds at most 200 rows in at most 60 s, ten per daemon call, and stores a vector only if the row still has the content that was embedded
 
-### UserPromptSubmit hook (v2)
+### UserPromptSubmit hook (v7)
 
-**Purpose**: Proactively retrieve relevant memories before Claude processes each user message.
+**Purpose**: show Claude the memories that belong to the prompt before it answers, and nothing when none does.
 
-Process:
-1. Skip slash commands (pattern: `/word`) and host notifications (a prompt that starts with `<task-notification>`, which Claude Code sends when a background task finishes; it is not the user's words)
-2. Extract keywords from user prompt (stop-word removal, 12-word limit)
-3. Build FTS5 query with OR operators
-4. Run hybrid scoring: `0.25×decay + 0.25×importance + 0.40×relevance + 0.10×strength_score`
-   where `decay = max(1/(1 + age_days/(9·eff_stability)), 0.01)`, `eff_stability = strength × (1 + 4×importance)`, and `strength_score = min(strength/5, 1)`
-5. Boost strength of top 3 results (+0.2, max 5.0) via CTE-aligned UPDATE
-6. **Q2 long-session re-surface** (every Nth turn, default 20): asks
-   `scripts/b12_long_session.py` for a small batch of THIS session's
-   early-captured high-importance memories so they don't fade out of
-   the model's effective working window
-7. **T1 per-turn token cap** (~800 token chars-proxy) trims context
-   tail before injection; survived memory rows are counted via either
-   the Q4 4-field `|src:` anchor or, when Q4 reformat fell back to
-   legacy `[type] preview` rows, an awk pattern that excludes the
-   known header tokens (`directive`, `Note`, `long-session`, `trimmed`)
-8. **T2 cumulative cap** (~80K token chars-proxy per session): logs
-   skip events to `memory-logs/token-budget-skips.jsonl` and exits
-   without inject when crossing the ceiling
-9. **T3 dedup ledger** (`session-dedup-<sid>.txt`): only writes IDs
-   AFTER T1/T2 accept the inject, so re-surface IDs that the model
-   never saw won't suppress later turns
-10. Return results as `additionalContext`
+The hook asks the embed daemon one question (op `prompt_recall`, `scripts/prompt_recall.py`):
 
-**SQL injection protection**: All keywords stripped of `'"();{}` characters before SQL interpolation.
+1. **Names.** A word of the prompt counts as a name of a memory when most memories do not have it and this memory writes it like a name: with a capital letter inside a sentence, with digits, as code, or joined by `-`, `_`, `.` or `/`. Words are compared without accents and by their first five letters, so `izmirdeki` finds `İzmir`. A rare name (in at most 3% of the memories) is looked up in all of them, a more common one (at most 20%, or 100 memories) only among the 300 nearest to the prompt.
+2. **Meaning.** The score is the cosine between the memory and the sentences of the prompt that carry a name. It gets a little more for a memory stored with `memory_store`, for the same project and for a rare name, and a little less with age and in a prompt with many names. It has to reach 0.62.
+3. **Left out**: session summaries, progress notes, expired rows, raw tool failures, half sentences from older automatic captures, near-identical rows, and what this session has seen already.
+
+At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 88%, and a memory that was needed is found about as often as before.
+
+Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), and gives up after 1.5 s. Further limits:
+
+- **T1 per-turn cap** (~800 tokens): only whole memories, as many as fit
+- **T2 cumulative cap** (~80K tokens per session): logs to `memory-logs/token-budget-skips.jsonl` and shows nothing more
+- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory is shown once per session
+
+Every lookup is logged as `hook_retrieval` in `memory-logs/feedback.jsonl`. Shown memories get an FSRS review in the background, and a warning when a `contradicts` edge leads to another memory.
 
 ### PreToolUse hook (v1)
 
@@ -316,7 +305,7 @@ This prevents the "thousand similar memories" problem that accumulates over mont
 | **preference** | `user:pref` | User preferences (always global) |
 | **setup** | `user:<setup>` | Team/workflow specific to a particular setup |
 
-The PreToolUse tag enforcement hook automatically injects `proj:` and `user:` tags on every `memory_store` call. The retrieval hook defaults to filtering by `proj:<current>` and widens scope when results are sparse.
+The PreToolUse tag enforcement hook automatically injects `proj:` and `user:` tags on every `memory_store` call. The retrieval hook gives memories of the current project a small advantage.
 
 ## Security
 
