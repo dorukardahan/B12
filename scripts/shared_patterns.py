@@ -474,7 +474,7 @@ _LEANS_BACK_RE = re.compile(
     r'^(?:this(?! (?:repo\w*|project|machine|codebase|package|library|app|setup|server|branch)\b)|that|these|those'
     r'|it(?! turn(?:s|ed) out)|its|they|their|them|he|she|his|her|because(?: of (?:this|that|it)|(?![^,]*,))|but|and|so|or'
     r'|then|thus|hence|which|instead(?! of)|otherwise|however|still|since then|both|neither'
-    r'|bu(?! (?:proje|repo|depo|makine|sunucu|uygulama|kurulum|paket))|bun[au]n?|bunda|bundan|bunlar\w*|bununla'
+    r'|bu(?! (?:proje|repo|depo|makine|sunucu|uygulama|kurulum|paket|arada))|bun[au]n?|bunda|bundan(?! (?:sonra|böyle))|bunlar\w*|bununla'
     r'|şu(?! an)|şun[au]n?|o|on[au]n?|onda|ondan|onlar\w*|onunla|böyle\w*|öyle\w*|ikisi\w*|burada'
     r'|çünkü|zira|ama|fakat|ancak|ve|veya|yani|yoksa|yine de|yerine|sebebi|nedeni|oysa|dolayısıyla)(?=[\s,:;\x27’]|$)',
     re.IGNORECASE)

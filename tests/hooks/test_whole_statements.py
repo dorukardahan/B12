@@ -176,7 +176,7 @@ WHOLE = [  # stored exactly as written
     "It turns out that the cache folder is wiped on every reboot.", "Because the new parser drops comments, we decided to keep the old one.",
     "Instead of Redis we decided to use SQLite, because one machine needs no server.", "%40 daha hızlı çalışıyor, çünkü önbellek bellekte duruyor.",
     "Bu projede npm yerine pnpm kullanıyoruz, çünkü kilit dosyası daha küçük.", "Redis yerine SQLite kullanmaya karar verdik.",
-    "Why SQLite? Because the app runs on one machine."]
+    "Bundan sonra yedek için kasa yerine bulut kullanacağız, çünkü disk doldu.", "Why SQLite? Because the app runs on one machine."]
 
 
 @pytest.mark.parametrize("text, expected", [
