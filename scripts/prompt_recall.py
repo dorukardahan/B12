@@ -114,15 +114,21 @@ def _names(terms, text):
     return sure, unsure
 
 
-def _key(text):
-    """The same for near-identical memories."""
-    return re.sub(r'\W+', '', fold(_LABELS_RE.sub('', text[:500])))[:80]
-
-
 def _show(text, limit=300):
     """The opening of a memory in one line, cut after a word."""
     line = re.sub(r'\s+', ' ', text).strip()
     return line if len(line) <= limit else line[:limit].rsplit(' ', 1)[0] + ' …'
+
+
+def _letters(text):
+    """What a shown text is compared by: accents, case, punctuation and labels do not count."""
+    return re.sub(r'\W+', '', fold(_LABELS_RE.sub('', _show(text))))
+
+
+def _copy(one, other):
+    """Both read the same, or one is the other cut off."""
+    short, long = sorted((one, other), key=len)
+    return long.startswith(short) and (len(short) > 40 or short == long)
 
 
 def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=None):
@@ -195,9 +201,14 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
             hits.append({'id': i, 'score': round(score, 3), 'type': kind or 'general', 'text': _show(content),
                          'project': meta.get('project') or '', 'source_session': str(meta.get('source_session') or '')[:12],
                          'importance': round(importance, 2) if type(importance) in (int, float) else 0.5, 'names': sorted(set(names.values()))})
-    # Near-identical memories are shown once, also when a copy was shown earlier in the session.
-    shown = conn.execute(f"SELECT content FROM memories WHERE id IN ({','.join('?' * len(seen))})", seen)
-    out = {_key(content or ''): None for content, in shown}
+    if not hits:
+        return []
+    # Of several copies one is shown, and none when one was shown earlier in the session.
+    before = conn.execute(f"SELECT content FROM memories WHERE id IN ({','.join('?' * len(seen))})", seen)
+    out, known = [], [_letters(content or '') for content, in before]
     for hit in sorted(hits, key=lambda h: -h['score']):
-        out.setdefault(_key(hit['text']), hit)
-    return [hit for hit in out.values() if hit][:limit]
+        letters = _letters(hit['text'])
+        if len(out) < limit and not any(_copy(letters, k) for k in known):
+            out.append(hit)
+            known.append(letters)
+    return out

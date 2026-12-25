@@ -146,7 +146,7 @@ The hook asks the embed daemon one question (op `prompt_recall`, `scripts/prompt
 
 1. **Names.** A word of the prompt counts as a name of a memory when most memories do not have it and this memory writes it like a name: with a capital letter inside a sentence, with digits, as code, or joined by `-`, `_`, `.` or `/`. Words are compared without accents and by their first five letters, so `izmirdeki` finds `İzmir`. A rare name (in at most 3% of the memories) is looked up in all of them, a more common one (at most 20%, or 100 memories) only among the 300 nearest to the prompt.
 2. **Meaning.** The score is the cosine between the memory and the sentences of the prompt that carry a name. It gets a little more for a memory stored with `memory_store`, for the same project and for a rare name, and a little less with age and in a prompt with many names. It has to reach 0.62.
-3. **Left out**: session summaries, progress notes, expired rows, raw tool failures, half sentences from older automatic captures, near-identical rows, and what this session has seen already.
+3. **Left out**: session summaries, progress notes, expired rows, raw tool failures, half sentences from older automatic captures, copies that read the same or were cut off, and what this session has seen already.
 
 At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 88%, and a memory that was needed is found about as often as before.
 
@@ -154,7 +154,7 @@ Without the daemon, or while it loads the model, the hook shows nothing and star
 
 - **T1 per-turn cap** (~800 tokens, header included): only whole memories, as many as fit
 - **T2 cumulative cap** (~80K tokens per session): logs to `memory-logs/token-budget-skips.jsonl` and shows nothing more
-- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory, or a near-identical copy of it, is shown once per session
+- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory, or a copy that reads the same, is shown once per session
 
 Every lookup is logged as `hook_retrieval` in `memory-logs/feedback.jsonl`. Shown memories get an FSRS review in the background, and a warning when a `contradicts` edge leads to another memory.
 

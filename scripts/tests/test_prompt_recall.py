@@ -120,6 +120,15 @@ def test_a_copy_of_a_memory_seen_before_is_not_shown(recall):
     assert recall.ids("when does the polaris backup run?", skip_ids=[first]) == []
 
 
+def test_only_what_reads_the_same_counts_as_a_copy(recall):
+    start = "For the Polaris cluster the nightly backup job that runs on the first database server of the group keeps its files for "
+    recall.add(1, start + "seven days.")
+    recall.add(2, start + "thirty days.", [0.99, 0.141, 0, 0])
+    recall.add(3, start, [0.98, 0.199, 0, 0])   # a copy that was cut off
+    assert recall.ids("when does the polaris backup run?") == [1, 2]
+    assert recall.ids("when does the polaris backup run?", skip_ids=[1]) == [2]
+
+
 def test_an_ordinary_pair_of_words_is_no_name(recall):
     recall.add(1, "We follow up on the backup in the morning, one time and or two times.")
     recall.add(2, "The backup of the Codex CLI runs at two in the morning.")
