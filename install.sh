@@ -66,17 +66,22 @@ info()  { echo -e "${GREEN}[OK]${NC} $1"; }
 warn()  { echo -e "${YELLOW}[!]${NC} $1"; }
 error() { echo -e "${RED}[ERR]${NC} $1"; exit 1; }
 
-# True when one of the paths is a link. What it points to belongs to something else (a rule
-# file or a skill that several tools read, a dotfiles repository), so the caller leaves it
-# alone. With B12_FOLLOW_LINKS=1 the installer writes through links.
+# True when a target is a link or lies behind one in the home folder. What the link points to
+# belongs to something else (a rule file or a skill that several tools read, a dotfiles
+# repository), so the caller leaves it alone. With B12_FOLLOW_LINKS=1 the installer writes
+# through links.
+B12_LINKS_LEFT=0
 b12_is_link() {
-  local path
+  local target path
   [ "${B12_FOLLOW_LINKS:-0}" = 1 ] && return 1
-  for path in "$@"; do
-    if [ -L "$path" ]; then
-      warn "$path is a link to $(readlink "$path"): left unchanged. Add the B12 part there yourself, or run the installer with B12_FOLLOW_LINKS=1."
-      return 0
-    fi
+  for target in "$@"; do
+    path="$target"
+    while [ ! -L "$path" ]; do
+      case "$path" in "$HOME"/*/*) path="${path%/*}" ;; *) continue 2 ;; esac
+    done
+    warn "$target is left unchanged, because $path is a link to $(readlink "$path"). Make the change there yourself, or run the installer with B12_FOLLOW_LINKS=1."
+    B12_LINKS_LEFT=$((B12_LINKS_LEFT + 1))
+    return 0
   done
   return 1
 }
@@ -509,6 +514,7 @@ update_launchd_plists() {
       com.b12.*) ;;
       *) continue ;;
     esac
+    b12_is_link "$plist" && continue
 
     # Check for old ~/.claude/hooks/ paths
     if grep -q "$HOME/.claude/hooks/" "$plist" 2>/dev/null; then
@@ -1171,7 +1177,11 @@ PYEOF
 }
 
 retire_codex_legacy_notify() {
-  b12_is_link "$HOME/.codex/config.toml" && return 0
+  if b12_is_link "$HOME/.codex/config.toml"; then
+    ! grep -q b12-codex-notify.sh "$HOME/.codex/config.toml" 2>/dev/null \
+      || warn "Remove b12-codex-notify.sh from notify there: the SessionEnd hook has replaced it."
+    return 0
+  fi
   if python3 - "$HOME/.codex/config.toml" "$HOME/.codex/hooks.json" "$HOOK_DEST/b12-codex-notify.sh" "$HOOK_DEST/memory-codex-session-end.sh" << 'PYEOF'
 import json, os, re, stat, sys, tempfile, tomllib
 config_path, hooks_path, legacy_path, replacement_path = sys.argv[1:]
@@ -1432,7 +1442,10 @@ install_codex_skill() {
   # in place with a warning, since it may be user-authored.
   for legacy in "$CODEX_DIR/skills/b12" "$CODEX_DIR/skills/b12-memory"; do
     [ -f "$legacy/SKILL.md" ] || continue
-    b12_is_link "$CODEX_DIR/skills" "$legacy" "$legacy/SKILL.md" && continue
+    if b12_is_link "$legacy/SKILL.md" "$legacy/agents/openai.yaml"; then
+      warn "Codex loads this skill next to the one in ~/.agents/skills. Remove the link if you do not need it."
+      continue
+    fi
     if b12_skill_is_installer_owned "$legacy"; then
       rm -f "$legacy/SKILL.md" "$legacy/agents/openai.yaml"
       rmdir "$legacy/agents" 2>/dev/null || true
@@ -1445,7 +1458,7 @@ install_codex_skill() {
     fi
   done
 
-  b12_is_link "$HOME/.agents/skills" "$SKILL_DEST" "$SKILL_DEST/SKILL.md" && return 0
+  b12_is_link "$SKILL_DEST/SKILL.md" "$SKILL_DEST/agents/openai.yaml" && return 0
 
   # ~/.agents/skills is a shared user skill root: never overwrite a b12-memory
   # skill there that a B12 installer did not write. Checked after the legacy
@@ -2168,7 +2181,7 @@ inject_cursor_rules() {
   local CURSOR_DIR="$HOME/.cursor"
   local RULES_DIR="$CURSOR_DIR/rules"
   local RULE_FILE="$RULES_DIR/b12-memory.mdc"
-  b12_is_link "$RULES_DIR" "$RULE_FILE" && return 0
+  b12_is_link "$RULE_FILE" && return 0
   local TEMPLATE="$SCRIPT_DIR/config/cursor-rules-template.md"
 
   if [ ! -d "$CURSOR_DIR" ]; then
@@ -2608,7 +2621,7 @@ inject_cline_rules() {
   mkdir -p "$GLOBAL_RULES_DIR"
 
   local GLOBAL_RULE="$GLOBAL_RULES_DIR/b12-memory.md"
-  b12_is_link "$GLOBAL_RULES_DIR" "$GLOBAL_RULE" && return 0
+  b12_is_link "$GLOBAL_RULE" && return 0
   cp "$TEMPLATE" "$GLOBAL_RULE"
   info "B12 rules installed to $GLOBAL_RULE"
   echo "     Copy to your project: cp \"$TEMPLATE\" .clinerules/b12-memory.md"
@@ -2625,7 +2638,7 @@ inject_continue_mcp_config() {
   local CONTINUE_DIR="${CONTINUE_GLOBAL_DIR:-$HOME/.continue}"
   local MCP_DIR="$CONTINUE_DIR/mcpServers"
   local MCP_FILE="$MCP_DIR/b12.yaml"
-  b12_is_link "$MCP_DIR" "$MCP_FILE" && return 0
+  b12_is_link "$MCP_FILE" && return 0
   local TEMPLATE="$SCRIPT_DIR/config/continue-mcp-template.yaml"
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
@@ -2666,7 +2679,7 @@ inject_continue_rules() {
     warn "Continue rules template not found at $TEMPLATE"
     return 1
   fi
-  b12_is_link "$RULES_DIR" "$RULES_DIR/b12-memory.md" && return 0
+  b12_is_link "$RULES_DIR/b12-memory.md" && return 0
   mkdir -p "$RULES_DIR"
   cp "$TEMPLATE" "$RULES_DIR/b12-memory.md"
   info "B12 rules installed to $RULES_DIR/b12-memory.md"
@@ -2683,7 +2696,6 @@ inject_continue_rules() {
 inject_continue_hooks() {
   local CONTINUE_DIR="${CONTINUE_GLOBAL_DIR:-$HOME/.continue}"
   local SETTINGS="$CONTINUE_DIR/settings.json"
-  b12_is_link "$SETTINGS" && return 0
   local TEMPLATE="$SCRIPT_DIR/config/settings-template.json"
   if [ ! -d "$CONTINUE_DIR" ]; then
     warn "Continue.dev not found at $CONTINUE_DIR — install Continue first"
@@ -2704,6 +2716,7 @@ inject_continue_hooks() {
     info "Continue.dev: skipping settings.json write — B12 hooks already in ~/.claude/settings.json (Continue cross-loads both files)"
     return 0
   fi
+  b12_is_link "$SETTINGS" && return 0
   if ! python3 - "$TEMPLATE" "$SETTINGS" <<'PYEOF'
 import json, os, sys
 template_path, settings_path = sys.argv[1], sys.argv[2]
@@ -2752,7 +2765,7 @@ inject_zed_mcp_config() {
     ZED_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/zed"
   fi
   local SETTINGS="$ZED_DIR/settings.json"
-  b12_is_link "$SETTINGS" && return 0
+  b12_is_link "$SETTINGS" && return 1
   local TEMPLATE="$SCRIPT_DIR/config/zed-settings-template.json"
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
@@ -2931,7 +2944,7 @@ PYEOF
 inject_amp_mcp_config() {
   local AMP_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/amp"
   local SETTINGS="$AMP_DIR/settings.json"
-  b12_is_link "$SETTINGS" && return 0
+  b12_is_link "$SETTINGS" && return 1
   local TEMPLATE="$SCRIPT_DIR/config/amp-settings-template.json"
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
@@ -3109,7 +3122,7 @@ inject_cline_hooks() {
               "$TEMPLATE_DIR"/UserPromptSubmit \
               "$TEMPLATE_DIR"/PreCompact; do
     [ -f "$shim" ] || continue
-    b12_is_link "$CLINE_HOOK_DIR" "$CLINE_HOOK_DIR/$(basename "$shim")" && continue
+    b12_is_link "$CLINE_HOOK_DIR/$(basename "$shim")" && continue
     cp "$shim" "$CLINE_HOOK_DIR/"
     chmod +x "$CLINE_HOOK_DIR/$(basename "$shim")"
     n=$((n + 1))
@@ -3240,7 +3253,7 @@ inject_opencode_agents() {
 install_opencode_skill() {
   local OPENCODE_DIR="$HOME/.config/opencode"
   local SKILL_DEST="$OPENCODE_DIR/skills/b12"
-  b12_is_link "$OPENCODE_DIR/skills" "$SKILL_DEST" "$SKILL_DEST/SKILL.md" && return 0
+  b12_is_link "$SKILL_DEST/SKILL.md" && return 0
 
   mkdir -p "$SKILL_DEST"
 
@@ -3599,7 +3612,7 @@ deploy_grok_plugin() {
 install_grok_skill() {
   local SKILL_SRC="$SCRIPT_DIR/.grok/skills/b12-memory"
   local SKILL_DEST="$HOME/.grok/skills/b12-memory"
-  b12_is_link "$HOME/.grok/skills" "$SKILL_DEST" "$SKILL_DEST/SKILL.md" && return 0
+  b12_is_link "$SKILL_DEST/SKILL.md" && return 0
 
   if [ ! -f "$SKILL_SRC/SKILL.md" ]; then
     warn "Grok skill source not found at $SKILL_SRC/SKILL.md"
@@ -3715,6 +3728,7 @@ install_mcp_daemon() {
 
   local LAUNCH_DIR="$HOME/Library/LaunchAgents"
   local PLIST_DEST="$LAUNCH_DIR/com.b12.mcp.daemon.plist"
+  b12_is_link "$PLIST_DEST" && return 0
   local DAEMON_PY="$SCRIPT_DEST/b12_mcp_daemon.py"
   local DATA_DIR="${B12_DATA_DIR:-$HOME/.B12}"
 
@@ -3882,9 +3896,9 @@ install_claude_skill() {
   for dir in "$HOME"/.claude*; do
     is_claude_setup_dir "$dir" || continue
     local SKILL_DEST="$dir/skills/b12-memory"
-    b12_is_link "$dir/skills" "$SKILL_DEST" "$SKILL_DEST/SKILL.md" && continue
+    b12_is_link "$SKILL_DEST/SKILL.md" && continue
     mkdir -p "$SKILL_DEST"
-    cp "$SKILL_SRC/SKILL.md" "$SKILL_DEST/SKILL.md"
+    [ "$SKILL_SRC/SKILL.md" -ef "$SKILL_DEST/SKILL.md" ] || cp "$SKILL_SRC/SKILL.md" "$SKILL_DEST/SKILL.md"
     info "B12 skill installed to $SKILL_DEST"
   done
 }
@@ -4107,9 +4121,7 @@ fi
 if $INSTALL_AMP; then
   echo ""
   echo "── Amp Setup ────────────────────"
-  inject_amp_mcp_config
-  echo ""
-  info "Amp: B12 registered as an mcpServer. Restart Amp to activate."
+  inject_amp_mcp_config && info "Amp: B12 registered as an mcpServer. Restart Amp to activate."
   echo ""
 fi
 
@@ -4117,11 +4129,11 @@ fi
 if $INSTALL_ZED; then
   echo ""
   echo "── Zed Setup ────────────────────"
-  inject_zed_mcp_config
-  echo ""
-  info "Zed: B12 registered as a context_server. Restart Zed for the change"
-  info "  to take effect. Transcript capture (threads.db poller) is deferred"
-  info "  to a v2 follow-up; today B12 is MCP-only on Zed."
+  if inject_zed_mcp_config; then
+    info "Zed: B12 registered as a context_server. Restart Zed for the change"
+    info "  to take effect. Transcript capture (threads.db poller) is deferred"
+    info "  to a v2 follow-up; today B12 is MCP-only on Zed."
+  fi
 fi
 
 # Grok setup
@@ -4348,6 +4360,7 @@ $INSTALL_CLINE && PLATFORMS_INSTALLED="$PLATFORMS_INSTALLED Cline"
 $INSTALL_OPENCODE && PLATFORMS_INSTALLED="$PLATFORMS_INSTALLED OpenCode"
 $INSTALL_GROK && PLATFORMS_INSTALLED="$PLATFORMS_INSTALLED Grok"
 
+VERIFY_RESULT=$((VERIFY_RESULT + B12_LINKS_LEFT))
 if [ $VERIFY_RESULT -eq 0 ]; then
   if [ -n "$PLATFORMS_INSTALLED" ]; then
     info "Installation complete! Restart your AI tools ($PLATFORMS_INSTALLED) to activate B12."

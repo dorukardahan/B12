@@ -637,11 +637,11 @@ Each platform-specific flag performs the same minimal contract:
    provider detection is not guessed from undocumented environment variables; hook
    payload metadata is authoritative.
 
-4. **Leave links alone.** A target that is a link is not written: an instruction
-   file or a skill (or its folder) that several tools share, or a config that
-   lives in a dotfiles repository. The installer prints which link it skipped and
-   where it points. Add the B12 part there yourself, or run the installer with
-   `B12_FOLLOW_LINKS=1` to let it write through links.
+4. **Leave links alone.** A target that is a link, or lies behind one in your home
+   folder, is not written: an instruction file or a skill that several tools
+   share, or a config from a dotfiles repository. The installer names each one and
+   counts it in its last line. Make the change there yourself, or run the
+   installer with `B12_FOLLOW_LINKS=1` to let it write through links.
 
 ### What gets automated vs. manual per platform
 
