@@ -82,9 +82,9 @@ PROJECT_NAME=$(basename "$CWD" 2>/dev/null)
 _SEEN=$(cat "$B12_DEDUP_LEDGER" 2>/dev/null)   # T3: shown earlier in this session
 b12_ensure_embed_daemon 2>/dev/null || true
 _RESP=$(printf '%s' "$INPUT" | jq -c --arg db "$DB_PATH" --arg proj "$PROJECT_NAME" --arg seen "$_SEEN" \
-  '{op: "prompt_recall", prompt: .prompt[0:20000], db_path: $db, project: $proj, limit: 3,
-    skip_ids: [$seen | splits("[^0-9]+") | select(. != "") | tonumber]}' | nc -U "$EMBED_SOCK" -w 4 2>/dev/null)
-_RESP="${_RESP:-null}"   # no daemon, or it is still loading the model
+  '{op: "prompt_recall", prompt: .prompt[0:200000], db_path: $db, project: $proj, limit: 3,
+    skip_ids: [$seen | splits("[^0-9]+") | select(. != "") | tonumber]}' | nc -U "$EMBED_SOCK" -w 1 2>/dev/null)
+_RESP="${_RESP:-null}"   # no daemon, or it is busy or still loading the model
 
 # The ids in the first line, then the text: as many whole memories as fit the per-turn cap (T1).
 _OUT=$(printf '%s' "$_RESP" | jq -r --argjson cap "$B12_TOK_PER_TURN_CHARS" '

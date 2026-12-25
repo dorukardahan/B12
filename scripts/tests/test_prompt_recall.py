@@ -95,6 +95,13 @@ def test_retired_memories_do_not_crowd_out_a_live_one(recall, retired, named):
     assert recall.ids("when does the polaris backup run?") == [1]
 
 
+def test_deleted_memories_do_not_make_a_name_common(recall):
+    for n in range(101):   # still in the word index, as in stores of older versions
+        recall.add(5000 + n, f"Backup note {n} of Polaris is done.", OTHER, deleted_at=NOW)
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    assert recall.ids("when does the polaris backup run?") == [1]
+
+
 @pytest.mark.parametrize("named", [320, 60], ids=["rare", "common"])
 def test_memories_seen_before_do_not_crowd_out_a_new_one(recall, named):
     if named == 320:
@@ -104,6 +111,33 @@ def test_memories_seen_before_do_not_crowd_out_a_new_one(recall, named):
         recall.add(5000 + n, f"Backup note {n} {'of Polaris ' if n < named else ''}is done.")
     recall.add(1, "The backup of Polaris runs at two in the morning.", [0.9, 0.436, 0, 0])
     assert recall.ids("when does the polaris backup run?", skip_ids=list(range(5000, 5320))) == [1]
+
+
+def test_a_copy_of_a_memory_seen_before_is_not_shown(recall):
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    recall.add(2, "[Decision] the backup of Polaris runs at two in the morning")
+    (first,) = recall.ids("when does the polaris backup run?")
+    assert recall.ids("when does the polaris backup run?", skip_ids=[first]) == []
+
+
+def test_an_ordinary_pair_of_words_is_no_name(recall):
+    recall.add(1, "We follow up on the backup in the morning, one time and or two times.")
+    recall.add(2, "The backup of the Codex CLI runs at two in the morning.")
+    assert recall.ids("can you do a follow-up on the backup, is it a one-time thing and/or a job?") == []
+    assert recall.ids("when does the codex-cli backup run?") == [2]
+
+
+def test_one_broken_memory_does_not_hide_the_others(recall):
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    recall.add(2, "Polaris keeps its backup for a week.", created_at="2026-05-01T10:00:00Z")
+    recall.add(3, "Polaris stores the backup in Izmir.", meta=[1])
+    recall.add(4, "Polaris checks each backup twice.", metadata="{broken")
+    assert sorted(recall.ids("when does the polaris backup run?", limit=9)) == [1, 2, 3, 4]
+
+
+def test_a_question_below_a_long_paste_is_read(recall):
+    recall.add(1, "The backup of Polaris runs at two in the morning.")
+    assert recall.ids("10:02 worker 7 is done\n" * 2000 + "when does the polaris backup run?") == [1]
 
 
 def test_a_common_name_counts_for_the_nearest_memories(recall):

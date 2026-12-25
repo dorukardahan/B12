@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -39,7 +40,7 @@ def run(hooks_dir, hook_env):
     env = {**hook_env, "B12_EMBED_RUNTIME_DIR": sockets.name, "B12_SYNC_CAP_S": "20"}
     asked = []
 
-    def go(prompt, reply=None, sid="fits-session-1", **more):
+    def go(prompt, reply=None, sid="fits-session-1", delay=0, **more):
         """Run the hook; `reply` is what a stand-in daemon answers, None means no daemon."""
         path = Path(sockets.name) / f"b12-embed-{subprocess.check_output(['id', '-u'], text=True).strip()}.sock"
         path.unlink(missing_ok=True)
@@ -51,7 +52,11 @@ def run(hooks_dir, hook_env):
             def answer():
                 conn, _ = server.accept()
                 asked.append(json.loads(conn.makefile().readline()))
-                conn.sendall((json.dumps(reply) + "\n").encode())
+                time.sleep(delay)
+                try:
+                    conn.sendall((json.dumps(reply) + "\n").encode())
+                except OSError:   # the hook has stopped waiting
+                    pass
                 conn.close()
             threading.Thread(target=answer, daemon=True).start()
         r = subprocess.run(["bash", str(hooks_dir / "memory-retrieval.sh")], env={**env, **more}, capture_output=True, text=True, timeout=60,
@@ -87,6 +92,17 @@ def test_fitting_memories_are_shown_once_per_session(run):
     assert second["skip_ids"] == [1, 2]
     log = [json.loads(line) for line in (run.data / "memory-logs" / "feedback.jsonl").read_text().splitlines()]
     assert [e["result_count"] for e in log if e["type"] == "hook_retrieval"] == [2, 0]
+
+
+def test_a_busy_daemon_does_not_hold_up_the_prompt(run):
+    start = time.monotonic()
+    assert run("why did we keep SQLite in this service?", {"ok": True, "results": [_hit(1, "We keep SQLite.")]}, delay=4) == ""
+    assert time.monotonic() - start < 3
+
+
+def test_a_long_paste_is_sent_with_the_question_below_it(run):
+    run("<pasted_content>" + "x " * 20000 + "</pasted_content> why did we keep SQLite?", {"ok": True, "results": []})
+    assert run.asked[-1]["prompt"].endswith("why did we keep SQLite?")
 
 
 def test_the_cap_drops_whole_memories(run):

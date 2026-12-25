@@ -188,7 +188,7 @@ export function unifiedScore(row: MemoryRow, relevance: number): number {
 
   // Effective stability: importance AND reinforcement (strength) both flatten the
   // FSRS aging curve, so valuable old memories fade slowly (parity with MCP
-  // _unified_score and the hook SQL).
+  // _unified_score).
   const effStability = strength * (1.0 + AGING_ALPHA * importance);
   const decay = Math.max(1 / (1 + ageDays / (9 * effStability)), 0.01);
   const strengthScore = Math.min(strength / 5.0, 1.0);

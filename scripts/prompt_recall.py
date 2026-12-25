@@ -106,12 +106,17 @@ def _names(terms, text):
             while start and (text[start - 1].isalnum() or (text[start - 1] in '-_./' and text[start - 2:start - 1].isalnum())):
                 start -= 1
             word, before = text[start:end].rstrip('-_./'), text[:start].rstrip(' *_`"\'(#-“‘[')
-            if (' ' in term or (len(word) > 1 and word.isupper()) or any(c.isdigit() for c in word)
-                    or re.search(r'\w[-_./]\w|[a-z][A-Z]', word) or text[:start].count('`') % 2):
+            if ((len(word) > 1 and word.isupper()) or any(c.isdigit() for c in word) or re.search(r'\w[-_./]\w|[a-z][A-Z]', word)
+                    or any(part[0].isupper() for part in word.split()[1:]) or text[:start].count('`') % 2):
                 sure.setdefault(term, word)
             elif word[:1].isupper():
                 (unsure if not before or before[-1] in '.!?:;\n|…' else sure).setdefault(term, word)
     return sure, unsure
+
+
+def _key(text):
+    """The same for near-identical memories."""
+    return re.sub(r'\W+', '', fold(_LABELS_RE.sub('', text[:500])))[:80]
 
 
 def _show(text, limit=300):
@@ -125,10 +130,14 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
     text into a normalized embedding; it is called only when the prompt has a name."""
     import numpy as np
 
-    text = _NOISE_RE.sub(' ', prompt or '')[:MAX_CHARS]
+    text = _NOISE_RE.sub(' ', prompt or '')
+    if len(text) > MAX_CHARS:   # a question can stand above or below a long paste
+        text = f'{text[:MAX_CHARS // 2]}\n{text[-MAX_CHARS // 2:]}'
     total = conn.execute('SELECT count(*) FROM memories WHERE deleted_at IS NULL').fetchone()[0]
     rare, cap = max(3, int(total * RARE_SHARE)), max(NAME_COUNT, int(total * NAME_SHARE))
-    match, weight, shared, common = 'SELECT rowid FROM memory_fts WHERE memory_fts MATCH ? LIMIT ?', {}, {}, []
+    match = ('SELECT id FROM memory_fts CROSS JOIN memories ON id = memory_fts.rowid'   # CROSS: the word search comes first
+             ' WHERE memory_fts MATCH ? AND deleted_at IS NULL LIMIT ?')
+    weight, shared, common = {}, {}, []
     for term in _terms(text):
         ids = [i for i, in conn.execute(match, (_match_query(term), rare + 1))]
         count = len(ids) if len(ids) <= rare else conn.execute(
@@ -167,9 +176,10 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
     hits = []
     for i, content, kind, metadata, created, same in rows:
         try:
-            meta = json.loads(metadata or '{}') or {}
+            meta = json.loads(metadata or '{}')
         except ValueError:
             meta = {}
+        meta = meta if isinstance(meta, dict) else {}
         kept = meta.get('source_type') == 'user'   # memory_store writes this, the hooks do not
         if not kept and (_HALF_RE.match(_LABELS_RE.sub('', content)) or content.startswith('[error]')):
             continue   # half a sentence or a raw tool failure from automatic capture
@@ -178,14 +188,16 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
         if not names:
             continue
         importance = meta.get('importance_score')
-        weeks = max(0.0, (now or time.time()) - (created or 0)) / 604800
+        weeks = max(0.0, (now or time.time()) - (created if isinstance(created, (int, float)) else 0)) / 604800
         score = (near[i] + KEPT * kept + SAME_PROJECT * bool(same) - many - AGE * math.log1p(weeks)
                  + RARITY * max(-1.5, min(max(weight[t] for t in names) - 4, 3)))
         if score >= MIN_SCORE:
             hits.append({'id': i, 'score': round(score, 3), 'type': kind or 'general', 'text': _show(content),
                          'project': meta.get('project') or '', 'source_session': str(meta.get('source_session') or '')[:12],
                          'importance': round(importance, 2) if type(importance) in (int, float) else 0.5, 'names': sorted(set(names.values()))})
-    out = {}
-    for hit in sorted(hits, key=lambda h: -h['score']):   # near-identical memories are shown once
-        out.setdefault(re.sub(r'\W+', '', fold(_LABELS_RE.sub('', hit['text'])))[:80], hit)
-    return list(out.values())[:limit]
+    # Near-identical memories are shown once, also when a copy was shown earlier in the session.
+    shown = conn.execute(f"SELECT content FROM memories WHERE id IN ({','.join('?' * len(seen))})", seen)
+    out = {_key(content or ''): None for content, in shown}
+    for hit in sorted(hits, key=lambda h: -h['score']):
+        out.setdefault(_key(hit['text']), hit)
+    return [hit for hit in out.values() if hit][:limit]

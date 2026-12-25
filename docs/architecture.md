@@ -150,11 +150,11 @@ The hook asks the embed daemon one question (op `prompt_recall`, `scripts/prompt
 
 At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 88%, and a memory that was needed is found about as often as before.
 
-Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), and gives up after 1.5 s. Further limits:
+Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), reads only the first and last 1,500 characters of a long one, and waits at most one second for the daemon. Further limits:
 
 - **T1 per-turn cap** (~800 tokens, header included): only whole memories, as many as fit
 - **T2 cumulative cap** (~80K tokens per session): logs to `memory-logs/token-budget-skips.jsonl` and shows nothing more
-- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory is shown once per session
+- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory, or a near-identical copy of it, is shown once per session
 
 Every lookup is logged as `hook_retrieval` in `memory-logs/feedback.jsonl`. Shown memories get an FSRS review in the background, and a warning when a `contradicts` edge leads to another memory.
 
@@ -272,16 +272,15 @@ The database has three FTS5 virtual tables:
 - **`memory_fts_stemmed`** (B12, v11.7): `porter unicode61` tokenizer, synced via 4 triggers. Enables morphological matching — "running" matches "run", "configured" matches "config". Activated via `--stemmed` flag in `memory_search`
 - **`memory_content_fts`** (legacy, originally from mcp-memory-service v10.13.0): `trigram` tokenizer, synced via 3 triggers. Kept for backward compatibility
 
-B12 hook search combines:
+`memory_search` combines:
 
 - **BM25 keyword score** (FTS5 rank via `memory_fts`): Fast exact-match and phrase search
 - **Vector cosine similarity** (sqlite-vec): Semantic meaning match
 - **Combined scoring**: `0.25 * decay + 0.25 * importance + 0.40 * relevance + 0.10 * strength_score`
-- **Relevance source**: FTS5 BM25 keyword score, with parallel semantic search (cosine similarity) when the embed daemon is available
 
 The hybrid approach handles both precise technical queries ("FTS5 trigger") and semantic queries ("how to search memories").
 
-B12 hooks are fully independent of the MCP server's search implementation — they query the database directly. This decoupling means upstream upgrades no longer break B12 functionality.
+The hooks do not go through the MCP server: they query the database directly, and the prompt hook asks the embed daemon (see "UserPromptSubmit hook").
 
 ## Write-time semantic merge
 
@@ -312,7 +311,7 @@ The PreToolUse tag enforcement hook automatically injects `proj:` and `user:` ta
 ### SQL injection protection
 
 Hooks that interpolate user input into SQLite queries apply character-level sanitization. The MCP server (`b12_mcp_server.py`) uses parameterized queries exclusively. Coverage details:
-- **Keywords** (retrieval): Strip `'"();{}` characters
+- **Prompts** (UserPromptSubmit): go to the embed daemon as JSON, which uses parameterized queries
 - **Hash prefixes** (browse): Allow only hex characters `[a-fA-F0-9]`
 - **Project names** (pre-fetch, browse): Allow only `[a-zA-Z0-9_-]`
 
