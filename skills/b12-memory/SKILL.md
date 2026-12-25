@@ -25,23 +25,23 @@ Asked "What did we decide in the previous session about authentication?", search
 |------|------|
 | Missing cross-session fact | `memory_search` with a focused query |
 | Broad history of a project, when the task needs it | `memory_session_context` |
-| Keep something that is settled | `memory_store` with tags and metadata |
+| Keep something that is settled | `memory_store` with `content` and `metadata` |
 | Change tags, type, metadata or strength | `memory_update` with `content_hash` |
 | Remove one memory | `memory_delete`, soft and reversible by default |
-| Privatize or forget a whole session | `memory_forget` |
+| Remove a captured secret for good | `memory_forget` with mode `hard_delete`; its other modes only add the tag `private`, and searches still show the memory |
 | Merge duplicates, check health, back up | `memory_consolidate`, `memory_quality`, `memory_dashboard`, `memory_export` / `memory_import`, when the user asks |
 
 To correct a text, find the old memory, soft-delete it, then store the corrected version. Delete for good only when the user explicitly requires it or a captured secret must go.
 
 ## Searching
 
-- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter; add `user:universal` for general knowledge.
-- For a rough date ("two days ago", "last week"), set `after` and `before` one day wider for days and two days wider for weeks.
+- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter. For general knowledge search with `user:universal` alone: a memory has to have every tag you give.
+- For a rough date ("two days ago", "last week"), set `after` and `before` to ISO dates (2026-01-15), one day wider for days and two days wider for weeks.
 
 ## Storing
 
-- Tags: `proj:<project>` and `user:<setup>`. Metadata: `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
-- `importance_score`: 2.0 critical, 1.5 important, 1.0 normal, 0.7 temporary.
+- Everything but the text goes into `metadata`: `tags` (`proj:<project>` and `user:<setup>`), `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
+- `importance_score` only for what is critical (2.0) or important (1.5).
 - Never store credentials or secrets.
 
 ## Showing It

@@ -498,6 +498,7 @@ escape_json() {
 # ═══════════════════════════════════════════════════════════════
 # SHARED VARIABLES — used by both startup and compact paths
 # ═══════════════════════════════════════════════════════════════
+_NL=$'\n'   # the text is built with \n; printf '%b' would also run a \c or \t in a path or a memory
 PARENT_INFO=""
 [ -n "$PARENT_PROJECT" ] && PARENT_INFO=" (parent: ${PARENT_PROJECT})"
 
@@ -518,7 +519,7 @@ B12 hooks inject this startup context and capture the session summary. Use the M
 - Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
 - Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 EOF
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nWhen you store: tags [${STORE_TAG}, user:${SETUP_CONTEXT}], metadata {project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}. When you search: ${SEARCH_HINT} With fewer than three results, drop the tag filter. After a search that helped, show ( 💊 B12 🧠 : found N memories about [topic] ✅ ), after storing ( 💊 B12 🧠 : saved to memory ✅ ). Scope types, importance and dates: /b12-memory skill."
+BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nWhen you store: metadata {tags:[\"${STORE_TAG}\", \"user:${SETUP_CONTEXT}\"], project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}. When you search: ${SEARCH_HINT} With fewer than three results, drop the tag filter. After a search that helped, show ( 💊 B12 🧠 : found N memories about [topic] ✅ ), after storing ( 💊 B12 🧠 : saved to memory ✅ ). Scope types, importance and dates: /b12-memory skill."
 
 if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # ═══════════════════════════════════════════════════════════
@@ -733,7 +734,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # Fixed instructions (~2120 chars) are always kept.
   # Variable sections trimmed in priority order (least valuable first).
   # Expand literal \n once, then measure/trim in consistent units.
-  CONTEXT=$(printf '%b' "$CONTEXT")
+  CONTEXT="${CONTEXT//\\n/$_NL}"
   MAX_CONTEXT_CHARS=6000
   _ctx_len=${#CONTEXT}
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
@@ -845,7 +846,7 @@ elif [ "$SOURCE" = "compact" ]; then
 
   # ── Context hard cap — progressive trimming (compact path) ──
   # Priority: behavioral instructions > staged summary > working memory > pre-fetch > cross-project
-  CONTEXT=$(printf '%b' "$CONTEXT")
+  CONTEXT="${CONTEXT//\\n/$_NL}"
   MAX_CONTEXT_CHARS=6000
   _ctx_len=${#CONTEXT}
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then

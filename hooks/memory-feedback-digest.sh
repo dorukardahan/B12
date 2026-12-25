@@ -162,17 +162,13 @@ if stores and len(stores) >= 3:
 if stores and len(stores) >= 3:
     proj_rate = stores_with_proj_tag / len(stores) * 100
     if proj_rate < 50:
-        alerts.append(f"Low project tagging: {proj_rate:.0f}% of stores have proj: tags. Always include proj:<name> tag.")
+        alerts.append(f"Low project tagging: {proj_rate:.0f}% of stores have proj: tags. Put a proj:<name> tag into metadata.tags.")
 
 # Alert: High empty search rate
 if searches and len(searches) >= 5:
     empty_rate = empty_searches / len(searches) * 100
     if empty_rate > 40:
         alerts.append(f"High empty search rate: {empty_rate:.0f}% searches return no results. Try broader queries or check if memories exist.")
-
-# Alert: No updates
-if len(stores) >= 10 and len(updates) == 0:
-    alerts.append("Many stores and no update. When a memory turns out to be wrong, correct it instead of adding a second one.")
 
 # Alert: High search refinement rate
 if len(session_search_counts) >= 5 and refinement_rate > 60:

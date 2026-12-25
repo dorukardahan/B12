@@ -4,7 +4,7 @@ description: >
   B12 cross-session memory for Grok. Use when a task needs a fact from an earlier session that is absent from the visible conversation and project files, when something is settled that a later session will need, or when the user asks to remember, correct, or forget something. Not for current-chat recall, routine work, or session start and end.
 short-description: Persistent memory via B12 (MCP + embeddings + Ebbinghaus decay + consolidation)
 when-to-use: "a fact from an earlier session is missing, a decision, correction or lasting fact is settled, the user asks to remember, correct or forget"
-allowed-tools: "B12__memory_search, B12__memory_store, B12__memory_update, B12__memory_session_context, B12__memory_surface, B12__memory_consolidate, B12__memory_refine, B12__memory_quality, B12__memory_dashboard, B12__memory_export, B12__memory_import, task"
+allowed-tools: "B12__memory_search, B12__memory_store, B12__memory_update, B12__memory_delete, B12__memory_forget, B12__memory_session_context, B12__memory_surface, B12__memory_consolidate, B12__memory_refine, B12__memory_quality, B12__memory_dashboard, B12__memory_export, B12__memory_import, task"
 ---
 
 # B12 Memory for Grok
@@ -24,22 +24,22 @@ Asked "What did we decide in the previous session about authentication?", search
 |------|------|
 | Missing cross-session fact | `B12__memory_search` with a focused query |
 | Broad history of a project, when the task needs it | `B12__memory_session_context` |
-| Keep something that is settled | `B12__memory_store` with tags and metadata |
+| Keep something that is settled | `B12__memory_store` with `content` and `metadata` |
 | Change tags, type, metadata or strength | `B12__memory_update` with `content_hash` |
 | Remove one memory | `B12__memory_delete`, soft and reversible by default |
-| Privatize or forget a whole session | `B12__memory_forget` |
+| Remove a captured secret for good | `B12__memory_forget` with mode `hard_delete`; its other modes only add the tag `private`, and searches still show the memory |
 
 To correct a text, find the old memory, soft-delete it, then store the corrected version. Delete for good only when the user explicitly requires it or a captured secret must go.
 
 ## Searching
 
-- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter; add `user:universal` for general knowledge.
-- For a rough date ("two days ago", "last week"), set `after` and `before` one day wider for days and two days wider for weeks.
+- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter. For general knowledge search with `user:universal` alone: a memory has to have every tag you give.
+- For a rough date ("two days ago", "last week"), set `after` and `before` to ISO dates (2026-01-15), one day wider for days and two days wider for weeks.
 
 ## Storing
 
-- Tags: `proj:<project>` and `user:<setup>`. Metadata: `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
-- `importance_score`: 2.0 critical, 1.5 important, 1.0 normal, 0.7 temporary.
+- Everything but the text goes into `metadata`: `tags` (`proj:<project>` and `user:<setup>`), `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
+- `importance_score` only for what is critical (2.0) or important (1.5).
 - Never store credentials or secrets.
 
 ## Grok Specifics

@@ -6,10 +6,12 @@ All notable changes to B12 are documented in this file.
 
 ### Changed
 - One memory policy in every tool. The session-start text, the `b12-memory` skills, the templates for Codex, Cursor, Gemini, OpenCode, Cline, Continue, Grok, Kimi, VS Code and Windsurf, the Antigravity rule and the MCP server now say the same, word for word from `config/memory-policy.md`: search only for history that is in neither the conversation nor the project files, and store without being asked when a decision, a correction or a lasting fact is settled that nothing else records. Before, some texts asked for a search on every recall word and at every session start, others allowed storing only on request. The long templates shrink from about 150 lines to about 20.
-- The sentence after a compaction no longer asks the agent to store key learnings, and the usage alerts no longer ask for more memories or more quality checks.
+- The sentence after a compaction no longer asks the agent to store key learnings, and the usage alerts no longer ask for more memories, updates or quality checks.
 
 ### Fixed
-- The session-start text shows Turkish letters and the B12 pill instead of `\u0131` and `\ud83d`.
+- The session-start text shows Turkish letters and the B12 pill instead of `\u0131` and `\ud83d`, and a backslash in the project path or in a memory no longer cuts it off.
+- The texts say where the tags of a memory go: into `metadata`. Several described them as an argument of `memory_store`, which the server drops without a word, so a search with the project tag did not find the memory. The usage log reads them from there as well.
+- The texts no longer suggest an importance of 0.7 for a "temporary" memory, which a search ranks above an ordinary one, say that `after` and `before` take ISO dates, and no longer promise that `memory_forget` hides a session. `/b12-status` calls `memory_quality` with an action that exists.
 
 ## [v11.85.1] — 2026-12-17
 

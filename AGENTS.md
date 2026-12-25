@@ -164,7 +164,7 @@ When adding new patterns, always add both English and Turkish variants.
 When working in Grok CLI, prefer the native integration located in `.grok/plugins/b12/` and `.grok/skills/b12-memory/`.
 
 Key points:
-- The primary interface is the `b12-memory` skill (auto-invokes on memory-related prompts via its description).
+- The primary interface is the `b12-memory` skill (it holds the policy below).
 - Full B12 MCP tools are available as `B12__memory_*`.
 - Use Grok's native subagent system (`task` tool + `fork_context=true` + researcher persona) for deep memory extraction/audits on long sessions.
 - Lifecycle automation (PreCompact staging, SessionEnd extraction) is provided via thin hooks in the plugin that delegate to the shared core.

@@ -62,7 +62,7 @@ Session lifecycle:
        |                                 (proj:<name>, user:<setup>)
        v
 [Claude works] ─── uses memory MCP ──> Stores/retrieves silently
-       |            tools as needed      Updates user-profile.md
+       |            tools as needed
        v
 [PostToolUse] ─── memory tools ───────> Log usage patterns (feedback)
        |       ─── file tools ────────> Track active/modified files
@@ -96,7 +96,7 @@ Per-project markdown files that bridge between sessions:
 A markdown file in the project memory directory:
 - `~/.claude/projects/<project-hash>/memory/user-profile.md`
 - Contains: communication style, preferences, work context, learned patterns
-- Claude updates it proactively when learning new preferences
+- You maintain it; a preference that Claude learns becomes a memory with the tag `user:pref`
 - Loaded by SessionStart if updated within last 7 days (lazy loading)
 - Best for: Personal context that makes Claude feel like a consistent collaborator
 

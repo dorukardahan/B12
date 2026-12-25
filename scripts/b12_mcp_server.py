@@ -1167,7 +1167,7 @@ def _fmt_memory(row, score=None) -> str:
 
 @server.tool()
 async def memory_store(content: str, metadata: dict | None = None) -> str:
-    """Store a new memory with optional metadata, tags, and type."""
+    """Store a new memory. Tags and type go into metadata: {"tags": ["proj:<name>"], "type": "decision", "scope": "project"}."""
     _require_db()
     tracker = _current_session_tracker()
     tracker["tool_calls"] += 1
@@ -1446,6 +1446,7 @@ async def memory_search(
     max_response_chars: int = int(os.environ.get("MCP_MAX_RESPONSE_CHARS", "40000")),
 ) -> str:
     """Search memories by semantic similarity, full-text, or hybrid.
+    A memory has to have every one of `tags`; `after` and `before` are ISO dates (2026-01-15).
     Set stemmed=True to use porter-stemmed FTS (matches morphological variants: run/running/ran)."""
     _require_db()
     tracker = _current_session_tracker()
@@ -1958,8 +1959,8 @@ async def memory_forget(
     Three modes:
 
       privatize (default, soft, reversible)
-        Flip the row's tags to include `private` so cross-project
-        recall excludes it. The content stays in the DB; running
+        Add the tag `private` to the row. Nothing filters on that tag
+        yet, so searches still show it; memory_delete hides a row.
         memory_update with tags removal undoes the privatize.
 
       hard_delete (irreversible)
@@ -2394,7 +2395,7 @@ async def memory_session_context(
     # 5. Behavioral instructions
     sections.append("## Instructions")
     sections.append(
-        MEMORY_POLICY + "\n- When storing, include tags (proj:<name>) and metadata (scope, importance_score)."
+        MEMORY_POLICY + "\n- When storing, put `tags` (proj:<name>) and `scope` into `metadata`."
     )
 
     if not sections:
@@ -2586,11 +2587,8 @@ async def memory_surface(
     context: str = "",
     trigger_type: str = "topic",
 ) -> str:
-    """Proactively surface relevant memories based on context.
-
-    Searches for memories related to the given context (file path, error message,
-    or topic keywords) and returns relevant past knowledge. Useful on platforms
-    without hook support (Gemini CLI, Codex CLI, etc.).
+    """Find memories about a file, an error or a topic, when the task needs history
+    that is neither in the conversation nor in the project files.
 
     Args:
         context: The context to search for (file path, error text, or topic)
@@ -2934,7 +2932,7 @@ async def resource_project_context(name: str) -> str:
     # Behavioral instructions (no DB needed)
     sections.append("## Instructions")
     sections.append(
-        MEMORY_POLICY + "\n- When storing, include tags (proj:<name>) and metadata (scope, importance_score)."
+        MEMORY_POLICY + "\n- When storing, put `tags` (proj:<name>) and `scope` into `metadata`."
     )
 
     return "\n\n".join(sections) if sections else "No project context available."

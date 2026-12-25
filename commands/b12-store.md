@@ -12,10 +12,9 @@ If content was provided after the command, store it directly. Otherwise, ask wha
 Steps:
 1. Determine the memory content and appropriate metadata:
    - Classify type: decision, error/gotcha, pattern, learning, preference, progress
-   - Set importance_score: 2.0 (critical), 1.5 (important), 1.0 (normal), 0.7 (temporary)
+   - Set importance_score only for what is critical (2.0) or important (1.5)
    - Add project scope tag: `proj:{current_project}`
 2. Call `mcp__B12__memory_store` with:
    - `content`: The memory text, prefixed with type label (e.g., `[Decision]`, `[Gotcha]`)
-   - `metadata`: `{"type": "...", "importance_score": N, "project": "...", "setup": "...", "scope": "project"}`
-   - `tags`: `["proj:{project}", "user:{setup}", "type:{type}"]`
+   - `metadata`: `{"tags": ["proj:{project}", "user:{setup}"], "type": "...", "project": "...", "setup": "...", "scope": "project"}`
 3. Confirm storage: `( 💊 B12 🧠 : saved to memory ✅ )`
