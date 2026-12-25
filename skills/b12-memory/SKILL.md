@@ -1,93 +1,53 @@
 ---
 name: b12-memory
 description: >
-  B12 persistent cross-session memory system. INVOKE this skill BEFORE
-  answering when the user uses any recall verb or references work that
-  is not visible in the current conversation. English recall verbs:
-  remember, recall, last time, before, previously, prior, earlier, said,
-  told, mentioned, stored, saved. Turkish recall verbs: hatırla,
-  hatırlıyor musun, geçen sefer, daha önce, önceki, demiştik, söylemiştim,
-  kaydetmiştik, nerden geldiğini hatırlamadığım. Also invoke when the user
-  asks to "store this", "save this", "remember this", "not al", "kayda
-  geç", "unutma", or any imperative that implies long-term persistence.
-  Also invoke at the start of any non-trivial task in this project to
-  prime context. Covers the B12 MCP tools: memory_search, memory_store,
-  memory_update, memory_quality, memory_refine, memory_consolidate,
-  memory_surface, memory_session_context, memory_export, memory_import,
-  memory_dashboard.
+  B12 cross-session memory. Use when a task needs a fact from an earlier
+  session that is absent from the visible conversation and project files, when
+  something is settled that a later session will need, or when the user asks to
+  remember, correct, or forget something. Not for current-chat recall, routine
+  work, or session start and end.
 ---
 
-# B12 Memory System — Behavioral Guide
+# B12 Memory
 
-You have persistent cross-session memory via B12 MCP tools. Use them proactively.
+B12 hooks already inject startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-## Core Tools
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 
-| Tool | Purpose | Key Parameters |
-|------|---------|----------------|
-| `memory_search` | Semantic + keyword hybrid search | `mode=hybrid`, `after/before=ISO date`, `max_response_chars=40000` |
-| `memory_store` | Store a memory with metadata | Always include `metadata` and `tags` |
-| `memory_update` | Update existing memory content | Requires memory ID |
-| `memory_quality` | Analyze memory quality and health | `analyze` or `report` mode |
-| `memory_refine` | Batch refinement of candidates | For improving multiple memories |
-| `memory_consolidate` | Merge duplicate/related memories | Reduces redundancy |
-| `memory_surface` | Proactive memory surfacing | Context-aware retrieval |
-| `memory_session_context` | Full session context on first call | Rich startup context |
-| `memory_export` / `memory_import` | Backup and restore | Portable B12 snapshots |
-| `memory_dashboard` | Visual health overview | Metrics and stats |
+Asked "What did we decide in the previous session about authentication?", search. Asked "What did I say two messages ago?", or for a routine task that the project files answer, do not. Session start or session end is no reason either. An explicit request always counts: "Remember this for future sessions", "Correct the saved preference", "Forget that saved memory".
 
-## Time Search
+## Tool Selection
 
-When user says approximate time ("2 days ago", "last week", "this morning"), use wide buffer:
-- ±1 day for days, ±2 days for weeks
-- Example: "2 days ago" → `after=3_days_ago`, `before=1_day_ago`
-- If few results, widen range
+| Need | Tool |
+|------|------|
+| Missing cross-session fact | `memory_search` with a focused query |
+| Broad history of a project, when the task needs it | `memory_session_context` |
+| Keep something that is settled | `memory_store` with tags and metadata |
+| Change tags, type, metadata or strength | `memory_update` with `content_hash` |
+| Remove one memory | `memory_delete`, soft and reversible by default |
+| Privatize or forget a whole session | `memory_forget` |
+| Merge duplicates, check health, back up | `memory_consolidate`, `memory_quality`, `memory_dashboard`, `memory_export` / `memory_import`, when the user asks |
 
-## Scope System
+To correct a text, find the old memory, soft-delete it, then store the corrected version. Delete for good only when the user explicitly requires it or a captured secret must go.
 
-When **STORING**, always include:
-- Tags: `[proj:{project_name}, user:{setup}]`
-- Metadata: `{project: "{project}", setup: "{setup}", scope: "<type>"}`
+## Searching
 
-Scope types:
-- `project` — codebase-specific (architecture, decisions, bugs) → tag: `proj:{project}`
-- `universal` — applies everywhere (patterns, CLI tricks, lessons) → tag: `user:universal`
-- `preference` — user preferences (always global) → tag: `user:pref`
-- `setup` — team/workflow specific → tag: `user:{setup}`
+- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter; add `user:universal` for general knowledge.
+- For a rough date ("two days ago", "last week"), set `after` and `before` one day wider for days and two days wider for weeks.
 
-When **SEARCHING**:
-- Default: `tags=["proj:{project}"]` to get project context. Add `user:universal` for general knowledge.
-- Cross-project: no tag filter. Mentally deprioritize results from unrelated `proj:` tags.
-- Few results (<3): widen scope, remove tag filter.
+## Storing
 
-## Dual Memory Layers
+- Tags: `proj:<project>` and `user:<setup>`. Metadata: `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
+- `importance_score`: 2.0 critical, 1.5 important, 1.0 normal, 0.7 temporary.
+- Never store credentials or secrets.
 
-- **MEMORY.md** = active project state (current architecture, decisions, conventions). Updated each session.
-- **MCP memory** = historical knowledge (past errors, cross-project patterns, resolved issues, preferences). Searched on demand.
-- Do NOT duplicate between them.
+## Showing It
 
-## Importance Scoring
+One short line, nothing more:
 
-Set `importance_score` in metadata:
-- `2.0` = critical
-- `1.5` = important
-- `1.0` = normal
-- `0.7` = temporary
-
-Use tags: `critical`, `important`, `reference`, `temporary`.
-
-## Auto Behavior
-
-1. Search memory on startup with project + task keywords
-2. Store silently when learning something important — categorize by type (architecture/decision/pattern/gotcha/progress/preference)
-3. Update user-profile.md when learning new preferences
-4. At session start, print ONE short line with the B12 pill format
-5. When retrieval hook returns relevant memories or when storing, use these EXACT formats:
-   - Retrieval: `( 💊 B12 🧠 : found N memories about [topic], stored [date] ✅ )`
-   - Store: `( 💊 B12 🧠 : saved to memory ✅ )`
-   - Not found (only when user explicitly asks): `( 💊 B12 🧠 : searched but nothing found ❌ )` — then try wider time range or different keywords before giving up
-   - Keep under 15 words. Only ✅ or ❌ at the end, no other emojis after the colon.
-
-## Store Key Learnings
-
-When you discover decisions, errors, preferences, or architectural patterns during this session, store them as memories. For batch refinement of multiple candidates, use `memory_refine` tool.
+- After a search that helped: `( 💊 B12 🧠 : found N memories about [topic], stored [date] ✅ )`
+- After storing: `( 💊 B12 🧠 : saved to memory ✅ )`
+- Only when the user asked and nothing was found: `( 💊 B12 🧠 : searched but nothing found ❌ )`

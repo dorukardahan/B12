@@ -123,7 +123,7 @@ On `startup` or `resume`:
 4. Loads cross-project topic hints from consolidation index
 5. Loads feedback digest alerts (if recent)
 6. Pre-fetches project-relevant + universal memories via FTS5 + tag queries
-7. Combines everything with scope-aware behavioral instructions
+7. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
 8. Outputs as `additionalContext` JSON
 
 On `compact`:

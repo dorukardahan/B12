@@ -502,34 +502,23 @@ PARENT_INFO=""
 [ -n "$PARENT_PROJECT" ] && PARENT_INFO=" (parent: ${PARENT_PROJECT})"
 
 STORE_TAG="proj:${PROJECT_NAME}"
-SEARCH_HINT="Default: tags=[\"proj:${PROJECT_NAME}\"] to get project context."
+SEARCH_HINT="tags=[\"proj:${PROJECT_NAME}\"]."
 if [ -n "$PARENT_PROJECT" ]; then
   STORE_TAG="proj:${PARENT_PROJECT}"
-  SEARCH_HINT="Default: tags=[\"proj:${PARENT_PROJECT}\"] (parent project). Also try proj:${PROJECT_NAME} for subdir-specific."
+  SEARCH_HINT="tags=[\"proj:${PARENT_PROJECT}\"] (parent project), or proj:${PROJECT_NAME} for this directory."
 fi
 
-# Behavioral instructions — v8 (2026-05-17): directive primer
-#
-# Forensic audit 2026-03-16..2026-05-17 flagged 30 of 36 in-window
-# Claude Code sessions (83%) reading this block and calling zero memory
-# tools. v7 was descriptive ("memory_search can ...") which left the
-# trigger up to the model. v8 leads with the trigger condition, keeps
-# the store-tag policy because it stays session-dynamic, and condenses
-# the emoji-pill detail to one line.
-# v7 lineage: ~600 chars (down from v6 ~2000). Static instructions live
-# in skills/b12-memory/SKILL.md.
-BEHAVIORAL_INSTR="CALL memory_search BEFORE answering when ANY of these holds:"
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n- user uses a recall verb (EN: remember, recall, last time, before, previously, prior, earlier, said, told, mentioned, stored / TR: hat\u0131rla, hat\u0131rl\u0131yor, ge\u00e7en sefer, daha \u00f6nce, \u00f6nceki, demi\u015ftik, s\u00f6ylemi\u015ftim, kaydetmi\u015ftik)"
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n- user references work that is not visible in the current conversation"
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n- starting a non-trivial task in this project"
+# Behavioral instructions: the policy of config/memory-policy.md, word for word (tests/test_memory_policy.py),
+# and the tags of this project. Everything else stands in skills/b12-memory/SKILL.md.
+read -r -d '' BEHAVIORAL_INSTR <<'EOF'
+B12 hooks inject this startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nCALL memory_store WHEN: a decision, fact, preference, or workflow pattern that should outlive this conversation. Store silently. Always include tags [${STORE_TAG}, user:${SETUP_CONTEXT}] and metadata {project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}."
-
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nSEARCH HINT: ${SEARCH_HINT} Few results (<3): widen scope, remove tag filter."
-
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nTOOLS: memory_search (mode=hybrid, ISO-date after/before), memory_store, memory_update, memory_quality. Pill: ( \ud83d\udc8a B12 \ud83e\udde0 : found N memories about [topic] \u2705 ) on retrieval, ( \ud83d\udc8a B12 \ud83e\udde0 : saved to memory \u2705 ) on store, \u274c only when user explicitly asked and nothing was found."
-
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nFor importance scoring, time search, scope types, and dual memory layers: invoke /b12-memory skill."
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
+EOF
+BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nWhen you store: tags [${STORE_TAG}, user:${SETUP_CONTEXT}], metadata {project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}. When you search: ${SEARCH_HINT} With fewer than three results, drop the tag filter. After a search that helped, show ( 💊 B12 🧠 : found N memories about [topic] ✅ ), after storing ( 💊 B12 🧠 : saved to memory ✅ ). Scope types, importance and dates: /b12-memory skill."
 
 if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # ═══════════════════════════════════════════════════════════
@@ -591,7 +580,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
 
   # Add cross-project hints
   if [ -n "$CROSS_PROJECT_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nSearch without tag filter to explore these.\n--- END CROSS-PROJECT ---"
+    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
   fi
 
   # Add feedback alerts (if any)
@@ -851,7 +840,7 @@ elif [ "$SOURCE" = "compact" ]; then
 
   # Cross-project hints (if available)
   if [ -n "$CROSS_PROJECT_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nSearch without tag filter to explore these.\n--- END CROSS-PROJECT ---"
+    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
   fi
 
   # ── Context hard cap — progressive trimming (compact path) ──
@@ -889,7 +878,7 @@ elif [ "$SOURCE" = "compact" ]; then
 {
   "hookSpecificOutput": {
     "hookEventName": "SessionStart",
-    "additionalContext": "${ESCAPED_CONTEXT}\n\nStore key learnings to permanent memory. Continue where you left off."
+    "additionalContext": "${ESCAPED_CONTEXT}\n\nContinue where you left off."
   }
 }
 CONTEXT_EOF

@@ -3201,34 +3201,23 @@ install_opencode_skill() {
   cat > "$SKILL_DEST/SKILL.md" << 'SKILLEOF'
 ---
 name: b12
-description: B12 persistent memory system — search, store, and manage cross-session memories
+description: B12 cross-session memory. Use when a task needs a fact from an earlier session that is absent from the conversation and project files, or when something is settled that a later session will need
 ---
 
 # B12 Memory Skill
 
-Use B12 memory tools to persist knowledge across sessions.
+B12 hooks already inject startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-## Tools
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 
-- `mcp__B12__memory_session_context` — Get session start context (project memories, last summary, instructions)
-- `mcp__B12__memory_search` — Find past memories by query, tags, or semantic similarity
-- `mcp__B12__memory_store` — Save decisions, patterns, errors, preferences
-- `mcp__B12__memory_update` — Update existing memory metadata or tags
-- `mcp__B12__memory_quality` — Check memory quality or system health
+**Storing** (`memory_store`): pass `metadata` as a dict with `tags` (`proj:<directory name>`, plus `user:pref` for a preference of the user or `user:universal` for something that holds in every project), a `type` (`decision`, `learning`, `gotcha`, `pattern`, `architecture` or `preference`) and, when it is not ordinary, an `importance_score` (2.0 critical, 1.5 important, 0.7 temporary). Never store credentials.
 
-## Usage Pattern
+**Searching** (`memory_search`): begin with `tags=["proj:<directory name>"]` and drop the filter when fewer than three results come back. For a rough date such as "last week", set `after` and `before` a day or two wider.
 
-1. At session start: call `mcp__B12__memory_session_context(project_name="<project>")` first
-2. Search for additional project context as needed
-3. During work: store important findings as you go
-4. Before session end: store a session summary
-
-## Tagging
-
-Always tag memories with:
-- `proj:{directory_name}` — project scope
-- `user:{username}` — user scope
-- Type: `architecture`, `decision`, `pattern`, `gotcha`, `preference`, `progress`
+**Correcting**: remove the wrong memory with `memory_delete` (it can be restored) and store the right one. `memory_update` changes tags, type and metadata, not the text.
 SKILLEOF
 
   info "B12 skill installed to $SKILL_DEST/SKILL.md"

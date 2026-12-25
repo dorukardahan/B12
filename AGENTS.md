@@ -177,13 +177,12 @@ For full details see `docs/grok-integration.md`.
 
 # B12 Persistent Memory (Grok)
 
-When working in this repository with Grok CLI, the `b12-memory` skill is available.
+The B12 plugin captures the session summary. Use the MCP tools (`B12__memory_search`, `B12__memory_store` and so on) only for targeted cross-session recall or explicit memory management.
 
-**Recommended practices:**
-- At the start of sessions, let the `b12-memory` skill load relevant context.
-- Use `B12__memory_search`, `B12__memory_store`, `B12__memory_surface` etc. via the MCP tools.
-- For complex memory tasks on long sessions, use Grok's native subagent system (`task` tool with `fork_context` and researcher persona).
-
-The B12 engine provides semantic search, Ebbinghaus decay, consolidation, and cross-session memory.
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end.
+- The `b12-memory` skill covers tool selection when these conditions are met.
 
 <!-- B12-MEMORY-END -->

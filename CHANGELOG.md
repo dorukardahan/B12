@@ -2,6 +2,15 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- One memory policy in every tool. The session-start text, the `b12-memory` skills, the templates for Codex, Cursor, Gemini, OpenCode, Cline, Continue, Grok, Kimi, VS Code and Windsurf, the Antigravity rule and the MCP server now say the same, word for word from `config/memory-policy.md`: search only for history that is in neither the conversation nor the project files, and store without being asked when a decision, a correction or a lasting fact is settled that nothing else records. Before, some texts asked for a search on every recall word and at every session start, others allowed storing only on request. The long templates shrink from about 150 lines to about 20.
+- The sentence after a compaction no longer asks the agent to store key learnings, and the usage alerts no longer ask for more memories or more quality checks.
+
+### Fixed
+- The session-start text shows Turkish letters and the B12 pill instead of `\u0131` and `\ud83d`.
+
 ## [v11.85.1] — 2026-12-17
 
 Cleaner Antigravity CLI installation with a single B12 MCP server and valid plugin rule frontmatter.

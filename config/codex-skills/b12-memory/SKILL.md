@@ -2,61 +2,44 @@
 name: b12-memory
 description: >
   B12 cross-session memory. Use when a task needs a fact from an earlier
-  session that is absent from the visible conversation and project files, or
-  when the user explicitly asks to remember, correct, or forget something. Not
-  for current-chat recall, routine work, or session start/end.
+  session that is absent from the visible conversation and project files, when
+  something settled must outlast this session, or on an explicit request to
+  remember, correct, or forget. Not for current-chat recall or routine work.
 ---
 
 # B12 Memory for Codex
 
-Codex hooks already inject startup context, track turns, and capture the
-session summary at SessionEnd. Use this skill only as a targeted bridge to
-missing history or for explicit memory management. It is not a session ritual.
+B12 hooks already inject startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-## Decision Boundary
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 
-Use B12 when:
-
-- The task needs a fact from a previous session and that fact is absent from
-  the visible conversation and current project files. Example: "What did we
-  decide in the previous session about authentication?"
-- The user explicitly asks for persistence. Example: "Remember this for future
-  sessions."
-- The user explicitly asks to correct persistent memory. Example: "Correct the
-  saved preference."
-- The user explicitly asks to remove persistent memory. Example: "Forget that
-  saved memory."
-
-Do not use B12 when:
-
-- The answer is already visible in the current conversation. Example: "What
-  did I say two messages ago?"
-- The task can be completed from the current project files or is a routine
-  task with no missing historical dependency.
-- A recall word such as "earlier", "before", "az önce", or "daha önce" refers
-  to content that is still visible.
-- It is merely session start or session end. Hooks own that lifecycle.
+Asked "What did we decide in the previous session about authentication?", search. Asked "What did I say two messages ago?", or for a routine task that the project files answer, do not. Session start or session end is no reason either. An explicit request always counts: "Remember this for future sessions", "Correct the saved preference", "Forget that saved memory".
 
 ## Tool Selection
 
 | Need | Tool |
 |------|------|
 | Missing cross-session fact | `memory_search` with a focused query |
-| Broad prior-project context, only when requested or needed | `memory_session_context` |
-| Explicitly persist something | `memory_store` with scoped metadata and tags |
-| Change metadata, tags, type, or strength | `memory_update` with `content_hash` |
+| Broad history of a project, when the task needs it | `memory_session_context` |
+| Keep something that is settled | `memory_store` with tags and metadata |
+| Change tags, type, metadata or strength | `memory_update` with `content_hash` |
 | Remove one memory | `memory_delete`, soft and reversible by default |
 | Privatize or forget a whole session | `memory_forget` |
 
-For a content correction, find the old memory, soft-delete it, then store the
-corrected version. Use hard deletion only when the user explicitly requires an
-irreversible delete or a captured secret must be removed.
+To correct a text, find the old memory, soft-delete it, then store the corrected version. Delete for good only when the user explicitly requires it or a captured secret must go.
 
-## Search and Storage Rules
+## Searching
 
-- Start with a focused hybrid search and the current project tag when known.
-- For approximate dates, allow a one-day buffer for day references and a
-  two-day buffer for week references; widen only if the first search is sparse.
-- Store only the content the user explicitly wants persisted. Never store
-  credentials or secrets.
-- Keep tool calls quiet unless the user asks what was searched or changed.
+- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter; add `user:universal` for general knowledge.
+- For a rough date ("two days ago", "last week"), set `after` and `before` one day wider for days and two days wider for weeks.
+
+## Storing
+
+- Tags: `proj:<project>` and `user:<setup>`. Metadata: `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
+- `importance_score`: 2.0 critical, 1.5 important, 1.0 normal, 0.7 temporary.
+- Never store credentials or secrets.
+
+Keep tool calls quiet unless the user asks what was searched or changed.

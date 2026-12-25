@@ -708,6 +708,12 @@ def _flush_session_tracker(db: sqlite3.Connection | None, tracker: dict | None =
         _reset_session_tracker(tracker)
 
 server = FastMCP("B12", lifespan=lifespan)
+
+# config/memory-policy.md, which is not deployed next to the server; tests/test_memory_policy.py compares them.
+MEMORY_POLICY = """- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end."""
 # After FastMCP has configured logging: collapse known protocol-probe warnings
 # from the pinned SDK (see b12_log_noise.py).
 from b12_log_noise import quiet_mcp_protocol_noise
@@ -2214,8 +2220,9 @@ async def memory_session_context(
     project_name: str = "",
     cwd: str = "",
 ) -> str:
-    """Get session start context: pre-fetched project memories, last session summary,
-    and behavioral instructions. Call this FIRST in every new session.
+    """Get the broad context of a project: its recent memories, the last session summary,
+    the user profile and the memory policy. For a task that needs this history and does not
+    have it; not a step for every new session (where B12 has hooks, they inject it).
 
     Returns a Markdown-formatted block. Per-row content is trimmed at
     RENDER_CONTENT_CAP_CHARS (600) with a "…(truncated)" breadcrumb so
@@ -2387,10 +2394,7 @@ async def memory_session_context(
     # 5. Behavioral instructions
     sections.append("## Instructions")
     sections.append(
-        "- Search memory before answering questions about past work\n"
-        "- Store decisions, errors/fixes, and learnings as memories\n"
-        "- Include tags (proj:<name>) and metadata (scope, importance_score) when storing\n"
-        "- Update existing memories instead of creating duplicates"
+        MEMORY_POLICY + "\n- When storing, include tags (proj:<name>) and metadata (scope, importance_score)."
     )
 
     if not sections:
@@ -2930,10 +2934,7 @@ async def resource_project_context(name: str) -> str:
     # Behavioral instructions (no DB needed)
     sections.append("## Instructions")
     sections.append(
-        "- Search memory before answering questions about past work\n"
-        "- Store decisions, errors/fixes, and learnings as memories\n"
-        "- Include tags (proj:<name>) and metadata when storing\n"
-        "- Update existing memories instead of creating duplicates"
+        MEMORY_POLICY + "\n- When storing, include tags (proj:<name>) and metadata (scope, importance_score)."
     )
 
     return "\n\n".join(sections) if sections else "No project context available."

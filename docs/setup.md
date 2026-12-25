@@ -567,7 +567,7 @@ Replace `/Users/yourname` with your actual home directory.
 | Tag auto-injection | Automatic (hook) | Automatic (`PreToolUse`) |
 | Working context tracking | Automatic (hook) | Automatic turn hooks |
 
-The MCP tools share one implementation. Claude Code and Codex also automate lifecycle work, so Codex's `AGENTS.md` block and B12 skill keep the model out of that lifecycle: it does not call `memory_session_context` at startup or store a summary at the end, and it searches B12 only when the task needs cross-session history that is absent from the visible conversation and current files, or when the user explicitly asks to remember, correct, or forget something.
+The MCP tools share one implementation. Claude Code and Codex also automate lifecycle work, so the instructions keep the model out of that lifecycle: it does not call `memory_session_context` at startup or store a summary at the end. It searches B12 only when the task needs cross-session history that is absent from the visible conversation and current files, and stores without being asked when a decision, a correction or a lasting fact is settled that nothing else records. This policy is the same in every tool; its text is `config/memory-policy.md`.
 
 ### Codex lifecycle migration: legacy `notify` → `SessionEnd`
 
@@ -690,6 +690,6 @@ custom client.
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | MCP server shows disconnected on a non-Claude-Code host | Host expanded `~` in path | Replace `~` with absolute path in that host's config |
-| Memories store but never retrieve | Host doesn't auto-call `memory_search` | Add the memory-instructions template to your host's system prompt |
+| Memories store but never retrieve | The task needs no older history (then nothing is searched), or the host has no B12 instructions | Name the earlier session or decision you mean; add the memory-instructions template to your host's system prompt |
 | Embed daemon not starting on Linux | `/tmp/b12-embed-$UID.sock` permission | Check `umask`; daemon writes with mode `0o600` |
 | Multiple hosts can't connect simultaneously | First host crashed leaving stale socket | `rm /tmp/b12-mcp-$UID.sock && rm /tmp/b12-embed-$UID.sock` and let next host re-spawn |

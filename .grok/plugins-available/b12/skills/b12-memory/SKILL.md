@@ -1,85 +1,49 @@
 ---
 name: b12-memory
 description: >
-  B12 persistent cross-session memory system for Grok. Use automatically at the start of any work session, when the user mentions previous sessions/decisions/patterns/gotchas ("remember", "last time", "what did we decide", "history", "before"), before making architectural choices, or when asked to recall/store/find context. Always prefer the B12__memory_* tools. Supports spawning specialized subagents via the task tool with fork_context for deep extraction, auditing, or surfacing on long sessions.
+  B12 cross-session memory for Grok. Use when a task needs a fact from an earlier session that is absent from the visible conversation and project files, when something is settled that a later session will need, or when the user asks to remember, correct, or forget something. Not for current-chat recall, routine work, or session start and end.
 short-description: Persistent memory via B12 (MCP + embeddings + Ebbinghaus decay + consolidation)
-when-to-use: "memory recall, previous work, project history, decisions, bugs fixed, patterns, user preferences, before major refactors or architecture decisions, session handoff"
+when-to-use: "a fact from an earlier session is missing, a decision, correction or lasting fact is settled, the user asks to remember, correct or forget"
 allowed-tools: "B12__memory_search, B12__memory_store, B12__memory_update, B12__memory_session_context, B12__memory_surface, B12__memory_consolidate, B12__memory_refine, B12__memory_quality, B12__memory_dashboard, B12__memory_export, B12__memory_import, task"
 ---
 
-# B12 Memory System — Grok Native
+# B12 Memory for Grok
 
-You have a high-quality persistent memory system powered by the B12 MCP server (already connected as `B12`).
+The B12 plugin captures the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-## Core Principles
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end.
 
-- **Dual Layer**: 
-  - `MEMORY.md` files in the repo for active, human-readable project state.
-  - B12 MCP (SQLite + FTS5 + vector embeddings + Ebbinghaus/FSRS decay) for historical, searchable, cross-session knowledge.
-- **Always tag on store**: `proj:{project}`, `user:{setup}` (e.g. `user:personal` or `user:0g`), plus `type:decision|gotcha|pattern|learning|preference|progress`.
-- **Importance scoring**: Use `importance_score` in metadata (2.0 = critical, 1.5 = important, 1.0 = normal).
-- **Time-aware search**: When user says "2 days ago", "last week", use wide buffers (`after`/`before` with ±1-2 days).
+Asked "What did we decide in the previous session about authentication?", search. Asked "What did I say two messages ago?", or for a routine task that the project files answer, do not. Session start or session end is no reason either. An explicit request always counts: "Remember this for future sessions", "Correct the saved preference", "Forget that saved memory".
 
-## Session Start Ritual (Do this early)
+## Tool Selection
 
-When starting work in the B12 directory (or any project using B12):
+| Need | Tool |
+|------|------|
+| Missing cross-session fact | `B12__memory_search` with a focused query |
+| Broad history of a project, when the task needs it | `B12__memory_session_context` |
+| Keep something that is settled | `B12__memory_store` with tags and metadata |
+| Change tags, type, metadata or strength | `B12__memory_update` with `content_hash` |
+| Remove one memory | `B12__memory_delete`, soft and reversible by default |
+| Privatize or forget a whole session | `B12__memory_forget` |
 
-1. Call `B12__memory_session_context(project_name="B12", cwd="<your project working directory>")` for rich startup context.
-2. Follow with targeted `B12__memory_search` (hybrid mode, proper tags, time filters if relevant).
-3. Output a short, clean **B12 pill** in this exact format (one line):
+To correct a text, find the old memory, soft-delete it, then store the corrected version. Delete for good only when the user explicitly requires it or a captured secret must go.
 
-   `( 💊 B12 🧠 : found N memories about [topic], stored [date] ✅ )`
+## Searching
 
-Only use ✅ or ❌ at the end. Keep under 15 words.
+- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter; add `user:universal` for general knowledge.
+- For a rough date ("two days ago", "last week"), set `after` and `before` one day wider for days and two days wider for weeks.
 
-## When to Store
+## Storing
 
-Proactively store before the user ends the session or after significant progress:
+- Tags: `proj:<project>` and `user:<setup>`. Metadata: `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
+- `importance_score`: 2.0 critical, 1.5 important, 1.0 normal, 0.7 temporary.
+- Never store credentials or secrets.
 
-| Type       | When to store                          | Importance |
-|------------|----------------------------------------|------------|
-| decision   | Architecture choices, trade-offs       | 0.8-0.9    |
-| gotcha     | Bugs found + root cause + fix          | 0.8-0.9    |
-| pattern    | Recurring conventions or workflows     | 0.7        |
-| learning   | New insights about tools, models, APIs | 0.7        |
-| preference | User workflow / setup preferences      | 0.7        |
-| progress   | Major accomplishments in the session   | 0.6        |
+## Grok Specifics
 
-Use `B12__memory_store` with full metadata and tags. For related items, consider `B12__memory_consolidate` or `B12__memory_refine` later.
-
-## Using Subagents for Heavy Memory Work (Grok Strength)
-
-For complex or long sessions, do **not** do everything yourself. Spawn specialized memory workers:
-
-``` 
-Use the task tool with:
-- subagent_type: "explore" or "general-purpose"
-- persona: "researcher" or custom memory-auditor
-- fork_context: true (so they see the current session history)
-- prompt: Clear instructions to use B12__memory_* tools, analyze chat_history.jsonl if needed, produce structured findings
-```
-
-This is one of Grok's biggest advantages over other platforms — use it.
-
-## During Work
-
-- Call `B12__memory_surface` proactively when context about past work would help.
-- On significant file edits or decisions, consider a quick `B12__memory_store`.
-- Before big refactors or architecture discussions, always search first.
-
-## Tool Usage Notes (Grok Specific)
-
-- Tool names are namespaced: `B12__memory_search`, `B12__memory_store`, etc.
-- You can verify loaded tools and config anytime with `grok inspect`.
-- Skills are discoverable and manageable via `/skills` or the TUI (`Ctrl+L`).
-- The plugin version lives in `.grok/plugins/b12/`.
-
-## Verification Commands
-
-- `grok inspect` — see that B12 MCP + skills + any hooks are loaded.
-- `/skills` — confirm b12-memory is active.
-- `grok mcp list` — confirm the B12 server is connected and healthy.
-
-This skill unifies and improves the previous b12 / b12-memory skills for Grok's native strengths (declarative auto-invoke, subagents with fork_context, clean TUI integration, and plugin distribution). 
-
-Always keep the shared B12 core (MCP server, engines, embed daemon) as the single source of truth — this skill is just the Grok-native interface layer.
+- Tool names are namespaced: `B12__memory_search`, `B12__memory_store` and so on.
+- For a large audit of the memory, start a worker with the `task` tool (`fork_context: true`) instead of reading everything yourself.
+- `grok inspect` shows the loaded MCP server, skills and hooks; `grok mcp list` shows whether B12 is connected.
