@@ -211,8 +211,8 @@ def test_only_statements_that_stand_alone(text, expected):
 
 
 def test_clip_leaves_no_piece_of_a_sentence():
-    text = "We keep config.toml small. " * 9
-    assert not [n for n in range(len(text)) if sp.clip(text, n).replace("We keep config.toml small.", "").strip()]
+    text = "We keep config.toml small, because\nit is read often. " * 9
+    assert not [n for n in range(len(text)) if sp.clip(text, n).replace("We keep config.toml small, because\nit is read often.", "").strip()]
 
 
 @pytest.mark.parametrize("text", [
