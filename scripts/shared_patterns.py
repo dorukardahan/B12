@@ -453,8 +453,8 @@ def summary_filter(text: str) -> bool:
 # sessions. Here a pattern only picks a sentence; the sentence is what is stored.
 
 _NOT_PROSE_RE = re.compile(
-    r'^\s*(?:#{1,6}\s|</?[a-zA-Z!]|[-=*_]{3,}\s*$|\*\*[^*]*[^*.!…]\*\*:?\s*$'
-    r'|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
+    r'^\s*(?:</?[a-zA-Z!]|[-=*_]{3,}\s*$|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
+_HEADING_RE = re.compile(r'^\s*(?:#{1,6}\s+(.*?)|\*\*([^*]*[^*.!…])\*\*)[:#\s]*$')
 _LIST_ITEM_RE = re.compile(r'^\s*(?:[-*•+]|(\d{1,2})[.)])\s+(?:\[[ xX]\]\s+)?')
 _EMOJI_RE = re.compile('^[→⇒►▶\\s]+|\\s*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')
 _OPENERS, _CLOSERS = '"“‘«([*_`', '"”’»)]*_`'
@@ -521,12 +521,12 @@ def _sentences(block):
 @lru_cache(maxsize=8)
 def _prose_blocks(text):
     """Paragraphs and list items as (sentences, begins, ends, intro). Code, tables,
-    headings, quoted lines and markup are left out; hard-wrapped lines are joined.
+    quoted lines and markup are left out; the lines of a paragraph are joined.
 
     `begins` and `ends`: the block really starts and stops there, so a product name may
     open it in lower case and a list item needs no period. Code, a table or a quote is no
-    such edge. A line that ends in a colon takes the items under it when all of them fit;
-    `intro` is the length of that line.
+    such edge. A heading or a line that ends in a colon takes the items under it when all
+    of them fit; `intro` is its length. Other headings are left out.
     """
     blocks, in_code, is_open, edge = [], False, False, True
     for raw in re.sub(r'\A---\n.*?\n---\n', '', text, flags=re.DOTALL).split('\n'):   # no front matter
@@ -539,36 +539,37 @@ def _prose_blocks(text):
                 blocks[-1][2] = False
             is_open = edge = False
             continue
-        if not line or _NOT_PROSE_RE.match(raw):
+        heading = _HEADING_RE.match(raw)
+        if heading or not line or _NOT_PROSE_RE.match(raw):
+            if heading:
+                blocks.append([[(heading.group(1) or heading.group(2) or '').rstrip(': ') + ':'], True, True, 'heading'])
             is_open, edge = False, True
             continue
         item, last = _LIST_ITEM_RE.match(raw), blocks[-1][0][-1] if is_open else ''
         if item and is_open and not blocks[-1][3] and item.group(1) not in (None, '1'):
             item = None   # "25. Kasım" at the start of a wrapped line
-        # A line break ends the block when the text does not run on: the next word starts
-        # with a capital although it had room on the line, or a sentence is finished and
-        # the next line starts in lower case.
+        # A line break inside a paragraph ends a sentence only when a new one starts in lower case.
         done = last.rstrip(_CLOSERS).endswith(('.', '!', '?', '…')) and not _runs_on(last[-16:], line)
-        room = len(last) + len(line.split()[0]) < 60 and not re.fullmatch(r'\[[^\]]{2,30}\]', last)
-        if is_open and (item or (not line[0].isupper() if done else line[0].isupper() and room)):
+        if is_open and (item or (done and not line[0].isupper())):
             is_open, edge = False, True
         body = _EMOJI_RE.sub('', raw[item.end():] if item else line)
         body = re.sub(r'`?[─━═]{3,}`?', '', body).replace('**', '').strip()
         if is_open:
             blocks[-1][0].append(body)
         else:
-            blocks.append([[body], edge or bool(item), True, bool(item)])
+            blocks.append([[body], edge or bool(item), True, 'item' if item else ''])
         is_open, edge = True, False
     out, items = [], []
-    for lines, begins, ends, is_item in reversed(blocks):
+    for lines, begins, ends, kind in reversed(blocks):
         block = re.sub(r'\s+', ' ', ' '.join(lines)).strip()
         sentences, intro = _sentences(block), 0
         under = '; '.join(i.rstrip('.;,') for i in reversed(items))
         if block.endswith(':') and 0 < len(items) < 9 and len(sentences[-1]) + len(under) < 400:
             intro = len(sentences[-1])
             sentences[-1] += ' ' + under
-        items = (items + [block])[:9] if is_item else []
-        out.append((sentences, begins, ends, intro))
+        items = (items + [block])[:9] if kind == 'item' else []
+        if intro or kind != 'heading':
+            out.append((sentences, begins, ends, intro))
     return out[::-1]
 
 

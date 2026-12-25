@@ -144,7 +144,7 @@ def test_handoff_lists_open_work_and_no_solved_cause(hooks_dir, hook_env, tmp_pa
     (tmp_path / "demo").mkdir()
     _run(hooks_dir, hook_env, "memory-session-end.sh", {"session_id": "whole-ho", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(
         _transcript(tmp_path, [["The root cause was a lock file that the cleanup step never removed."],
-                               ["Remaining:\n- Run the migration on staging\n- Update the docs"]]))})
+                               ["## Remaining\n\n- Run the migration on staging\n- Update the docs"]]))})
     handoff = (Path(hook_env["B12_DATA_DIR"]) / "memory-summaries" / "demo-handoff.md").read_text()
     assert "  - Remaining: Run the migration on staging; Update the docs" in handoff and "Blockers" not in handoff
 
@@ -189,6 +189,7 @@ WHOLE = [  # stored exactly as written
     # Hard-wrapped lines are one sentence; a date like "25. Kasım" does not end one.
     ("Redis yerine SQLite kullanıyoruz, çünkü tek makinede ayrı bir sunucu istemiyor ve\n25. Kasım sürümü de böyle.",
      ["Redis yerine SQLite kullanıyoruz, çünkü tek makinede ayrı bir sunucu istemiyor ve 25. Kasım sürümü de böyle."]),
+    ("We decided to replace the cache with\nSQLite because Redis needs a separate server.", ["We decided to replace the cache with SQLite because Redis needs a separate server."]),
     ("- `build.sh` stops early, because the cache folder is missing.", ["`build.sh` stops early, because the cache folder is missing."]),
     # An open bracket does not swallow the sentences after it.
     ("The screen is 27\" wide. We decided to keep it. The rest is unchanged.", ["We decided to keep it."]),
