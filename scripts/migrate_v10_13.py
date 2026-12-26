@@ -62,6 +62,9 @@ def check_trigger_exists(conn, trigger_name):
     return cursor.fetchone() is not None
 
 
+UPDATE_GUARD = "WHEN new.deleted_at IS NULL AND old.deleted_at IS NULL"
+
+
 def trigger_uses_external_content_delete(conn, trigger_name):
     """Check whether an FTS5 external-content trigger uses delete commands."""
     row = conn.execute(
@@ -69,6 +72,10 @@ def trigger_uses_external_content_delete(conn, trigger_name):
         (trigger_name,),
     ).fetchone()
     sql = (row[0] if row else "") or ""
+    if trigger_name == "memories_fts_au" and check_trigger_exists(conn, "memories_fts_softdel"):
+        # The server splits the update by transition. Next to its soft-delete trigger, an
+        # update trigger without this guard takes a hidden row off the index twice.
+        return UPDATE_GUARD in " ".join(sql.split())
     return (
         "memory_content_fts, rowid, content" in sql
         and "'delete'" in sql
@@ -224,8 +231,9 @@ def migrate(db_path, check_only=False):
         print("  [OK] Created INSERT trigger (memories_fts_ai)")
 
     if not has_au:
-        conn.execute('''
-            CREATE TRIGGER IF NOT EXISTS memories_fts_au AFTER UPDATE ON memories
+        guard = UPDATE_GUARD if check_trigger_exists(conn, "memories_fts_softdel") else ""
+        conn.execute(f'''
+            CREATE TRIGGER IF NOT EXISTS memories_fts_au AFTER UPDATE ON memories {guard}
             BEGIN
                 INSERT INTO memory_content_fts(memory_content_fts, rowid, content)
                 SELECT 'delete', old.id, old.content WHERE old.deleted_at IS NULL;

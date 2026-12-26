@@ -77,7 +77,13 @@ b12_sync_watchdog() {
       kill -TERM "$_p" 2>/dev/null
     done
     kill -USR1 "$_parent" 2>/dev/null
-  ) &
+  # Detach the watchdog from the hook's stdio. The EXIT trap below kills this
+  # subshell but not its `sleep` child, and an orphaned `sleep` holding the
+  # stdout pipe delays the host's EOF until the cap expires. Claude Code then
+  # refuses hook output that injects context. The `{}` fallback is written by
+  # _b12_sync_cap_handler in the parent, so nothing here needs stdout. Same
+  # reasoning as the watchdog note in memory-session-start.sh.
+  ) </dev/null >/dev/null 2>&1 &
   _B12_WD_PID=$!
   trap "_b12_sync_cap_handler '$_label' '$_t'" USR1
   trap "kill $_B12_WD_PID 2>/dev/null; wait $_B12_WD_PID 2>/dev/null" EXIT
@@ -121,15 +127,6 @@ b12_async_fork() {
   local _log="$_logdir/async-hooks-$(date +%Y-%m-%d).log"
   ( "$@" ) >>"$_log" 2>&1 < /dev/null &
   disown
-}
-
-# True only when retrieval will actually issue a semantic or rerank request.
-# Keep keyword-only prompts from paying the ~2.2GB model startup cost.
-b12_embed_daemon_needed() {
-  local _mode="${1:-}" _rerank="${2:-false}" _count="${3:-0}"
-  case "$_count" in ''|*[!0-9]*) _count=0 ;; esac
-  [ "$_mode" != "keyword" ] && return 0
-  [ "$_rerank" = "true" ] && [ "$_count" -gt 0 ]
 }
 
 # ── b12_ensure_embed_daemon ───────────────────────────────────

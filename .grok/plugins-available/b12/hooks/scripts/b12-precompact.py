@@ -64,7 +64,7 @@ def main():
                 if entry.get("type") == "assistant":
                     content = entry.get("content", "")
                     if isinstance(content, str) and len(content.strip()) > 50:
-                        assistant_messages.append(content.strip()[:1200])
+                        assistant_messages.append(content.strip())
     except Exception:
         sys.exit(0)
 

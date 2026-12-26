@@ -341,7 +341,7 @@ def test_health_uses_hook_dir_for_hook_code_and_data_dir_for_state(monkeypatch, 
 def _stage_fake_antigravity_plugin(home: Path, tmp_path: Path, *, installed: bool = True) -> Path:
     stage_dir = home / ".B12" / "antigravity-plugin" / "b12"
     stage_dir.mkdir(parents=True)
-    for name in ("plugin.json", "mcp_config.json", "hooks.json"):
+    for name in ("plugin.json", "hooks.json"):
         (stage_dir / name).write_text("{}\n")
     payload = '{"imports":[{"name":"b12"}]}' if installed else '{"imports":[]}'
     agy = tmp_path / "agy"

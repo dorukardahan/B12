@@ -1,0 +1,45 @@
+---
+name: b12-memory
+description: >
+  B12 cross-session memory. Use when a task needs a fact from an earlier
+  session that is absent from the visible conversation and project files, when
+  something settled must outlast this session, or on an explicit request to
+  remember, correct, or forget. Not for current-chat recall or routine work.
+---
+
+# B12 Memory for Codex
+
+B12 hooks already inject startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
+
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
+
+Asked "What did we decide in the previous session about authentication?", search. Asked "What did I say two messages ago?", or for a routine task that the project files answer, do not. Session start or session end is no reason either. An explicit request always counts: "Remember this for future sessions", "Correct the saved preference", "Forget that saved memory".
+
+## Tool Selection
+
+| Need | Tool |
+|------|------|
+| Missing cross-session fact | `memory_search` with a focused query |
+| Broad history of a project, when the task needs it | `memory_session_context` |
+| Keep something that is settled | `memory_store` with `content` and `metadata` |
+| Change tags, type, metadata or strength | `memory_update` with `content_hash` |
+| Remove one memory | `memory_delete`, soft and reversible by default |
+| Remove a captured secret for good | `memory_forget` with mode `hard_delete`; its other modes only add the tag `private`, and searches still show the memory |
+
+To correct a text, find the old memory, soft-delete it, then store the corrected version. Delete for good only when the user explicitly requires it or a captured secret must go.
+
+## Searching
+
+- Begin with a hybrid search and the tag of the current project (`proj:<name>`). With fewer than three results, drop the tag filter. For general knowledge search with `user:universal` alone: a memory has to have every tag you give.
+- For a rough date ("two days ago", "last week"), set `after` and `before` to ISO dates (2026-01-15), one day wider for days and two days wider for weeks.
+
+## Storing
+
+- Everything but the text goes into `metadata`: `tags` (`proj:<project>` and `user:<setup>`), `project`, `setup` and `scope`: `project` (this codebase), `universal` (holds everywhere, tag `user:universal`), `preference` (of the user, tag `user:pref`) or `setup` (this team or workflow).
+- `importance_score` only for what is critical (2.0) or important (1.5).
+- Never store credentials or secrets.
+
+Keep tool calls quiet unless the user asks what was searched or changed.

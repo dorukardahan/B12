@@ -29,11 +29,11 @@ Custom FastMCP server providing 13 memory tools and 4 MCP resources. Replaces th
 - **Resources**: `b12://context/project/{name}`, `b12://stats`, `b12://profile`, `b12://health`
 - **Database**: SQLite + sqlite-vec (local file)
 - **Embeddings**: BGE-M3 (BAAI/bge-m3, 1024-dim, multilingual, cls pooling) via `embed_daemon.py` (runs locally, no API). Override via `MCP_EMBEDDING_MODEL`. Opt-in Q8_0 / Q4_K_M GGUF: set `B12_EMBED_BACKEND=gguf` + `B12_EMBED_GGUF_PATH=...`.
-- **Runtime self-heal**: both long-lived daemons periodically verify that `sys.executable` still exists. This catches Homebrew patch upgrades that delete the old versioned Cellar interpreter while processes continue running from memory. MCP closes its listener, drains in-flight JSON-RPC requests, and exits for launchd `KeepAlive` respawn; embed exits after its current request and is restarted asynchronously by the next retrieval need. The health CLI also compares each running daemon's interpreter path/version with the B12 venv.
+- **Runtime self-heal**: both long-lived daemons periodically verify that `sys.executable` and the binary the OS reports for their own process (`/proc/<pid>/exe` on Linux, `proc_pidpath` on macOS) still exist. This catches Homebrew patch upgrades that delete the old versioned Cellar interpreter while processes continue running from memory. macOS cannot name a binary that was deleted after launch, so `process_executable_path()` then returns the last path it saw for its own process, or `/(deleted executable)` for another PID, instead of falling back to the venv launcher that is still on disk. MCP closes its listener, drains in-flight JSON-RPC requests, and exits for launchd `KeepAlive` respawn; embed exits after its current request and is restarted asynchronously by the next retrieval need. The health CLI also compares each running daemon's interpreter path/version with the B12 venv.
 - **Search**: FTS5 hybrid — BM25 keyword + vector cosine + optional porter stemming. `memory_search` bounds only its wait for the serialized embed-daemon queue (`B12_MEMORY_SEARCH_DAEMON_QUEUE_TIMEOUT`, default 2s); on queue timeout hybrid mode immediately keeps its FTS results, while semantic-only mode fails soft. Store/embed operations retain the full queue wait and in-flight socket budget.
 - **FTS5 tables**: `memory_fts` (unicode61, exact match), `memory_fts_stemmed` (porter unicode61, morphological), `memory_content_fts` (trigram, legacy)
 - **Scoring**: Effective-stability decay-aware — combines retention, importance, relevance, and strength; importance and reinforcement flatten the aging curve
-- **Dedup**: Write-time semantic merge (cosine > 0.85 = merge, not INSERT)
+- **Dedup**: exact duplicates collapse by content_hash; semantic append-merge (cosine > 0.85) is opt-in via `B12_WRITE_TIME_MERGE=1`
 - **Graph**: Association-based memory connections
 - **Backup**: Daily WAL-safe backups with 7-day rotation
 - **Location**: Database at `~/Library/Application Support/mcp-memory/sqlite_vec.db` (macOS)
@@ -53,16 +53,15 @@ Session lifecycle:
        |                                + cross-project hints
        |                                + feedback alerts
        v
-[UserPromptSubmit] ─── every prompt ──> Extract keywords
-       |                                 FTS5 hybrid retrieval
-       |                                 Effective-stability combined scoring
-       |                                 Strength boost top results
+[UserPromptSubmit] ─── every prompt ──> Memories that share a name with the
+       |                                 prompt and mean something similar,
+       |                                 or nothing
        v
 [PreToolUse] ─── memory_store ────────> Auto-inject scope tags
        |                                 (proj:<name>, user:<setup>)
        v
 [Claude works] ─── uses memory MCP ──> Stores/retrieves silently
-       |            tools as needed      Updates user-profile.md
+       |            tools as needed
        v
 [PostToolUse] ─── memory tools ───────> Log usage patterns (feedback)
        |       ─── file tools ────────> Track active/modified files
@@ -94,9 +93,9 @@ Per-project markdown files that bridge between sessions:
 ### Layer 5: User profile (persistent identity)
 
 A markdown file in the project memory directory:
-- `~/.claude/projects/<project-hash>/memory/user-profile.md`
+- `~/.B12/projects/<project-hash>/memory/user-profile.md`
 - Contains: communication style, preferences, work context, learned patterns
-- Claude updates it proactively when learning new preferences
+- You maintain it; a preference that Claude learns becomes a memory with the tag `user:pref`
 - Loaded by SessionStart if updated within last 7 days (lazy loading)
 - Best for: Personal context that makes Claude feel like a consistent collaborator
 
@@ -120,49 +119,44 @@ On `startup` or `resume`:
 1. Detects setup context (personal vs work) from path patterns
 2. Loads `user-profile.md` if recently updated (within 7 days)
 3. Loads `{project}-latest.md` session summary (or global fallback)
-4. Loads cross-project topic hints from consolidation index
+4. Loads cross-project topic hints from the consolidation index: the topics (hand-written tags) this project shares with others, the most frequent first
 5. Loads feedback digest alerts (if recent)
 6. Pre-fetches project-relevant + universal memories via FTS5 + tag queries
-7. Combines everything with scope-aware behavioral instructions
+7. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
 8. Outputs as `additionalContext` JSON
 
 On `compact`:
-1. Checks `memory-staging/` for pre-compaction summaries
+1. Checks `memory-staging/` for the pre-compaction summary of this session
 2. Loads Working Memory (active/modified files, search patterns)
-3. If staged context found: injects summary + Working Memory
+3. If staged context found: injects summary + Working Memory. When the summary does not fit into the 6000-char cap beside the instructions, whole lines are cut at its end. Its most important lines stand first, the latest before older ones
 4. If not: falls back to user profile + last session + scope reminder
 
 **Performance**: Uses `jq` for JSON (no Python startup), `printf '%b'` for POSIX portability, direct SQLite queries for pre-fetch (no embedding model needed).
 
-### UserPromptSubmit hook (v2)
+**Vector safety net**: a memory without a vector is found by keyword search only. That happens when a writer stores it while the embed daemon is down, or on a path that cannot embed: the checkpoint hook's `python3` has no sqlite-vec, so its flush hands the rows it inserted to the venv (`embedding_backfill.py --hashes`). SessionStart also starts `embedding_backfill.py --if-due 3600 --limit 200 --wait-daemon 120 --quiet` detached, with all stdio closed and in its own session. The run:
+- skips if `$B12_DATA_DIR/.embedding-backfill.last` is less than an hour old, and never runs twice at once (non-blocking `flock` on `.embedding-backfill.last.lock`)
+- waits up to 120 s for the daemon to answer a `health` request (a leftover socket file is not enough), and does not touch the stamp if it never does
+- embeds at most 200 rows in at most 60 s, ten per daemon call, and stores a vector only if the row still has the content that was embedded
 
-**Purpose**: Proactively retrieve relevant memories before Claude processes each user message.
+### UserPromptSubmit hook (v7)
 
-Process:
-1. Skip slash commands (pattern: `/word`)
-2. Extract keywords from user prompt (stop-word removal, 12-word limit)
-3. Build FTS5 query with OR operators
-4. Run hybrid scoring: `0.25×decay + 0.25×importance + 0.40×relevance + 0.10×strength_score`
-   where `decay = max(1/(1 + age_days/(9·eff_stability)), 0.01)`, `eff_stability = strength × (1 + 4×importance)`, and `strength_score = min(strength/5, 1)`
-5. Boost strength of top 3 results (+0.2, max 5.0) via CTE-aligned UPDATE
-6. **Q2 long-session re-surface** (every Nth turn, default 20): asks
-   `scripts/b12_long_session.py` for a small batch of THIS session's
-   early-captured high-importance memories so they don't fade out of
-   the model's effective working window
-7. **T1 per-turn token cap** (~800 token chars-proxy) trims context
-   tail before injection; survived memory rows are counted via either
-   the Q4 4-field `|src:` anchor or, when Q4 reformat fell back to
-   legacy `[type] preview` rows, an awk pattern that excludes the
-   known header tokens (`directive`, `Note`, `long-session`, `trimmed`)
-8. **T2 cumulative cap** (~80K token chars-proxy per session): logs
-   skip events to `memory-logs/token-budget-skips.jsonl` and exits
-   without inject when crossing the ceiling
-9. **T3 dedup ledger** (`session-dedup-<sid>.txt`): only writes IDs
-   AFTER T1/T2 accept the inject, so re-surface IDs that the model
-   never saw won't suppress later turns
-10. Return results as `additionalContext`
+**Purpose**: show Claude the memories that belong to the prompt before it answers, and nothing when none does.
 
-**SQL injection protection**: All keywords stripped of `'"();{}` characters before SQL interpolation.
+The hook asks the embed daemon one question (op `prompt_recall`, `scripts/prompt_recall.py`):
+
+1. **Names.** A word of the prompt counts as a name of a memory when most memories do not have it and this memory writes it like a name: with a capital letter inside a sentence, with digits, as code, or joined by `-`, `_`, `.` or `/`. Words are compared without accents and by their first five letters, so `izmirdeki` finds `İzmir`. A rare name (in at most 3% of the memories) is looked up in all of them, a more common one (at most 20%, or 100 memories) only among the 300 nearest to the prompt.
+2. **Meaning.** The score is the cosine between the memory and the sentences of the prompt that carry a name. It gets a little more for a memory stored with `memory_store`, for the same project and for a rare name, and a little less with age and in a prompt with many names. It has to reach 0.62.
+3. **Left out**: session summaries, progress notes, expired rows, raw tool failures, half sentences from older automatic captures, copies that read the same or were cut off, and what this session has seen already.
+
+At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 86%, and a memory that was needed is found about as often as before.
+
+Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. A daemon of an older version, or one that a job started with another embedding model, cannot answer: the hook asks it to stop, at most once in ten minutes, and the next prompt starts the right one. `./install.sh --health` asks the same question and warns. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), reads only the first and last 1,500 characters of a long one, and waits at most one second for the daemon. Further limits:
+
+- **T1 per-turn cap** (~800 tokens, header included): only whole memories, as many as fit
+- **T2 cumulative cap** (~80K tokens per session): logs to `memory-logs/token-budget-skips.jsonl` and shows nothing more
+- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory, or a copy that reads the same, is shown once per session
+
+Every lookup is logged as `hook_retrieval` in `memory-logs/feedback.jsonl`. Shown memories get an FSRS review in the background, and a warning when a `contradicts` edge leads to another memory.
 
 ### PreToolUse hook (v1)
 
@@ -172,7 +166,7 @@ Process:
 1. Intercepts `mcp__B12__memory_store` calls
 2. Derives project name from CWD
 3. Detects setup context (personal/work)
-4. Injects `proj:<name>` and `user:<setup>` tags if missing
+4. Puts all tags into `metadata.tags`, the only place where the server reads them, and adds `proj:<name>` and `user:<setup>` if missing. A list, a comma-separated text and the JSON text of a list all work; the server repairs older rows that hold such JSON text when it starts
 5. Returns modified tool input
 
 ### PreCompact hook (v2)
@@ -180,28 +174,30 @@ Process:
 **Purpose**: Capture comprehensive context before it's lost to compaction.
 
 Process:
-1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions)
-2. Categorizes content by priority (errors > decisions > preferences > general)
-3. Extracts within token budget (~8000 chars)
-4. Writes structured summary to `memory-staging/precompact-{session_id}.txt`
+1. Parses the last 3000 lines of the transcript JSONL file, and from the lines before them only what the user typed (after a long run the last request lies there), with `session_note.typed_text()` and `reply_blocks()`. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies; only what the user typed and what the agent said counts. Typed text is scrubbed before it is cut, because half a key looks like no key any more
+2. Writes the notes for the time after the compaction to `memory-staging/precompact-{session_id}.txt`: the last ten requests of the user, how the last reply opens, the work it names as open and the question it ends with, with the functions of the handoff note
+3. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), ranks them by category (decisions > errors > learnings, preferences) and appends the latest five to the same file, under `RECENT WORK:`
+4. Stores these five as memories. They are not shown after the compaction: read after 40 real ones, one in six was out of date, and so was one in five of the openings of earlier replies that stood there before
 5. Cleans up staging files older than 2 hours
 6. Logs errors to `memory-logs/memory-errors.log`
 
-**Why priority-weighted**: v1 used simple tail/head. v2 scores each item by category and takes the highest-value content within the budget.
+**Why priority-weighted**: v1 used simple tail/head. v2 scores each item by category and stores the best ones.
 
 ### SessionEnd hook (v5)
 
 **Purpose**: Extract a comprehensive session summary and persist micro-memories.
 
 Process:
-1. Parses the transcript JSONL file
-2. Extracts structured categories: decisions, errors/fixes, learnings, preferences
+1. Parses the transcript JSONL file, with the same two functions as the PreCompact hook
+2. Extracts structured categories in whole sentences: decisions, errors/fixes, learnings, preferences
 3. Scores items by category-specific heuristics
-4. Writes to `{project}-latest.md` (overwritten each session)
+4. Writes to `{project}-latest.md` (overwritten each session) and `{project}-handoff.md`, the note the next session starts with
 5. Appends to `{project}-history.md` (rolling, separated by `<!-- SESSION_BREAK -->`)
 6. Logs session metadata to `sessions.jsonl`
 7. Generates embeddings for micro-memories in background
 8. Uses write-time semantic merge (if available) to deduplicate
+
+**Handoff note** (`scripts/session_note.py`): the last three requests of the user, how the last reply opens, open work, and the question the session ended with. Open work is what the last reply names as open ("Next steps:", "Kalan işler:") and what the task list of the agent says (entries that are not done and changed in the last three weeks). Earlier replies are not read for it, because what they planned is usually done by the end. The note quotes a list with its heading and its check marks: without "Not done:" it would say the opposite. On 117 real sessions the former list, made from words such as "remaining" and "sonra" in the last ten replies, was right in 18% of its entries.
 
 **Background embedding**: A Python subprocess generates embeddings after the main hook completes. Uses WAL mode + busy_timeout for safe concurrent DB access.
 
@@ -250,7 +246,19 @@ split by `memory_type`, and excludes secret-suppressed rows; full design in
 
 ### PostToolUse hooks
 
-**Feedback hook** (v3): Logs every memory store/search/update/quality call to `feedback.jsonl`. Tracks: action, query text, result count, session sequence number, scope compliance. Used by the weekly feedback digest.
+**Feedback hook** (v3): Logs every memory store/search/update/quality call to `feedback.jsonl`. Tracks: action, query text, result count, session sequence number, scope compliance. A search whose answer the host does not send is logged without a count and does not enter the rate of empty searches. Used by the weekly feedback digest.
+
+<a id="whole-statements"></a>**Whole statements** (`shared_patterns.extract_statements()`): the capture patterns match on a word such as "because", "since", "yerine" or "çünkü". A match therefore begins wherever that word stands, and the hooks used to store the match itself or a fixed window around it: on a sample of real sessions 91% of the captures were half sentences. Now a pattern only picks a sentence.
+
+- Code blocks, tables, quoted lines and front matter are skipped, and the lines of a paragraph are joined.
+- A sentence counts when it starts and ends like one and leaves no quote or bracket open. At the edge of a paragraph or list item it may also start in lower case (`npm`, `iOS`) or lack the period, unless a code block touches it there.
+- A sentence that points at the one before it ("This ...", "Bu yüzden ...") is stored together with it, or not at all when nothing stands before it. A heading or a line that ends in a colon is stored with the list under it when the whole list fits.
+- Questions, the agent's next steps ("I'll ...", "Şimdi ...") and statements over 450 characters are left out.
+- The `Stop` and `SubagentStop` hooks fill their few slots from the end of the reply, where the conclusion stands. A subagent without a type is one of Claude Code's own helpers, for example the one that writes the summary of a compaction, and is not stored.
+
+The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, `codex_session_end.py` and the Grok hooks all use it. Not covered: the OpenCode plugin has its own TypeScript extraction and still stores the match, and the rows for changed rule files and goals are raw excerpts of a fixed length. A whole statement carries `"whole": true` in its metadata. The prompt hook does not show an automatic capture that opens in lower case without this mark, because older captures were often half a sentence.
+
+**Checkpoint hook**: every 15 tool calls or 10 minutes, scans the first 4,000 characters of written prose (`.md`, `.txt` and similar, not code files) and of a `tool_result` field when the host sends one, and stores the statements that match the shared patterns. With them it stores what the `Stop`, `SubagentStop` and goal hooks have left in the buffer of the session, from three entries on, also when its own call holds nothing to scan. The output of failed commands is not stored: it says that something failed, and the reply says why. The shell command, search pattern and file path are not scanned, and a statement that `shared_patterns.looks_like_code()` flags (shell plumbing such as `2>&1 | tail`, several CLI flags, brace or quote runs, fewer than four words) is dropped. The reasoning pattern does not match inside a word or a flag, so `--since 2026-07-16` is not a reason. Before this, command pieces such as `since 2026-07-16 --full 2>&1 | tail -8` made up 11% of the active memories on one install.
 
 **Working Context hook** (v1): Fires on Read/Edit/Write/Glob/Grep. Extracts the file path or search pattern. Persists to `working-memory.json` with atomic writes (tmp + rename). Tracks session ID to reset on session change.
 
@@ -276,20 +284,19 @@ The database has three FTS5 virtual tables:
 - **`memory_fts_stemmed`** (B12, v11.7): `porter unicode61` tokenizer, synced via 4 triggers. Enables morphological matching — "running" matches "run", "configured" matches "config". Activated via `--stemmed` flag in `memory_search`
 - **`memory_content_fts`** (legacy, originally from mcp-memory-service v10.13.0): `trigram` tokenizer, synced via 3 triggers. Kept for backward compatibility
 
-B12 hook search combines:
+`memory_search` combines:
 
 - **BM25 keyword score** (FTS5 rank via `memory_fts`): Fast exact-match and phrase search
 - **Vector cosine similarity** (sqlite-vec): Semantic meaning match
 - **Combined scoring**: `0.25 * decay + 0.25 * importance + 0.40 * relevance + 0.10 * strength_score`
-- **Relevance source**: FTS5 BM25 keyword score, with parallel semantic search (cosine similarity) when the embed daemon is available
 
 The hybrid approach handles both precise technical queries ("FTS5 trigger") and semantic queries ("how to search memories").
 
-B12 hooks are fully independent of the MCP server's search implementation — they query the database directly. This decoupling means upstream upgrades no longer break B12 functionality.
+The hooks do not go through the MCP server: they query the database directly, and the prompt hook asks the embed daemon (see "UserPromptSubmit hook").
 
 ## Write-time semantic merge
 
-When a new memory is stored via SessionEnd:
+Off by default; `B12_WRITE_TIME_MERGE=1` turns it on. When a new memory is stored via SessionEnd:
 1. Generate embedding for the new content
 2. Query existing memories with `vec_distance_cosine`
 3. If similarity > 0.85: merge content into existing memory, update metadata, rewrite graph hashes
@@ -309,14 +316,14 @@ This prevents the "thousand similar memories" problem that accumulates over mont
 | **preference** | `user:pref` | User preferences (always global) |
 | **setup** | `user:<setup>` | Team/workflow specific to a particular setup |
 
-The PreToolUse tag enforcement hook automatically injects `proj:` and `user:` tags on every `memory_store` call. The retrieval hook defaults to filtering by `proj:<current>` and widens scope when results are sparse.
+The PreToolUse tag enforcement hook automatically injects `proj:` and `user:` tags on every `memory_store` call. The retrieval hook gives memories of the current project a small advantage.
 
 ## Security
 
 ### SQL injection protection
 
 Hooks that interpolate user input into SQLite queries apply character-level sanitization. The MCP server (`b12_mcp_server.py`) uses parameterized queries exclusively. Coverage details:
-- **Keywords** (retrieval): Strip `'"();{}` characters
+- **Prompts** (UserPromptSubmit): go to the embed daemon as JSON, which uses parameterized queries
 - **Hash prefixes** (browse): Allow only hex characters `[a-fA-F0-9]`
 - **Project names** (pre-fetch, browse): Allow only `[a-zA-Z0-9_-]`
 
@@ -337,11 +344,18 @@ Hooks that interpolate user input into SQLite queries apply character-level sani
 - **Batch optimization**: Single DB connection for all candidate lookups (N+1 → 1 query)
 - **State**: `~/.B12/surfacing-state.json` tracks surfaced IDs, cooldowns, tool call counts
 
+## Search result collapsing
+
+`memory_search` draws a candidate pool of `3 × limit` from each source (exact or FTS, and twice that from semantic search), ranks the hits, then reads the vectors of the top `6 × limit` and walks them in rank order. A hit whose cosine to an already kept hit of the same `memory_type` and the same `proj:` tags is ≥ 0.95 is folded into it, and the kept hit lists the folded ids. Hits without a vector are always kept. Storage is unchanged; near-identical rows remain separate rows (write-time merge is opt-in), and this keeps them from crowding distinct memories out of the results. If folding leaves fewer than `limit` hits and the pool was full, the search runs once more with a pool of `10 × limit` (at most 300), so the freed slots go to distinct memories. This happens when near-identical rows fill the whole pool: for example, templated session summaries matched by FTS while the embed daemon is still starting and semantic search returns nothing. If the daemon did not answer the first pass, the second pass does not wait for it again. First-pass hits that the second pass does not find again (its semantic call can fail) are kept at their first-pass score. `B12_SEARCH_COLLAPSE=0` disables it.
+
 ## Consolidation engine
 
 `scripts/consolidation_engine.py` — scheduled analysis that identifies duplicate groups, merge candidates, and contradictions across all memories.
 
-- **Three-pass approach**: (1) Dedup actions (mark losers consumed), (2) Contradiction flags, (3) Merge groups from unconsumed memories
+- **Dedup only by default**: a pair is deduplicated only if both rows have the same allowed type (`learning`, `knowledge`, `gotcha`, `error_fix`), the same `proj:` tag, cosine ≥ 0.97, a length ratio ≥ 0.5 and token Jaccard ≥ 0.7. The older row is kept and takes over the newer row's tags; the newer one is soft-deleted with `metadata.duplicate_of` and its graph edges move to the kept row.
+- **Limits**: a run applies at most 100 dedups and leaves the rest for the next run. If more than 1,000 candidates turn up, it changes nothing and the nightly script exits 1, so the failure shows in launchd and `b12_health.py`.
+- **Dry run** (`memory_consolidate` default, or the nightly script without `--auto`): walks the same pairs, per-run limit and breaker without writing, so its counts are what a real run would do: rows removed (a pair whose newer row is already removed is skipped), dedups deferred, and whether the run would abort. The report still lists every pair.
+- **Merging is opt-in** (`consolidate(allow_merge=True)`) and applies only to pairs that NLI actually checked (no verdict, e.g. short text or past the daemon's 20-pair batch cap, means report only). Otherwise similar pairs (cosine 0.80-0.97) are only counted as merge candidates. Merging concatenated distinct memories and lost their timeline; one dry run proposed 10,200 merges.
 - **Contradiction detection**: ONNX NLI model via embed daemon (`nli_check` op)
 - **Output**: Candidates written to `~/.B12/memory-logs/consolidation-*.json` for review
 
@@ -370,14 +384,26 @@ Hooks that interpolate user input into SQLite queries apply character-level sani
 - **Output**: Markdown or JSON to `~/.B12/memory-logs/health-report-YYYY-MM-DD.{md|json}`
 - **CLI**: `python3 scripts/b12_health_report.py --db-path DB --format md|json`
 
+## Health checks
+
+`scripts/b12_health.py` (`./install.sh --health`, `--json` for machine output) checks the installation itself. Two checks cover failures that are recorded but otherwise silent:
+
+- **Vector coverage**: active memories with no row in `memory_embeddings`. Such a memory is found by keyword search only. The check warns below 98% coverage, or when more than 50 rows still lack a vector an hour after they were written. `embedding_backfill.py` fills the gap; SessionStart runs it hourly as a safety net.
+- **launchd jobs** (macOS): every installed `com.b12.*` LaunchAgent. A KeepAlive job must be running (an old kill that it recovered from is ignored); a scheduled job's last run must have exited cleanly (no non-zero exit code, terminating signal or exit reason such as a launch-constraint kill); every job must be loaded. Jobs disabled with `launchctl disable` are listed with the command that re-enables them, not flagged.
+
+Two other checks judge only what B12 owns. The Claude setup check counts a hook command as B12's when it points into a `.B12` directory or runs a script that B12 deploys; other tools' hooks in the same `settings.json` are ignored. The Antigravity probe runs `agy plugin list --json` (agy 1.5 prints text otherwise, and its JSON is a list), falls back to the older default output, and fails when a second enabled plugin also declares the B12 MCP server, because B12's hooks and server would then load twice.
+
+Nobody runs a health check by hand, so when the snapshot is an hour old SessionStart starts a detached `b12_health.py --snapshot ~/.B12/health-snapshot.json`, which writes the open issues of these two checks. The next SessionStart reads that file and adds one `[B12 HEALTH]` line to the context with up to three issues, marked with their age when the snapshot is more than two hours old. The snapshot only refreshes when a session starts, so its age alone is not a fault. If a writer started more than 10 minutes earlier left no newer snapshot, the line says that instead and the writer is retried; the marker `~/.B12/.health-snapshot.spawned` keeps the time of the first attempt until a snapshot is written, so frequent sessions cannot postpone the warning. Each writer replaces the snapshot through its own temporary file.
+
 ## Antigravity and Gemini CLI integrations
 
 `plugins/antigravity/b12/` is the native Antigravity package template. `install.sh --antigravity` stages it to `~/.B12/antigravity-plugin/b12/` with runtime absolute paths, installs that bundle through `agy plugin install`, and registers B12's stdio MCP server in Antigravity's global `~/.gemini/config/mcp_config.json` shape:
 
 - **`plugin.json`**: plugin metadata.
-- **`mcp_config.json`**: `mcpServers.B12.command,args,env` for the local B12 stdio server.
 - **`hooks.json`**: Antigravity-native `PreInvocation`, `PostToolUse`, and `Stop` commands.
-- **`rules/`**: B12 memory-use guidance for Antigravity.
+- **`rules/`**: B12 memory-use guidance for Antigravity (`trigger: always_on`).
+
+The `B12` stdio MCP server is registered once in `~/.gemini/config/mcp_config.json` (not duplicated inside the plugin bundle) so Antigravity exposes a single `B12` server rather than both `B12` and `b12_B12`.
 
 `scripts/antigravity_hook_adapter.py` implements Antigravity's hook contracts directly, not by renaming Gemini adapters:
 
@@ -455,7 +481,7 @@ This bypasses the `ORDER BY m.id DESC LIMIT 500` full-scan cap that silently hid
 
 `scripts/b12_mcp_daemon.py` runs two background asyncio tasks for the lifetime of the shared daemon:
 
-- **Idle-connection reaper — DISABLED by default (`B12_MCP_IDLE_TIMEOUT=0`, since 2026-06-27).** Each accepted connection is tracked with a last-activity timestamp (bumped on every inbound JSON-RPC line), and the reaper *can* cancel connections idle beyond `B12_MCP_IDLE_TIMEOUT`; a `B12_MCP_MAX_CONN` cap (default 256) is retained as an emergency backstop that evicts the most-idle connection under pressure. **The reaper is off because reaping a live connection is NOT client-invisible.** The original design assumed "the host proxy sees the socket close and the host respawns it on next use" — but Claude Code does *not* auto-respawn an exited stdio MCP server; it marks B12 "disconnected" until a manual `/mcp` reconnect. So reaping a live-but-idle session (no B12 tool call for the timeout window — a routine coding stretch) dropped B12 mid-session, and reconnecting merely reset the idle clock so it dropped again. Reaping is also unnecessary for cleanup: a closed tab, a crashed host, and a SIGKILL'd proxy all deliver socket EOF to the daemon (`handle_client` completes normally and the connection is removed), so connections track open editors 1:1 and self-clean. **Caveat (now absorbed by Fix C):** the `MAX_CONN` cap evictor, the RSS self-guard's `os._exit`, a launchd restart, and a daemon redeploy each close the socket the same way and used to surface as a one-time client-visible drop. **Fix C (shipped 2026-06-27) makes the proxy reconnect transparently:** on socket EOF *while stdin is still open*, `_proxy_session` re-dials the daemon with capped backoff (total budget `B12_MCP_RECONNECT_BUDGET`, default 30s ≈ one launchd respawn), replays the cached `initialize` request (swallowing the new response after a protocol/capability-drift check) and `notifications/initialized`, synthesizes a retryable JSON-RPC error (`-32001`) for each in-flight request so the host fails fast instead of hanging, and resumes piping — so the host never sees the break. It exits (legacy "disconnected until manual `/mcp`") only if reconnection can't succeed within the budget or the negotiated session materially drifts. Disable with `B12_MCP_PROXY_RECONNECT=0`. See `b12_mcp_daemon.py:_reap_idle_connections` / `b12_mcp_server.py:_proxy_session` (+ `_observe_client_line`/`_observe_server_line`/`_init_responses_compatible`).
+- **Idle-connection reaper — DISABLED by default (`B12_MCP_IDLE_TIMEOUT=0`, since 2026-06-27).** Each accepted connection is tracked with a last-activity timestamp (bumped on every inbound JSON-RPC line), and the reaper *can* cancel connections idle beyond `B12_MCP_IDLE_TIMEOUT`; a `B12_MCP_MAX_CONN` cap (default 256) is retained as an emergency backstop that evicts the most-idle connection under pressure. **The reaper is off because reaping a live connection is NOT client-invisible.** The original design assumed "the host proxy sees the socket close and the host respawns it on next use" — but Claude Code does *not* auto-respawn an exited stdio MCP server; it marks B12 "disconnected" until a manual `/mcp` reconnect. So reaping a live-but-idle session (no B12 tool call for the timeout window — a routine coding stretch) dropped B12 mid-session, and reconnecting merely reset the idle clock so it dropped again. Reaping is also unnecessary for cleanup: a closed tab, a crashed host, and a SIGKILL'd proxy all deliver socket EOF to the daemon (`handle_client` completes normally and the connection is removed), so connections track open editors 1:1 and self-clean. **Caveat (now absorbed by Fix C):** the `MAX_CONN` cap evictor, the RSS self-guard's `os._exit`, a launchd restart, and a daemon redeploy each close the socket the same way and used to surface as a one-time client-visible drop. **Fix C (shipped 2026-06-27) makes the proxy reconnect transparently:** on socket EOF *while stdin is still open*, `_proxy_session` re-dials the daemon with capped backoff (total budget `B12_MCP_RECONNECT_BUDGET`, default 45s, which outlasts launchd's 30-second respawn throttle plus a cold start), replays the cached `initialize` request (swallowing the new response after a protocol/capability-drift check) and `notifications/initialized`, synthesizes a retryable JSON-RPC error (`-32001`) for each in-flight request so the host fails fast instead of hanging, and resumes piping — so the host never sees the break. It exits (legacy "disconnected until manual `/mcp`") only if reconnection can't succeed within the budget or the negotiated session materially drifts. Disable with `B12_MCP_PROXY_RECONNECT=0`. See `b12_mcp_daemon.py:_reap_idle_connections` / `b12_mcp_server.py:_proxy_session` (+ `_observe_client_line`/`_observe_server_line`/`_init_responses_compatible`).
 - **WAL checkpoint timer.** Every `B12_MCP_WAL_CHECKPOINT_INTERVAL` (default 300s) the daemon runs `PRAGMA wal_checkpoint(TRUNCATE)` **off the event loop** (`asyncio.to_thread`) on a dedicated short-lived connection with a short `busy_timeout` — *not* synchronously on the loop. A TRUNCATE checkpoint can wait on a contending reader up to `busy_timeout`, so running it synchronously on the single event-loop thread would freeze every MCP client for that window; the worker-thread connection keeps the daemon responsive and a contended cycle simply retries next interval. `PRAGMA wal_autocheckpoint=100` only fires on writes, so without this an idle daemon or long-lived legacy reader could let the WAL grow unbounded.
 
 Every connection runs `PRAGMA synchronous=NORMAL` + `temp_store=MEMORY` (`b12_mcp_server.py:_configure_connection`): NORMAL is the corruption-safe WAL durability mode — committed transactions survive any app/process crash; only an OS crash or power loss can roll back the most-recent commit(s).

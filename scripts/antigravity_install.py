@@ -28,7 +28,8 @@ def load_json(path: Path, default: dict[str, Any] | None = None) -> dict[str, An
 
 
 def write_json(path: Path, data: dict[str, Any]) -> None:
-    """Atomically write JSON while preserving an existing file's permissions."""
+    """Atomically write JSON while preserving an existing file's permissions, and a link."""
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     old_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -76,7 +77,12 @@ def stage_plugin(repo_root: Path, dest: Path, venv_python: str, server_script: s
         shutil.rmtree(dest)
     shutil.copytree(src, dest)
 
-    write_json(dest / "mcp_config.json", {"mcpServers": {"B12": b12_mcp_server(venv_python, server_script)}})
+    # B12's MCP server is registered once in ~/.gemini/config/mcp_config.json.
+    # Shipping mcp_config.json inside the plugin too causes Antigravity to load
+    # both `B12` (global) and `b12_B12` (plugin-namespaced) simultaneously.
+    stale_plugin_mcp = dest / "mcp_config.json"
+    if stale_plugin_mcp.exists():
+        stale_plugin_mcp.unlink()
     command = f"{shlex.quote(venv_python)} {shlex.quote(hook_adapter)}"
     write_json(
         dest / "hooks.json",

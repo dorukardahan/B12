@@ -160,6 +160,21 @@ def test_turkish_credential_keywords_redacted():
         assert "[REDACTED:generic]" in out, f"not redacted: {src!r} -> {out!r}"
 
 
+def test_credentials_in_markdown_and_json_redacted():
+    # An agent writes them like this in a reply.
+    for src in (
+        "Password: `Sesame77Open99xx`",
+        "**Password:** Sesame77Open99xx",
+        "`password`: `Sesame77Open99xx`",
+        "**Şifre**: Sesame77Open99xx",
+        '{"password": "Sesame77Open99xx"}',
+    ):
+        out = scrub(src)
+        assert "Sesame" not in out and "[REDACTED:generic]" in out, f"not redacted: {src!r} -> {out!r}"
+    for src in ("The `password` field: see `docs`.", "**Token** counts: 12 of 40.", "The secret is out: it works."):
+        assert scrub(src) == src
+
+
 def test_version_string_not_redacted():
     # A dotted version number must not trip the generic/secret patterns.
     src = "upgraded to version=1.2.3 and host localhost:5432/app"

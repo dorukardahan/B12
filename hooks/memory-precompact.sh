@@ -1,6 +1,6 @@
 #!/bin/bash
 # B12 Memory System - PreCompact Hook (v2 — Priority-Weighted Extraction)
-# Extracts and scores content before compaction, keeps only high-value items
+# Writes the notes the session gets back after the compaction, and stores the best statements
 # Fires on: auto, manual
 #
 # v2 changes:
@@ -9,10 +9,11 @@
 # - Setup/scope context preserved through compaction
 
 set -o pipefail 2>/dev/null || true
+export PYTHONUTF8=1   # the notes hold letters that not every locale can write
 
 # ── Self-timeout watchdog ─────────────────────────────────────
 # Kills this script if it exceeds max runtime. Prevents orphan processes.
-( sleep 25 && kill -TERM $$ 2>/dev/null ) &
+( sleep 25 && kill -TERM $$ 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 _WATCHDOG=$!
 trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 
@@ -31,13 +32,26 @@ mkdir -p "$STAGING_DIR"
 if [ -f "$TRANSCRIPT_PATH" ]; then
   python3 - "$TRANSCRIPT_PATH" "$PROJECT_NAME" "$SESSION_ID" "$STAGING_DIR" "$CWD" << 'PYEOF'
 import sys, json, os, re
+from collections import deque
 
 # Import shared patterns (DRY — same patterns used in session-end.sh)
 # B12_HOOK_DIR controls code location; B12_DATA_DIR controls data only
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-                             summary_filter)
+                             summary_filter, clip, extract_statements)
+from session_note import closing_question, last_requests, open_work, opening, reply_blocks, shorten, typed_text
+try:
+    from b12_pii_scrubber import scrub as _pii_scrub
+except ImportError:
+    def _pii_scrub(text):
+        return text
+
+
+def scrub(text):
+    """Without secrets, and without half an emoji that no file can hold."""
+    return _pii_scrub(text.encode('utf-8', 'replace').decode('utf-8'))
+
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -51,75 +65,68 @@ PRIORITY_WEIGHTS = {
     'error_fix': 9,
     'learning': 8,
     'preference': 8,
-    'file_modified': 7,
-    'user_request': 6,
-    'progress': 5,
-    'general_work': 2,
 }
+
+PATTERNS = [(regex, category, PRIORITY_WEIGHTS[category]) for regex, category in (
+    (DECISION_RE, 'decision'), (ERROR_RE, 'error_fix'), (LEARNING_RE, 'learning'), (PREFERENCE_RE, 'preference'))]
 
 # Scored items: [(priority, category, text)]
 scored_items = []
 user_messages = []
+last_reply = ''
+waiting = 0   # messages of the user since the agent last said something
 files_modified = set()
 
-try:
-    # Optimization: only read last 3000 lines to avoid slow parse on huge transcripts
-    import subprocess
-    tail_result = subprocess.run(
-        ['tail', '-n', '3000', transcript_path],
-        capture_output=True, text=True, timeout=10
-    )
-    tail_lines = tail_result.stdout.splitlines() if tail_result.returncode == 0 else []
 
-    for line in tail_lines:
-        line = line.strip()
-        if not line:
-            continue
+def read(line, far_back=False):
+    """One line of the transcript. Far back only what the user typed matters: after a long run the last request is there."""
+    global last_reply, waiting
+    if far_back and (b'"tool_result"' in line or not (b'"user"' in line or b'"queued_command"' in line)):
+        return
+    obj = json.loads(line)
+    typed = scrub(typed_text(obj))
+    if typed:
+        waiting += 1
+        user_messages.append(' '.join(typed.split())[:1000])
+
+    for block in [] if far_back else reply_blocks(obj):
+        if block.get('type') == 'text' and block.get('text', '').strip():
+            text = block['text']
+            last_reply, waiting = text, 0
+
+            # Layer 0: Skip session summary recitations (v12.2)
+            if summary_filter(text[:2000]):
+                continue
+
+            # The strongest matching statement, for the store
+            scored_items.extend((priority, category, statement) for statement, category, priority in
+                                extract_statements(clip(text, 4000), PATTERNS, limit=1) if len(statement) > 30)
+
+        elif block.get('type') == 'tool_use':
+            inp = block.get('input', {})
+            name = block.get('name', '')
+            if name in ('Edit', 'Write') and 'file_path' in inp:
+                files_modified.add(inp['file_path'])
+
+
+def read_all(lines, far_back=False):
+    for line in lines:
         try:
-            obj = json.loads(line)
-            msg_type = obj.get('type', '')
-
-            if msg_type == 'human':
-                content = obj.get('message', {}).get('content', '')
-                if isinstance(content, str) and content.strip():
-                    user_messages.append(content[:300])
-                elif isinstance(content, list):
-                    for block in content:
-                        if isinstance(block, dict) and block.get('type') == 'text':
-                            user_messages.append(block['text'][:300])
-
-            elif msg_type == 'assistant':
-                content = obj.get('message', {}).get('content', [])
-                if isinstance(content, list):
-                    for block in content:
-                        if isinstance(block, dict):
-                            if block.get('type') == 'text' and block.get('text', '').strip():
-                                text = block['text']
-                                snippet = text[:400]
-
-                                # Layer 0: Skip session summary recitations (v12.2)
-                                if summary_filter(text[:2000]):
-                                    continue
-
-                                # Score by pattern match
-                                if DECISION_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['decision'], 'decision', snippet[:200]))
-                                elif ERROR_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['error_fix'], 'error_fix', snippet[:200]))
-                                elif LEARNING_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['learning'], 'learning', snippet[:200]))
-                                elif PREFERENCE_RE.search(snippet):
-                                    scored_items.append((PRIORITY_WEIGHTS['preference'], 'preference', snippet[:200]))
-                                elif len(text) > 100:
-                                    scored_items.append((PRIORITY_WEIGHTS['general_work'], 'general', snippet[:200]))
-
-                            elif block.get('type') == 'tool_use':
-                                inp = block.get('input', {})
-                                name = block.get('name', '')
-                                if name in ('Edit', 'Write') and 'file_path' in inp:
-                                    files_modified.add(inp['file_path'])
-        except (json.JSONDecodeError, KeyError, TypeError):
+            read(line, far_back)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):   # a damaged or odd line
             continue
+
+
+try:
+    # Only the last 3000 lines are read in full, to avoid a slow parse on huge transcripts
+    window = deque()
+    with open(transcript_path, 'rb') as f:
+        for line in f:
+            window.append(line)
+            if len(window) > 3000:
+                read_all([window.popleft()], far_back=True)
+    waiting = 0   # whether those got a reply is not known
+    read_all(window)
 except Exception as e:
     import traceback
     log_dir = os.path.join(os.environ.get('B12_DATA_DIR', os.path.expanduser('~/.B12')), 'memory-logs')
@@ -128,7 +135,8 @@ except Exception as e:
         ef.write(f"[{__import__('datetime').datetime.now().isoformat()}] PreCompact error: {e}\n")
         ef.write(traceback.format_exc() + "\n")
 
-# Sort by priority (highest first), dedup, take top items within token budget
+# Sort by priority (highest first, the latest first among equals), dedup
+scored_items.reverse()
 scored_items.sort(key=lambda x: -x[0])
 
 # Dedup by first 80 chars
@@ -140,29 +148,24 @@ for priority, category, text in scored_items:
         unique_items.append((priority, category, text))
         seen.add(key)
 
-# Token budget: ~2000 tokens ≈ ~8000 chars
-CHAR_BUDGET = 8000
 lines = []
 lines.append(f"Project: {project_name}")
 lines.append(f"Session: {session_id[:12]}")
 lines.append(f"User messages: {len(user_messages)}")
 lines.append("")
 
-# User requests (highest value — captures intent)
-lines.append("USER REQUESTS:")
-for msg in user_messages[-10:]:
-    lines.append(f"  - {msg[:200]}")
+# User requests (highest value — captures intent). The start text cuts the end of these notes when it is full.
+lines.append("USER REQUESTS: (latest first)")
+lines += [f"  - {m}" for m in last_requests(user_messages, waiting, 10, 200)]
 lines.append("")
 
-# Scored content (top items by priority)
-char_used = sum(len(l) for l in lines)
-lines.append("RECENT WORK:")
-for priority, category, text in unique_items:
-    entry = f"  [{category}] {text[:300]}"
-    if char_used + len(entry) > CHAR_BUDGET:
-        break
-    lines.append(entry)
-    char_used += len(entry)
+# Where the work stands, in the words of the last reply. What earlier replies opened with ("the tests are
+# running", "no answer yet") is out of date by now.
+last_reply = scrub(last_reply)
+stand, question = opening(last_reply, 600), closing_question(last_reply)
+lines += [f"LAST REPLY (its opening): {stand}"] if stand else []
+lines += [f"OPEN WORK: {w}" for w in open_work(last_reply) if w not in stand]
+lines += [f"QUESTION TO THE USER: {shorten(question, 300)}"] if question else []
 lines.append("")
 
 # Files touched
@@ -171,16 +174,17 @@ if files_modified:
     for f in sorted(files_modified)[:20]:
         lines.append(f"  - {f}")
 
+# The best statements, for the store below. The start text ends before this line: read after 40 real
+# compactions, one in six of them was out of date.
+lines.append("RECENT WORK:")
+lines += [f"  [{category}] {text}" for _, category, text in unique_items[:5]]
+
 summary = '\n'.join(lines)
 
 # Scrub secrets BEFORE the staging file persists them — precompact-*.txt is
 # re-injected on the next SessionStart(compact), so a raw pasted secret here
 # would otherwise resurface in context. (scripts/ already on sys.path above.)
-try:
-    from b12_pii_scrubber import scrub as _pii_scrub
-    summary = _pii_scrub(summary)
-except ImportError:
-    pass
+summary = scrub(summary)
 
 # Write staging file
 stage_file = os.path.join(staging_dir, f"precompact-{session_id}.txt")
@@ -198,7 +202,7 @@ fi
 
 VENV_PYTHON="$HOME/.local/b12-venv/bin/python3"
 _UID=$(id -u 2>/dev/null || echo $$)
-EMBED_SOCK="/tmp/b12-embed-${_UID}.sock"
+EMBED_SOCK="${B12_EMBED_RUNTIME_DIR:-/tmp}/b12-embed-${_UID}.sock"
 
 if [ -f "$STAGING_DIR/precompact-${SESSION_ID}.txt" ] && [ -x "$VENV_PYTHON" ]; then
   "$VENV_PYTHON" - "$STAGING_DIR/precompact-${SESSION_ID}.txt" "$PROJECT_NAME" "$CWD" "$EMBED_SOCK" << 'PCPYEOF'
@@ -227,7 +231,7 @@ try:
                 # Priority mapping (must match precompact scoring)
                 priority_map = {'decision': 10, 'error_fix': 9, 'learning': 8, 'preference': 8}
                 priority = priority_map.get(category, 0)
-                if priority >= 8 and len(text) > 30:
+                if priority >= 8:
                     high_value.append((category, text))
             elif in_work and not line.startswith('  '):
                 in_work = False
@@ -236,9 +240,6 @@ except Exception:
 
 if not high_value:
     sys.exit(0)
-
-# Limit to 5 items
-high_value = high_value[:5]
 
 # Platform-aware DB path
 home = os.path.expanduser("~")
@@ -324,9 +325,8 @@ try:
         m_tags = f"proj:{project_name},precompact-save,{category},{now.strftime('%Y-%m')}"
         # Single chokepoint: PreCompact only persists items that survived the
         # priority filter, so the prior raw 1.5 level is passed as the supplied
-        # value (preserving the high cross-session importance that downstream
-        # resurfacing filters read un-normalized, e.g. b12_long_session's
-        # importance_score >= 0.8). finalize_importance still CAPS a credential-
+        # value (preserving the high cross-session importance).
+        # finalize_importance still CAPS a credential-
         # bearing line at baseline (overriding the 1.5) and lets a stronger content
         # signal win on the normalized scale.
         try:
@@ -339,6 +339,7 @@ try:
             "type": category,
             "importance_score": imp_val,
             "source": "precompact",
+            "whole": True,
             "extraction_method": "precompact_v12"
         })
 

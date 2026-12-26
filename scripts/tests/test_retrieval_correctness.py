@@ -183,111 +183,6 @@ def test_ret3_importance_clamped_to_unit_interval():
     assert abs(M._unified_score(_row('{"importance_score": -1.0}'), 0.0) - floored) < 1e-9, "-1.0 must floor at 0.0"
 
 
-def test_ret3_hook_sql_importance_expr():
-    """The hook's SQL importance term (memory-retrieval.sh) matches the read-path
-    dual-scale normalization across every input class."""
-    conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE m(metadata TEXT)")
-    cases = [
-        ('{"importance_score":0.95}', 0.95),   # fractional cap — un-halved
-        ('{"importance_score":0.50}', 0.50),
-        ('{"importance_score":1.0}', 0.50),    # level normal     -> /2
-        ('{"importance_score":1.5}', 0.75),    # level important  -> /2
-        ('{"importance_score":2.0}', 1.0),     # level critical   -> /2
-        ('{"importance_score":3.0}', 1.0),     # >2.0 -> /2 -> clamp 1.0
-        ('{"importance_score":-1.0}', 0.0),    # clamp floor
-        (None, 0.50),
-        ('{"other":1}', 0.50),
-        ('not json', 0.50),
-        ('{"importance_score":"high"}', 0.50), # valid JSON, non-numeric
-        ('{"importance_score":null}', 0.50),
-        ('{"importance_score":true}', 0.50),   # JSON bool
-        ('{"importance_score":false}', 0.50),
-    ]
-    for md, _ in cases:
-        conn.execute("INSERT INTO m(metadata) VALUES (?)", (md,))
-    expr = (
-        "max(min(CASE "
-        "WHEN json_valid(m.metadata) AND json_type(m.metadata,'$.importance_score') IN ('integer','real') "
-        "THEN (CASE WHEN json_extract(m.metadata,'$.importance_score') >= 1.0 "
-        "THEN json_extract(m.metadata,'$.importance_score') / 2.0 "
-        "ELSE json_extract(m.metadata,'$.importance_score') END) "
-        "ELSE 0.50 END, 1.0), 0.0)"
-    )
-    got = [r[0] for r in conn.execute(f"SELECT {expr} FROM m AS m").fetchall()]
-    conn.close()
-    for (md, want), val in zip(cases, got):
-        assert abs(val - want) < 1e-9, f"{md!r}: expected {want}, got {val}"
-
-
-def test_aging_hook_sql_matches_unified_score():
-    """The hook's new 4-term score (effective-stability decay) matches MCP _unified_score."""
-    import time
-    import json
-    try:
-        import b12_mcp_server as M
-    except Exception as e:
-        print(f"SKIP ({e})"); return
-    now = time.time()
-    cases = [  # (age_days, importance_score_json_value, strength)
-        (365, 0.90, 1.0), (365, 0.50, 1.0), (30, 0.50, 1.0), (365, 0.50, 5.0),
-        (1, 0.30, 1.0), (180, 0.95, 2.0),
-    ]
-    rank = 3.0
-    relevance = 1.0 / (1.0 + abs(rank))
-    conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE m(created_at REAL, strength REAL, metadata TEXT)")
-    for age, imp, st in cases:
-        conn.execute("INSERT INTO m VALUES (?,?,?)", (now - age*86400.0, st, json.dumps({"importance_score": imp})))
-    # SQL: same imp_norm + eff_stability decay + 4-term weights, last_accessed_at absent -> created_at
-    sql = '''
-      SELECT (
-        0.25 * max(1.0/(1.0 + ((julianday('now') - julianday(datetime(created_at,'unixepoch'))))/(9.0*COALESCE(strength,1.0)*(1.0+4.0*imp_norm))),0.01)
-        + 0.25 * imp_norm
-        + 0.40 * (1.0/(1.0+abs(%f)))
-        + 0.10 * min(COALESCE(strength,1.0)/5.0,1.0)
-      ) FROM (SELECT created_at, strength,
-              max(min(CASE WHEN json_valid(metadata) AND json_type(metadata,'$.importance_score') IN ('integer','real')
-                  THEN (CASE WHEN json_extract(metadata,'$.importance_score')>=1.0 THEN json_extract(metadata,'$.importance_score')/2.0
-                             ELSE json_extract(metadata,'$.importance_score') END) ELSE 0.50 END,1.0),0.0) AS imp_norm
-              FROM m)
-    ''' % rank
-    sql_scores = [r[0] for r in conn.execute(sql).fetchall()]
-    conn.close()
-    for (age, imp, st), sql_s in zip(cases, sql_scores):
-        row = {"last_accessed_at": None, "created_at": now - age*86400.0, "strength": st,
-               "metadata": json.dumps({"importance_score": imp})}
-        py_s = M._unified_score(row, relevance)
-        assert abs(py_s - sql_s) < 1e-4, (age, imp, st, py_s, sql_s)
-
-
-def test_ret3_hook_bm25_not_inverted():
-    """audit #3: the UserPromptSubmit recall hook's BM25 term must INCREASE with
-    match strength. FTS5 rank is negative (more-negative = better), so the old
-    `1/(1+abs(rank))` ranked the best matches lowest. Parity with the MCP path:
-    min(abs(rank)/20, 1.0)."""
-    import re
-    from pathlib import Path
-    hook = Path(__file__).resolve().parents[2] / "hooks" / "memory-retrieval.sh"
-    src = hook.read_text()
-    # Whitespace-robust: tolerate future reformatting of the SQL expression.
-    assert re.search(r"min\(\s*abs\(rank\)\s*/\s*20\.0\s*,\s*1\.0\s*\)", src), "hook BM25 term not corrected to the parity formula"
-    assert not re.search(r"1\.0\s*/\s*\(\s*1\.0\s*\+\s*abs\(rank\)\s*\)", src), "hook still carries the inverted BM25 term"
-
-
-def test_ret3_bm25_relevance_monotonic():
-    """The corrected term must score a strong match (rank -18) above a weak one
-    (rank -3)."""
-    import pytest
-    db = sqlite3.connect(":memory:")
-    def rel(rank):
-        return db.execute("SELECT 0.40 * min(abs(?) / 20.0, 1.0)", (rank,)).fetchone()[0]
-    strong, weak = rel(-18.0), rel(-3.0)
-    assert strong > weak, f"BM25 relevance still inverted: strong({strong}) !> weak({weak})"
-    # And it saturates at the cap, never exceeding the 0.40 weight.
-    assert rel(-100.0) == pytest.approx(0.40)
-
-
 # ── RET-3 / audit #4: importance dual-scale normalization in ORDER BY ──────────
 
 _CANON_SQL_NORM = """
@@ -345,9 +240,7 @@ def test_ret3_importance_sql_matches_scorer():
 def test_ret3_order_by_normalized_in_all_surfaces():
     """The raw `ORDER BY COALESCE(... importance_score ..., 1.0)` form is gone from
     the session-start / MCP / opencode ranking ORDER BYs, replaced by the
-    json_type-guarded normalization. (b12_long_session.py's re-surface path has
-    the same raw form + a `>= 0.7` filter — a behavior change tracked as a
-    separate follow-up, not covered here.)"""
+    json_type-guarded normalization."""
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
     surfaces = {

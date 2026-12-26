@@ -15,12 +15,15 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 try:
     import tomllib
 except ImportError:  # pragma: no cover - Python < 3.11
@@ -34,7 +37,7 @@ except ImportError:  # pragma: no cover - standalone partial install
 
 # ── Constants ────────────────────────────────────────────────────────
 
-VERSION = "11.83.0"  # keep in sync with package.json / plugin.json / B12_VERSION (see docs/releasing.md)
+VERSION = "11.86.4"  # keep in sync with package.json / plugin.json / B12_VERSION (see docs/releasing.md)
 
 _HOME = Path.home()
 _B12_DIR = Path(os.environ.get("B12_DATA_DIR", _HOME / ".B12"))
@@ -51,13 +54,14 @@ REQUIRED_HOOKS = [
 REQUIRED_PYTHON_MODULES = [
     "shared_patterns.py",
     "embed_daemon.py",
+    "prompt_recall.py",
     "write_time_merge.py",
 ]
 
 REQUIRED_TABLES = ["memories", "memory_embeddings", "memory_fts"]
 
 _UID = os.getuid() if hasattr(os, "getuid") else os.getpid()
-SOCK_PATH = f"/tmp/b12-embed-{_UID}.sock"
+SOCK_PATH = os.path.join(os.environ.get("B12_EMBED_RUNTIME_DIR", "/tmp"), f"b12-embed-{_UID}.sock")
 
 CLAUDE_JSON_PATH = _HOME / ".claude.json"
 
@@ -228,36 +232,80 @@ def check_sqlite_database() -> CheckResult:
     )
 
 
+VECTOR_COVERAGE_MIN = 0.98
+VECTOR_STALE_MAX = 50  # rows still without a vector an hour after they were written
+
+
+def check_vector_coverage() -> CheckResult:
+    """Warn when active memories lack a vector (reachable by FTS only).
+
+    Every writer is supposed to store a vector, but a write during a daemon
+    outage, or a path that never embedded, leaves the row out of semantic search
+    without any error. This went unnoticed for months, so measure it directly."""
+    if not DB_PATH.is_file():
+        return CheckResult(Status.WARN, "Vector coverage: database not found")
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5)
+        try:
+            active = conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL"
+            ).fetchone()[0]
+            missing_sql = ("FROM memories WHERE deleted_at IS NULL "
+                           "AND id NOT IN (SELECT rowid FROM memory_embeddings_rowids)")
+            missing = conn.execute(f"SELECT COUNT(*) {missing_sql}").fetchone()[0]
+            stale = conn.execute(
+                f"SELECT COUNT(*) {missing_sql} AND created_at < ?", (time.time() - 3600,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return CheckResult(Status.WARN, "Vector coverage: could not measure", str(e))
+    if not active:
+        return CheckResult(Status.OK, "Vector coverage (no memories yet)")
+    coverage = 1 - missing / active
+    label = f"Vector coverage {coverage:.1%} ({active - missing}/{active}), {stale} waiting over 1h"
+    # A percentage alone hides hundreds of rows in a large store, so the count of
+    # rows the safety net should already have filled is checked too.
+    if coverage >= VECTOR_COVERAGE_MIN and stale <= VECTOR_STALE_MAX:
+        return CheckResult(Status.OK, label)
+    return CheckResult(
+        Status.WARN,
+        label,
+        f"{missing} active memories have no vector and are invisible to semantic search. "
+        "Fill them with: ~/.local/b12-venv/bin/python3 ~/.B12/hooks/scripts/embedding_backfill.py",
+    )
+
+
+def _ask_embed_daemon(request: dict) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(3)
+        sock.connect(SOCK_PATH)
+        sock.sendall((json.dumps(request) + "\n").encode())
+        with sock.makefile() as answer:
+            return json.loads(answer.readline())
+
+
 def check_embed_daemon() -> CheckResult:
-    """Check if the embed daemon Unix socket is alive and responsive."""
+    """Check if the embed daemon is alive and can answer what the prompt hook asks."""
     if not os.path.exists(SOCK_PATH):
         return CheckResult(Status.WARN, "Embed daemon not running", f"Socket not found: {SOCK_PATH}")
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(3)
-        sock.connect(SOCK_PATH)
-        request = json.dumps({"op": "health"}) + "\n"
-        sock.sendall(request.encode())
-        response = b""
-        while True:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            response += chunk
-            if b"\n" in response:
-                break
-        sock.close()
-        data = json.loads(response.decode().strip())
-        if data.get("ok"):
-            uptime = data.get("uptime", 0)
-            served = data.get("requests_served", 0)
+        data = _ask_embed_daemon({"op": "health"})
+        if not data.get("ok"):
+            return CheckResult(Status.WARN, "Embed daemon responded with error", str(data))
+        recall = _ask_embed_daemon({"op": "prompt_recall", "prompt": "Where does SQLite keep the memories?", "db_path": str(DB_PATH)})
+        if not recall.get("ok") and recall.get("error") != "model_not_loaded":
             return CheckResult(
-                Status.OK,
-                "Embed daemon running",
-                f"Uptime: {int(uptime)}s, requests: {served}",
+                Status.WARN,
+                "Embed daemon cannot answer the prompt hook, so no memories are shown with a prompt",
+                str(recall.get("error")),
             )
-        return CheckResult(Status.WARN, "Embed daemon responded with error", str(data))
-    except (socket.error, json.JSONDecodeError, OSError) as e:
+        return CheckResult(
+            Status.OK,
+            "Embed daemon running",
+            f"Uptime: {int(data.get('uptime', 0))}s, requests: {data.get('requests_served', 0)}",
+        )
+    except (json.JSONDecodeError, OSError) as e:
         return CheckResult(
             Status.WARN,
             "Embed daemon socket exists but not responsive",
@@ -294,8 +342,8 @@ def _daemon_pids() -> set[int]:
     """Discover live MCP/embed daemons from PID files plus process scan."""
     pids: set[int] = set()
     for path in (
-        Path(f"/tmp/b12-mcp-{_UID}.pid"),
-        Path(f"/tmp/b12-embed-{_UID}.pid"),
+        Path(os.path.splitext(os.environ.get("B12_MCP_DAEMON_SOCK", f"/tmp/b12-mcp-{_UID}.sock"))[0] + ".pid"),
+        Path(os.path.join(os.environ.get("B12_EMBED_RUNTIME_DIR", "/tmp"), f"b12-embed-{_UID}.pid")),
     ):
         try:
             pids.add(int(path.read_text(encoding="utf-8").strip()))
@@ -455,6 +503,79 @@ def check_launchd_plists() -> CheckResult:
     )
 
 
+def _launchctl(*args: str) -> str:
+    try:
+        result = subprocess.run(["launchctl", *args], capture_output=True, text=True,
+                                timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+def check_launchd_jobs() -> CheckResult:
+    """Report B12 launchd jobs that are not loaded or whose last run failed (macOS only).
+
+    A wrong interpreter made the consolidation job fail every night for months,
+    and a Homebrew Python upgrade got jobs killed by a launch constraint; launchd
+    recorded both, but nothing read it. A KeepAlive job only needs to be running;
+    a scheduled job needs a clean last exit. Jobs disabled with `launchctl
+    disable` are listed, not flagged."""
+    if sys.platform != "darwin":
+        return CheckResult(Status.OK, "Launchd job check skipped (not macOS)")
+    # README/docs/setup.md install the scheduled templates under their own file
+    # names (launchd-*.plist); the label inside says whether a job is B12's.
+    agents = _HOME / "Library" / "LaunchAgents"
+    plists = sorted(set(agents.glob("com.b12.*.plist")) | set(agents.glob("launchd-*.plist")))
+    disabled_out = _launchctl("print-disabled", f"gui/{_UID}")
+    problems, disabled, healthy = [], [], 0
+    for pf in plists:
+        try:
+            with open(pf, "rb") as f:
+                spec = plistlib.load(f)
+        except Exception as e:
+            problems.append(f"{pf.name}: parse error ({e})")
+            continue
+        label = spec.get("Label") or pf.stem
+        if not str(label).startswith("com.b12."):
+            continue  # a launchd-*.plist from other software
+        if re.search(rf'"{re.escape(label)}"\s*=>\s*(disabled|true)', disabled_out):
+            disabled.append(label)
+            continue
+        out = _launchctl("print", f"gui/{_UID}/{label}")
+        if not out:
+            problems.append(f"{label}: not loaded")
+            continue
+        if spec.get("KeepAlive"):
+            if not re.search(r"^\s*state = running", out, re.MULTILINE):
+                problems.append(f"{label}: not running")
+                continue
+        else:
+            reason = re.search(r"last exit reason = ([^\n]+)", out)
+            code = re.search(r"last exit code = (-?\d+)", out)
+            signal = re.search(r"last terminating signal = ([^\n]+)", out)
+            if reason or signal or (code and code.group(1) != "0"):
+                why = (reason or signal).group(1).strip() if (reason or signal) else f"exit code {code.group(1)}"
+                problems.append(f"{label}: last run failed ({why})")
+                continue
+        healthy += 1
+    if not (healthy or problems or disabled):
+        return CheckResult(Status.OK, "No B12 launchd jobs installed")
+    label = f"B12 launchd jobs: {healthy} healthy" + (f", {len(disabled)} disabled" if disabled else "")
+    detail = "; ".join(problems + [f"{d}: disabled (launchctl enable gui/{_UID}/{d})" for d in disabled])
+    if problems:
+        return CheckResult(Status.WARN, label + f", {len(problems)} failing", detail)
+    return CheckResult(Status.OK, label, detail)
+
+
+def _is_b12_hook_command(cmd: str) -> bool:
+    """A hook command is B12's if it points into a .B12 directory or runs a
+    script whose name B12 deploys to ~/.B12/hooks/."""
+    if ".B12/" in cmd:
+        return True
+    names = {p.name for p in _HOOK_DIR.iterdir() if p.is_file()} if _HOOK_DIR.is_dir() else set()
+    return any(tok.strip("'\"").rsplit("/", 1)[-1] in names for tok in cmd.split())
+
+
 def check_claude_setups() -> CheckResult:
     """Check all ~/.claude* setup directories have consistent hook paths."""
     setup_dirs = []
@@ -499,8 +620,11 @@ def check_claude_setups() -> CheckResult:
                     if cmd:
                         commands.append(cmd)
 
+        # Only B12's own hooks must live in ~/.B12/hooks/. Other tools' hooks in the
+        # same settings.json are kept by install.sh and are not B12's to judge.
+        commands = [c for c in commands if _is_b12_hook_command(c)]
         if not commands:
-            inconsistent.append(f"{sd.name}: no hook commands found")
+            inconsistent.append(f"{sd.name}: no B12 hook commands found")
             continue
 
         # Check all commands reference ~/.B12/hooks/
@@ -732,7 +856,7 @@ def _opencode_plugin_loadable(opencode_dir: Path) -> tuple[bool, str]:
 def _antigravity_plugin_loadable() -> tuple[bool, str]:
     """Verify the staged Antigravity plugin is installed, not just its MCP entry."""
     stage_dir = _HOME / ".B12" / "antigravity-plugin" / "b12"
-    required = ("plugin.json", "mcp_config.json", "hooks.json")
+    required = ("plugin.json", "hooks.json")
     missing = [name for name in required if not (stage_dir / name).is_file()]
     if missing:
         return False, f"plugin structure incomplete: missing {', '.join(missing)}"
@@ -740,25 +864,41 @@ def _antigravity_plugin_loadable() -> tuple[bool, str]:
     agy = shutil.which("agy")
     if agy is None:
         return False, "agy command not found on PATH"
-    try:
-        result = subprocess.run(
-            [agy, "plugin", "list"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"agy plugin list failed: {exc}"
-    if result.returncode != 0:
-        return False, f"agy plugin list exited {result.returncode}"
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        return False, f"agy plugin list returned invalid JSON: {exc}"
-    imports = payload.get("imports", []) if isinstance(payload, dict) else []
-    if not any(isinstance(item, dict) and item.get("name") == "b12" for item in imports):
+    # agy 1.5 prints text unless given --json, and its JSON is a list of plugins;
+    # older releases printed {"imports": [...]} by default.
+    payload, error = None, ""
+    for args in (["--json"], []):
+        try:
+            result = subprocess.run([agy, "plugin", "list", *args], capture_output=True,
+                                    text=True, timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"agy plugin list failed: {exc}"
+        if result.returncode != 0:
+            error = f"agy plugin list exited {result.returncode}"
+            continue
+        try:
+            payload = json.loads(result.stdout)
+            break
+        except json.JSONDecodeError as exc:
+            error = f"agy plugin list returned invalid JSON: {exc}"
+    if payload is None:
+        return False, error
+    items = payload if isinstance(payload, list) else (
+        payload.get("imports", []) if isinstance(payload, dict) else [])
+    items = [item for item in items if isinstance(item, dict)]
+    if not any(item.get("name") == "b12" for item in items):
         return False, "B12 Antigravity plugin is not listed as installed"
+    extra = [item.get("name") for item in items if item.get("name") != "b12"
+             and item.get("enabled", True)
+             and ("B12" in (item.get("mcpServers") or [])
+                  or "b12-memory" in (item.get("hooks") or []))]
+    if extra:
+        return False, (f"B12 is also enabled as {', '.join(map(str, extra))}, so its hooks and MCP "
+                       f"server load twice; remove the extra directory from ~/.gemini/config/plugins/")
+    b12_item = next((item for item in items if item.get("name") == "b12"), {})
+    if b12_item.get("enabled", True) and "B12" in (b12_item.get("mcpServers") or []):
+        return False, ("b12 plugin also defines mcpServers.B12 while ~/.gemini/config/mcp_config.json "
+                       "registers B12, causing duplicate B12 and b12_B12 servers; rerun ./install.sh --antigravity")
     return True, f"plugin installed: {stage_dir}"
 
 
@@ -938,6 +1078,36 @@ def _apply_fixes() -> list[str]:
 
 # ── Main runner ──────────────────────────────────────────────────────
 
+def write_snapshot(path: Path, min_interval: int = 0) -> bool:
+    """Write the checks that catch silent failures to a small JSON file that
+    SessionStart reads, so problems show up without anyone running this tool.
+    Skipped while the snapshot is younger than `min_interval` seconds."""
+    try:
+        if min_interval and time.time() - path.stat().st_mtime < min_interval:
+            return False
+    except OSError:
+        pass
+    issues = []
+    for check in (check_vector_coverage, check_launchd_jobs):
+        try:
+            r = check()
+        except Exception as e:  # a crashing check is itself an issue
+            r = CheckResult(Status.WARN, f"{check.__name__} crashed", str(e))
+        if r.status != Status.OK:
+            issues.append(r.label + (f": {r.detail}" if r.detail else ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A private temp file per writer: two sessions can start writers at once.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump({"ts": int(time.time()), "issues": issues}, f)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return True
+
+
 def run_health_check(fix: bool = False) -> list[CheckResult]:
     """Run all health checks and return results."""
     fix_actions = []
@@ -949,9 +1119,11 @@ def run_health_check(fix: bool = False) -> list[CheckResult]:
         check_hook_files(),
         check_python_modules(),
         check_sqlite_database(),
+        check_vector_coverage(),
         check_embed_daemon(),
         check_daemon_interpreters(),
         check_launchd_plists(),
+        check_launchd_jobs(),
         check_claude_setups(),
         check_mcp_config(),
         check_mcp_hosts(),
@@ -975,7 +1147,15 @@ def main():
         action="store_true",
         help="Attempt auto-fixes for common issues (e.g., create missing dirs)",
     )
+    parser.add_argument("--snapshot", metavar="PATH",
+                        help="Write the silent-failure checks to PATH as JSON (for SessionStart)")
+    parser.add_argument("--if-due", type=int, default=0, metavar="SECONDS",
+                        help="With --snapshot: skip if PATH is younger than SECONDS")
     args = parser.parse_args()
+
+    if args.snapshot:
+        write_snapshot(Path(args.snapshot).expanduser(), args.if_due)
+        return
 
     results, fix_actions = run_health_check(fix=args.fix)
 

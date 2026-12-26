@@ -262,10 +262,10 @@ def _section_retrieval_quality(log_dir: str) -> dict:
         if e.get("action") != "search":
             continue
         ts = _parse_ts(e.get("ts", 0))
-        if ts and ts >= week_ago:
+        # Without `results` the count is unknown: before v11.86.3 every search was logged as empty
+        if ts and ts >= week_ago and isinstance(e.get("results"), int):
             searches_total += 1
-            if e.get("empty_result"):
-                searches_empty += 1
+            searches_empty += e["results"] == 0
     empty_search_pct = (searches_empty / searches_total * 100) if searches_total > 0 else 0.0
 
     return {

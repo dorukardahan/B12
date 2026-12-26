@@ -18,7 +18,7 @@
 - **Local by default at runtime** — memory data and BGE-M3 inference stay on-device with SQLite + sqlite-vec. With the default `B12_LLM_PROVIDER=none`, there are no cloud API calls, API keys, or telemetry after setup. Opt-in remote LLM extraction sends selected transcript content to the configured provider. Installing dependencies and acquiring model artifacts still use the network (see the first-run note below)
 - **Hybrid retrieval** — FTS5 BM25 + 1024-dim BGE-M3 vector + importance- and reinforcement-weighted FSRS decay (important & frequently re-accessed memories rise, stale trivia fades)
 - **Automatic importance scoring** — at write time, content is scored into importance bands with no manual tagging via a language-agnostic signal taxonomy (save-cues, commitments, deadlines, people, numeric values, identifiers) plus native remember/decision/trivial lexicons in **11 languages** (en, tr, zh, hi, es, fr, ar, ru, pt, id, de) with script-aware matching. Credential-bearing content is held at baseline so secrets are never amplified
-- **Write-time merge + NLI contradiction detection** — duplicates collapse at storage time; conflicting memories flag for review
+- **Exact-duplicate collapse + NLI contradiction detection** — identical memories collapse at storage time; conflicting memories flag for review
 - **Hook automation** — session-end micro-extraction, sprint handoffs, working-memory restore through compaction, classifier-driven tagging
 - **Comparison vs alternatives** — full matrix vs Mem0 / Letta / Cursor memory / Claude Projects / ChatGPT memory in [`docs/comparison.md`](docs/comparison.md)
 
@@ -44,7 +44,7 @@ installs the venv, configures the MCP server, and deploys lifecycle hooks
 where the platform supports them.
 For a fresh install, plain `./install.sh` auto-promotes to full setup;
 use `--minimal` only when you want the legacy hooks without the venv or
-MCP server.
+MCP server; no memories are shown with a prompt then.
 
 **Jump to:** [Supported Platforms](#supported-platforms) · [Features](#features) · [Architecture](docs/architecture.md) · [Security](SECURITY.md) · [Comparison](docs/comparison.md) · [Releases](#releases)
 
@@ -68,9 +68,8 @@ Claude Code Session (full hook automation)
     │                             + content guardrails + version compat
     │                             + setup routing warnings
     │
-    ├── UserPromptSubmit ──────> Effective-stability decay-aware memory retrieval
-    │                             (FTS5 hybrid: 0.25×decay + 0.25×importance + 0.40×relevance + 0.10×strength;
-    │                              importance & reuse slow aging via eff_stability)
+    ├── UserPromptSubmit ──────> Memories that belong to the prompt, or nothing
+    │                             (they share a name with it and mean something similar)
     │
     ├── PreToolUse ────────────> Auto-inject scope tags on memory_store
     │                             (proj:<name>, user:<setup>)
@@ -103,7 +102,7 @@ B12 MCP Server (b12_mcp_server.py)
     ├── Embed daemon (sentence-transformers, Unix socket IPC)
     ├── FTS5 hybrid search (BM25 keyword + vector cosine + porter stemming)
     ├── Effective-stability decay (importance + reinforcement slow aging)
-    ├── Write-time semantic merge (cosine > 0.85 = merge, not duplicate)
+    ├── Exact-duplicate collapse (semantic merge opt-in: B12_WRITE_TIME_MERGE=1)
     └── Auto-backup (daily, 7-day rotation) + operator summary dedupe (dry-run; `--execute` applies)
 ```
 
@@ -130,6 +129,7 @@ the runner that produced it is [`benchmarks/locomo/run_full_matrix.sh`](benchmar
 - **Claude Code** or any supported AI coding assistant (see table below)
 - **jq** — used by hooks for JSON processing (`brew install jq` on macOS)
 - **sqlite3** — used for memory database operations (pre-installed on macOS)
+- **nc** with Unix sockets (`nc -U`) — used for the memories shown with a prompt (pre-installed on macOS; `netcat-openbsd` on Debian and Ubuntu)
 
 ## Supported Platforms
 
@@ -198,16 +198,19 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 - **Cross-session memory** — automatically captures decisions, errors, learnings, preferences at session end
 - **Semantic + full-text search** — hybrid FTS5/vector retrieval finds memories by meaning or keywords
 - **Effective-stability decay** — important and frequently accessed memories strengthen and age slowly; unused trivia fades (floor at 0.01, never disappear)
-- **Write-time merge** — deduplicates at storage time (cosine > 0.85 triggers merge, not insert)
+- **Write-time dedup** — exact duplicates collapse at storage time; similar memories are stored separately and linked by graph-enrich (the old cosine > 0.85 append-merge is opt-in via `B12_WRITE_TIME_MERGE=1`)
 - **Contradiction detection** — ONNX NLI model flags conflicting memories
+- **Vector safety net** — every memory should be semantically searchable; SessionStart backfills up to 200 rows that have no vector (hourly, detached, waits for the embed daemon), and the checkpoint hook embeds what it stores
+- **Near-duplicate folding in search** — near-identical hits (cosine ≥ 0.95, same type and project) are folded under the best-ranked one with their ids, instead of filling the result list
 - **PII / secret scrubber** — regex sweep on **every write path** (MCP `memory_store`, SessionEnd, PreCompact, checkpoint, write-time merge, Codex) redacts `sk-ant-`, `sk-proj-`, `ghp_`, `xoxb-`, AWS keys, Bearer/JWT, Google `AIza…`, Stripe `sk_live_…`, PEM private-key blocks, credential-bearing DB URIs, and `api_key=…` / `parola=…` (EN + TR) before content hits SQLite or the embedding daemon. Escape hatch: `B12_DISABLE_PII_SCRUB=1`. See [SECURITY.md](SECURITY.md).
+- **Whole-statement capture** — the hooks store complete sentences (EN + TR) that match a decision, fix, learning or reason pattern, never the piece around the matched word
 - **Write-time fragment gate** — short / incomplete utterances (`ok.`, `evet.`, lowercase one-liners, unbalanced quotes) are rejected at `memory_store` and `merge_or_insert` before they pollute the corpus. Turkish-aware (casefold + `İŞÇÖÜĞ`). Escape hatch: `B12_DISABLE_FRAGMENT_FILTER=1`.
 - **Memory graph** — related/follows/contradicts edges between memories
 - **Scope system** — 4 scopes (project, universal, preference, setup) with automatic tagging
 - **Working Memory** — tracks active files and search patterns, restored after context compaction
 - **B12 pill notifications** — visible inline indicators when memories are stored or retrieved
 - **Proactive surfacing** — automatically injects relevant past memories when you open files or hit errors
-- **Long-session re-surface** — on every Nth UserPromptSubmit turn (default 20), re-injects a small batch of THIS session's early-captured high-importance memories so they don't fade out of the model's effective working window
+- **Prompt recall that stays on the topic** — with each prompt the hook shows up to three memories that share a name with it (a project, a person, a tool) and mean something similar, and nothing when none fits
 - **Token budget guardrails** — per-turn char-based cap (~800 tokens) + cumulative session cap (~80K tokens) with skip-event logging to `~/.B12/memory-logs/token-budget-skips.jsonl`
 - **Smart consolidation + operator cleanup** — merge groups and NLI contradiction checks; the read-only session-summary identity audit classifies bound, intentionally unbound, recoverable legacy, and ambiguous legacy rows without exposing content or session IDs; legacy dedupe remains dry-run by default and soft-deletes only with explicit `--execute`
 - **Export/import** — portable `.b12` format for backup, migration, or sharing memory snapshots
@@ -215,7 +218,7 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 - **Health report** — comprehensive weekly report with health score, trends, and recommendations
 - **Porter stemming search** — `memory_fts_stemmed` table matches word variants ("running" → "run")
 - **MCP resources** — `b12://` URIs for protocol-standard context access (stats, profile, health)
-- **Antigravity CLI plugin** — native plugin layout (`plugin.json`, `mcp_config.json`, `hooks.json`, `rules/`) with Antigravity-specific hook adapters for PreInvocation, PostToolUse, and Stop. Installer stages a runtime copy under `~/.B12/antigravity-plugin/b12/` so hook/MCP commands contain absolute executable paths without committing private paths, then installs it with `agy plugin install`.
+- **Antigravity CLI plugin** — native plugin layout (`plugin.json`, `hooks.json`, `rules/`) with Antigravity-specific hook adapters for PreInvocation, PostToolUse, and Stop, paired with a single global `B12` MCP entry in `~/.gemini/config/mcp_config.json` (avoiding duplicate `b12_B12` server registration). Installer stages a runtime copy under `~/.B12/antigravity-plugin/b12/` so hook commands contain absolute executable paths without committing private paths, then installs it with `agy plugin install`.
 - **Gemini CLI hooks** — legacy Gemini CLI adapter scripts remain available for Standard/Enterprise/Cloud or paid API-key Gemini CLI users; `--gemini` is not repointed to Antigravity.
 - **LoCoMo benchmark** — retrieval quality evaluation with MRR, NDCG, and regression detection
 - **Multi-setup support** — works across `.claude`, `.claude-work`, etc. with shared database
@@ -275,8 +278,8 @@ Start a new Claude Code session. Run `/mcp` — you should see `B12 · connected
 - `memory_delete` — soft-delete (or hard-delete with `hard=True`) a memory by content hash
 - `memory_forget` — privacy-focused forget (privatize / forget_session / hard_delete)
 - `memory_quality` — rate, get, or analyze memory quality
-- `memory_session_context` — get session start context (project memories, last summary, instructions)
-- `memory_consolidate` — merge near-duplicate memories via semantic similarity
+- `memory_session_context` — get the broad context of a project (memories, last summary, policy), when a task needs it
+- `memory_consolidate` — find near-duplicate memories (dry run by default); applies strict dedup only, merging is opt-in
 - `memory_refine` — surface refine candidates (low-quality or stale)
 - `memory_surface` — pull related memories from the graph
 - `memory_export` — export memories to JSONL/Markdown
@@ -336,9 +339,9 @@ B12 works with any MCP-compatible coding assistant. The same MCP server and SQLi
 ./install.sh --full --codex --antigravity --cursor
 ```
 
-Each flag configures the platform's MCP config and injects B12 memory instructions into the platform's instruction file. Restart the platform and check its MCP status to verify.
+Each flag configures the platform's MCP config and injects B12 memory instructions into the platform's instruction file. Restart the platform and check its MCP status to verify. A target that is a link or lies behind one in your home folder (a rule file or a skill that several tools share, a config from a dotfiles repository) is left unchanged, and the installer says which one; `B12_FOLLOW_LINKS=1 ./install.sh ...` writes through links.
 
-**Codex CLI specifics:** Codex's `SessionEnd` event owns summary extraction after the rollout is flushed; the adapter detaches immediately to stay inside Codex's teardown timeout. The other six registered hooks split the remaining lifecycle: `SessionStart` injects context (spillover-safe), `UserPromptSubmit` tracks `/goal` state, `Stop` captures turn-scoped progress, and `PreToolUse`/`PostToolUse`/`PreCompact` mirror their Claude Code counterparts. Re-running `./install.sh --codex` removes B12's legacy notify adapter while preserving any other notify argv, then reports B12 hooks that Codex's `/hooks` trust screen has explicitly disabled.
+**Codex CLI specifics:** Codex's `SessionEnd` event owns summary extraction after the rollout is flushed; the adapter detaches immediately to stay inside Codex's teardown timeout. The other six registered hooks split the remaining lifecycle: `SessionStart` injects context (spillover-safe), `UserPromptSubmit` tracks `/goal` state, `Stop` captures turn-scoped progress, and `PreToolUse`/`PostToolUse`/`PreCompact` mirror their Claude Code counterparts. Re-running `./install.sh --codex` removes B12's legacy notify adapter while preserving any other notify argv, then reports B12 hooks that Codex's `/hooks` trust screen has explicitly disabled. Because the hooks own the session lifecycle, the B12 block in `~/.codex/AGENTS.md` and the Codex-specific B12 skill (installed to `~/.agents/skills/b12-memory`, the user skill root that both Codex CLI and the ChatGPT desktop app read; a `b12-memory` skill there that B12 did not write, or a B12 copy you edited, is left unchanged with a warning, so move it aside and re-run to install B12's) keep the model out of that lifecycle and state the same policy as every other tool (see [How Memory Works](#how-memory-works)): search only for missing cross-session context, store what is settled.
 
 ### 4. Optional — Automated tasks
 
@@ -379,14 +382,13 @@ B12/
 │   ├── memory-codex-session-end.sh #   Codex SessionEnd — detached summary extraction
 │   ├── memory-codex-prompt-submit.sh # Codex UserPromptSubmit — /goal lifecycle tracking
 │   ├── memory-codex-stop.sh        #   Codex Stop — turn-scoped goal progress only
-│   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — auto-inject scope tags (memory_store)
+│   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — reminder when a memory has no project tag
 │   ├── memory-codex-post-tool.sh   #   Codex PostToolUse — file-modification telemetry
 │   ├── memory-codex-pre-compact.sh #   Codex PreCompact — stage transcript summary
 │   ├── memory-proactive-surface.sh #   PostToolUse — proactive memory surfacing
 │   ├── memory-checkpoint.sh        #   PostToolUse — mid-session memory capture (rate-limited)
 │   ├── memory-instructions-loaded.sh # InstructionsLoaded — CLAUDE.md / rules load telemetry
 │   ├── memory-file-changed.sh      #   FileChanged — capture user edits to CLAUDE.md/MEMORY.md
-│   ├── memory-tool-failure.sh      #   PostToolUseFailure — capture tool errors as memories
 │   ├── memory-turn-end.sh          #   Stop — end-of-turn response scan
 │   ├── memory-prompt-expansion.sh  #   UserPromptExpansion — /goal lifecycle + slash log
 │   ├── memory-subagent-stop.sh     #   SubagentStop — capture subagent findings
@@ -401,6 +403,7 @@ B12/
 │       └── b12-gemini-tool-call.sh      # AfterTool adapter (memory retrieval)
 ├── scripts/                        # Support modules
 │   ├── b12_mcp_server.py           #   Custom FastMCP server (13 tools + 4 resources)
+│   ├── b12_log_noise.py            #   Collapses known MCP SDK protocol-probe warnings in server stderr
 │   ├── start-mcp.sh                #   MCP bootstrap (venv detection, used by plugin)
 │   ├── embed_daemon.py             #   Background embedding daemon (Unix socket)
 │   ├── write_time_merge.py         #   Semantic dedup at write time
@@ -412,25 +415,26 @@ B12/
 │   ├── graph_enrich.py             #   Memory graph enrichment
 │   ├── consolidation_engine.py     #   Smart consolidation (dedup, merge, contradictions)
 │   ├── surfacing_engine.py         #   Proactive memory surfacing engine
-│   ├── b12_long_session.py         #   Q2 long-session re-surface (turn-counter + early-batch picker)
+│   ├── prompt_recall.py            #   Which memories belong to a prompt (UserPromptSubmit)
 │   ├── b12_token_budget.py         #   T1/T2/T3 token budget guardrails (per-turn cap + cumulative + dedup ledger)
 │   ├── b12_embed_quant_eval.py     #   S5 BGE-M3 quantization mini-bench (FP32 / Q8_0 / Q4_K_M)
 │   ├── migrate_embed_to_bge_m3.py  #   384→1024 dim migration with .bak snapshot + WAL-safe rollback
 │   ├── dashboard_server.py         #   Flask web dashboard backend
 │   ├── export_import.py            #   Memory export/import (.b12 format)
 │   ├── b12_health_report.py        #   Comprehensive health report generator
-│   ├── b12_health.py               #   CLI health check diagnostics (v12)
+│   ├── b12_health.py               #   CLI health check (vector coverage, launchd job status, config); hourly snapshot for SessionStart
 │   ├── release.sh                  #   Release helper (--check + cut: sync version touchpoints, CHANGELOG, tag, GitHub release)
 │   ├── check_package_versions.py   #   CI guard for synchronized package metadata and latest CHANGELOG release
 │   ├── check_readme_platforms.py   #   CI guard for README platform badge/list count drift
 │   ├── compat.json                 #   Host version compatibility database (v12)
 │   ├── shared_patterns.py          #   Shared regex patterns + content hash (EN + TR)
+│   ├── session_note.py             #   Handoff note: what the user asked, how the last reply ended
 │   ├── transcript_adapter.py       #   Unified transcript parser (Claude + Codex)
 │   ├── codex_session_end.py        #   Codex session-end memory extraction
 │   ├── hook_adapter.py             #   Codex CLI hook adapter (translates Codex events to B12)
 │   ├── antigravity_hook_adapter.py #   Antigravity hook adapter (PreInvocation/PostToolUse/Stop)
 │   ├── antigravity_install.py      #   Antigravity plugin staging/config helpers
-│   ├── embedding_backfill.py       #   Backfills embeddings for memories without vectors
+│   ├── embedding_backfill.py       #   Backfills missing vectors (also an hourly SessionStart safety net)
 │   ├── heal_embedding_model.py     #   Self-heals MCP_EMBEDDING_MODEL drift across deployed configs (DB-dim driven)
 │   ├── query_aliases.json          #   Search query alias mappings
 │   ├── migrate_ebbinghaus.py       #   Migration: add strength fields
@@ -445,7 +449,9 @@ B12/
 │   ├── mcp-b12-template.json       #   MCP server config for ~/.claude.json
 │   ├── settings-template.json      #   Hook config for settings.json
 │   ├── codex-config-template.toml  #   MCP server config for Codex config.toml
+│   ├── memory-policy.md            #   When to search and store; every text for an agent repeats it
 │   ├── codex-agents-template.md    #   B12 instructions for Codex AGENTS.md
+│   ├── codex-skills/b12-memory/    #   Codex-specific B12 skill (+ agents/openai.yaml)
 │   ├── gemini-*-template.*         #   Gemini CLI config + instructions
 │   ├── vscode-*-template.*         #   VS Code / Copilot config + instructions
 │   ├── cursor-*-template.*         #   Cursor config + rules
@@ -490,7 +496,7 @@ Environment variables:
 
 ### Hooks (Claude Code `settings.json`)
 
-All 11 lifecycle hook events plus 2 telemetry/observability hooks (InstructionsLoaded, FileChanged) are configured via `config/settings-template.json`. The installer merges this into your `settings.json` automatically. See `docs/setup.md` for manual configuration.
+All 11 lifecycle hook events plus 2 telemetry/observability hooks (InstructionsLoaded, FileChanged) are configured via `config/settings-template.json`. The installer merges this into your `settings.json` automatically: it replaces only B12's own hook entries and keeps hooks that other tools added. See `docs/setup.md` for manual configuration.
 
 ### Multi-setup
 
@@ -500,7 +506,8 @@ If you run multiple Claude Code setups (e.g., personal + work):
 - **Database** is shared — memories from any project are available everywhere
 - **Session summaries** are per-project, so they don't overwrite each other
 - **Hook config** needs to be in each setup's `settings.json`
-- **Install**: `./install.sh --all` handles all setups
+- **Install**: `./install.sh --all` handles all setups. It skips `~/.claude-*` folders that hold nothing Claude Code creates (for example a transcript archive).
+- **Opt out**: an empty `.b12-ignore` file in a setup directory makes every install mode skip it, including the default `~/.claude` and an explicit target directory
 - **Drift auto-fix**: `./install.sh --all --fix-drift` auto-registers B12 on any detected non-Claude platform (Codex/Gemini/Kimi/Cursor/Windsurf/OpenCode/Grok) whose MCP config is missing a B12 entry. Default behavior remains warn-only — `--fix-drift` is opt-in.
 
 ### Environment variables
@@ -515,11 +522,13 @@ If you run multiple Claude Code setups (e.g., personal + work):
 | `B12_MCP_IDLE_TIMEOUT` | MCP daemon: cancel a client connection idle longer than this (seconds). **Disabled by default (`0`)** — reaping a live-but-idle session is NOT client-invisible: the stdio proxy exits and Claude Code does not auto-respawn it, so B12 showed "disconnected" mid-session until a manual `/mcp`. Closed/killed proxies already self-clean via socket EOF, so the reaper is unnecessary. Set `>0` to re-enable (not recommended for Claude Code). | `0` (disabled) | `1800` |
 | `B12_MCP_MAX_CONN` | MCP daemon: max concurrent client connections; evicts the most-idle one when exceeded. Emergency backstop only — eviction uses the same client-visible cancel path, so keep it well above realistic concurrency. `0` disables the cap. | `256` | `512` |
 | `B12_MCP_PROXY_RECONNECT` | Stdio proxy: when the daemon socket drops mid-session (daemon restart/redeploy, RSS-guard `os._exit`, `MAX_CONN` eviction, crash) while the host is still alive, transparently re-dial the daemon and replay the cached `initialize` handshake so the host never sees a disconnect. `0` reverts to legacy exit-on-EOF. | `1` (enabled) | `0` |
-| `B12_MCP_RECONNECT_BUDGET` | Stdio proxy: total seconds to keep retrying (capped backoff) before giving up a reconnect and exiting. Default ≈ one launchd respawn window. | `30` | `60` |
+| `B12_MCP_RECONNECT_BUDGET` | Stdio proxy: total seconds to keep retrying (capped backoff) before giving up a reconnect and exiting. Default outlasts one throttled launchd respawn (30s `ThrottleInterval`) plus a cold start. | `45` | `60` |
 | `B12_INTERPRETER_CHECK_INTERVAL` | Long-lived MCP/embed daemons: seconds between checks that `sys.executable` still exists. If a Homebrew Python upgrade removes the running Cellar interpreter, daemons finish in-flight work and exit cleanly; launchd respawns MCP, while the next embedding need respawns embed. | `5` | `10` |
 | `B12_MCP_WAL_CHECKPOINT_INTERVAL` | MCP daemon: seconds between `PRAGMA wal_checkpoint(TRUNCATE)` runs (keeps the WAL from growing unbounded on an idle daemon). `0` disables. | `300` (5min) | `600` |
 | `B12_MCP_READ_POOL` | MCP server: number of worker threads (and thread-owned SQLite read connections) that serve reads off the event loop, so a slow query on one tab never blocks the others (WAL → concurrent readers). Writes always go through a single serialized writer thread (no knob). `0`/unset auto-sizes to `max(4, min(8, cpu_count))`. | `0` (auto) | `4` / `16` |
 | `B12_MEMORY_SEARCH_DAEMON_QUEUE_TIMEOUT` | MCP `memory_search`: seconds to wait for the single embed-daemon queue before returning existing FTS results (hybrid) or a fail-soft empty result (semantic-only). This does not shorten an in-flight daemon request or affect store/embed operations. | `2` | `1` / `5` |
+| `B12_SEARCH_COLLAPSE` | MCP `memory_search`: fold near-identical hits (cosine ≥ 0.95, same type and `proj:` tags) under the best-ranked one and list their ids, instead of showing each. `0` shows every hit separately. | `1` (enabled) | `0` |
+| `B12_WRITE_TIME_MERGE` | Write-time semantic merge: append a new memory to its nearest same-type neighbour (cosine > 0.85) as a `• ...` line instead of storing it as its own row. Off by default because the rule ignored projects and lost each fact's date; exact duplicates still collapse by content hash. | unset (off) | `1` |
 
 #### Memory-safety guards
 
@@ -569,13 +578,15 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 
 **Session start** — the SessionStart hook loads your user profile, last session's summary, cross-project hints, and pre-fetches relevant memories from the database using FTS5 + tag queries. All of this is injected as `additionalContext`.
 
-**During conversation** — every user message triggers the retrieval hook, which extracts keywords, runs hybrid FTS5/vector search with effective-stability decay scoring, and injects the top results. The PreToolUse hook ensures every `memory_store` call has proper scope tags.
+**During conversation** — every user message triggers the retrieval hook. It shows memories that share a name with the message and mean something similar, and nothing when none fits; for anything else the assistant can call `memory_search`. The PreToolUse hook ensures every `memory_store` call has proper scope tags.
+
+**One policy in every tool** — the session-start text, the skills, the templates for each tool and the MCP server give the assistant the same rules, word for word from `config/memory-policy.md`. It treats the conversation and the project files as authoritative and searches only for history that is in neither. It stores without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact, one entry each, with reason and date. There is no search at the start and no summary at the end of a session.
 
 **Daemon self-heal** — long-lived daemons detect when a package-manager upgrade removes their on-disk Python executable. MCP stops accepting new work, drains active requests, exits, and is restarted by launchd; embed exits after its current request and the retrieval hook starts a replacement on demand. `b12 health` reports any running daemon pinned to a missing or version-mismatched interpreter with the exact restart command.
 
 **Session end** — the SessionEnd hook parses the full transcript, extracts decisions/errors/learnings/preferences using regex patterns (English + Turkish), generates embeddings in the background, and stores micro-memories with write-time dedup.
 
-**Between sessions** — scheduled tasks run daily backup, consolidation (Jaccard dedup), and weekly quality audits. Unused memories decay in strength (-0.05/week), while frequently accessed ones strengthen (+0.2 per retrieval).
+**Between sessions** — scheduled tasks run daily backup, consolidation (strict near-duplicate dedup, at most 100 per run), and weekly quality audits. Unused memories decay in strength (-0.05/week), while frequently accessed ones strengthen (+0.2 per retrieval).
 
 ## Memory Layers
 
@@ -585,7 +596,7 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 | **B12 MCP Server** | Semantic search DB | Platform app-data `mcp-memory/sqlite_vec.db` (see note below) | Detailed learnings, decisions |
 | **Smart hooks** | Lifecycle automation | `~/.B12/hooks/` | Glue between all layers |
 | **Session summaries** | Per-project latest + history | `~/.B12/memory-summaries/` | Short-term continuity |
-| **User profile** | Persistent identity | `~/.claude/projects/*/memory/user-profile.md` | Personalization |
+| **User profile** | Persistent identity | `~/.B12/projects/*/memory/user-profile.md` | Personalization |
 | **Working Memory** | Conversation momentum | `~/.B12/memory-staging/working-memory.json` | Post-compaction recovery |
 
 > **Note:** The semantic SQLite DB is not controlled by `B12_DATA_DIR`; the MCP server uses the platform `mcp-memory/sqlite_vec.db` location (`~/Library/Application Support/mcp-memory/sqlite_vec.db` on macOS, `~/.local/share/mcp-memory/sqlite_vec.db` on Linux, `%USERPROFILE%/AppData/Local/mcp-memory/sqlite_vec.db` on Windows). `B12_DATA_DIR` controls summaries, staging, and logs.
@@ -597,6 +608,56 @@ B12 uses manual, owner-gated releases via [`scripts/release.sh`](scripts/release
 Dependency update PRs are review-gated too: Dependabot can suggest updates, but nothing is auto-merged.
 
 ## Changelog (recent)
+
+### v11.86.4 (2026-12-26)
+
+- After a compaction a session gets its own notes back: your last requests, how the last reply opens, open work and its question. Most of the time this section was empty. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+### v11.86.3 (2026-12-26)
+
+- A new session is told what you asked last, how the last session ended and what is really open. The false alarms about empty searches are gone, and a password in Markdown or JSON is redacted. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+### v11.86.2 (2026-12-26)
+
+- `memory_search` keeps its full results after many memories were hidden. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+### v11.86.1 (2026-12-26)
+
+- The raw output of failed commands is no longer stored as a memory. The first sentence under a drawn title line is captured. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+### v11.86.0 (2026-12-26)
+
+- The prompt hook shows only memories that belong to the prompt, and nothing when none does. It needs the embed daemon now.
+- Automatic capture stores whole statements instead of the piece around a matched word.
+- One memory policy in every tool: search only for history that is not at hand, store what is settled and recorded nowhere else.
+- The installer leaves linked files alone (`B12_FOLLOW_LINKS=1` writes through links) and no longer breaks hooks that run during an upgrade. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+### v11.85.1 (2026-12-17)
+
+- Antigravity CLI installs a single global `B12` MCP server while the `b12` plugin provides hooks and `trigger: always_on` rules, avoiding duplicate `B12` / `b12_B12` servers; health checks and `install.sh` now validate hooks-only plugins and `agy plugin list --json`. See [CHANGELOG.md](CHANGELOG.md) for full details.
+
+### v11.85.0 (2026-12-14)
+
+- Search groups near-identical results without deleting memories. Similar new memories stay separate by default.
+- SessionStart reports health issues and can backfill missing embeddings in the background.
+- Nightly consolidation limits deduplication and keeps memory text out of its automatic report.
+- The installer and package now support Sentence Transformers 6. See [CHANGELOG.md](CHANGELOG.md) for details.
+
+### v11.84.0 (2026-10-22)
+
+- Codex searches B12 only for missing cross-session history or an explicit memory request; the hooks own session start and end.
+- Codex has its own `b12-memory` skill in `~/.agents/skills`, limited to Codex.
+- The installer leaves a `b12-memory` skill that B12 did not write, or one you changed, untouched.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes.
+
+### v11.83.1 (2026-10-21)
+
+- Hook output reaches Claude Code again: watchdogs and background workers no longer hold the host's pipes open.
+- Memories without a type show as `[general]` everywhere and are no longer dropped by type filters.
+- `install.sh` keeps other tools' hooks and honors a `.b12-ignore` opt-out.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full notes.
 
 ### v11.83.0 (2026-08-17)
 
@@ -697,7 +758,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full notes.
   subagent responses (Agent tool, `/batch`, Explore/Plan/general-purpose)
   as candidate memories before they vanish from parent context. Tags
   with `[subagent:<type>]` prefix so future retrieval can distinguish
-  who said what. Caps at 4 candidates per subagent return.
+  who said what. Caps at 4 candidates per subagent return. Claude Code's
+  own helpers, which have no type, are not stored.
 - **`Stop` hook** (`memory-turn-end.sh`) — scans the assistant's
   end-of-turn response text for decision / learning / error / preference
   / correction patterns and queues matches into the existing
@@ -705,6 +767,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full notes.
 - **`PostToolUseFailure` hook** (`memory-tool-failure.sh`) — records
   failed tool calls (Bash, Edit, Write, WebFetch, MCP) as high-importance
   error memories. Skips noise sources (Read / Glob / Grep failures).
+  Removed in v11.86.1: raw command output is not a memory.
 
 ### v11.7 (2026-03-03) — Tier 3: Stemming, Health Report, Gemini Hooks, MCP Resources
 

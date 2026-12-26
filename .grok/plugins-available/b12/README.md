@@ -63,7 +63,7 @@ Eğer her şey görünüyorsa entegrasyon hazır demektir.
 
 ## How It Works (Grok Native)
 
-- **Skills** (`b12-memory`): Auto-invokes on memory-related prompts thanks to a high-quality `description` field. Contains the full ritual (SessionStart context, search, store, subagent patterns).
+- **Skills** (`b12-memory`): Tells Grok when to use the memory: to search when a task needs history that is missing, and to store what is settled. It loads nothing at the start of a session.
 - **MCP**: Full power of the B12 engine (search, store, consolidate, Ebbinghaus decay, quality, dashboard, etc.).
 - **Hooks** (optional but powerful): `PreCompact` for intelligent transcript staging before compaction, `SessionEnd` for extraction.
 - **Subagents**: For heavy memory work (deep audits, extraction on long sessions), the skill encourages using Grok's native `task` tool + `fork_context` + researcher personas.

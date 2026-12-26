@@ -285,10 +285,17 @@ def main():
 
     drift_found = False
     fixed_any = False
+    home = os.path.expanduser("~")
     for kind, path in targets:
-        status, detail = heal_json(path, model, check) if kind == "json" \
-            else heal_codex(path, model, check)
-        short = path.replace(os.path.expanduser("~"), "~")
+        short = path.replace(home, "~")
+        # Like the installer: what lies behind a link in the home folder is reported, not changed.
+        linked = not check and os.environ.get("B12_FOLLOW_LINKS") != "1" \
+            and os.path.realpath(path) != path.replace(home, os.path.realpath(home), 1)
+        status, detail = heal_json(path, model, check or linked) if kind == "json" \
+            else heal_codex(path, model, check or linked)
+        if linked and status == "drift":
+            _warn(f"{short} is behind a link and is left unchanged — {detail}")
+            continue
         if status == "ok":
             if not quiet:
                 _info(f"{short}: aligned ({detail})")

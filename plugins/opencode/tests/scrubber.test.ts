@@ -82,6 +82,20 @@ describe("scrubSecrets", () => {
     }
   });
 
+  test("redacts a credential written in Markdown or JSON", () => {
+    for (const s of [
+      "Password: `Sesame77Open99xx`",
+      "**Password:** Sesame77Open99xx",
+      "`password`: `Sesame77Open99xx`",
+      "**Şifre**: Sesame77Open99xx",
+      '{"password": "Sesame77Open99xx"}',
+    ]) {
+      expect(scrubSecrets(s)).toContain("[REDACTED:generic]");
+      expect(scrubSecrets(s)).not.toContain("Sesame");
+    }
+    const plain = "The `password` field: see `docs`.";
+    expect(scrubSecrets(plain)).toBe(plain);
+  });
 
   test("leaves ordinary content untouched", () => {
     const plain = "we shipped the migration on 2026-07-01, see PR#42";

@@ -6,17 +6,15 @@ honors per-file Markdown rules in `~/.continue/rules/*.md` as of late
 
 ---
 
-You have access to B12's persistent memory system via the MCP server `B12`.
+B12 hooks already inject startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-**CALL `memory_search` BEFORE answering when ANY of these holds:**
-- the user uses a recall verb (remember, recall, last time, before, previously, prior, earlier, said, told, mentioned, stored / TR: hatırla, hatırlıyor, geçen sefer, daha önce, demiştik, söylemiştim, kaydetmiştik)
-- the user references work that is not visible in the current conversation
-- starting a non-trivial task in this project
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 
-**CALL `memory_store` WHEN:** a decision, fact, preference, or workflow pattern that should outlive this conversation. Always include tags `[proj:<name>, user:<setup>]` and metadata `{project:"<name>", scope:"<type>"}`.
+**Storing** (`memory_store`): pass `metadata` as a dict with `tags` (`proj:<directory name>`, plus `user:pref` for a preference of the user or `user:universal` for something that holds in every project), a `type` (`decision`, `learning`, `gotcha`, `pattern`, `architecture` or `preference`) and, when it is not ordinary, an `importance_score` (2.0 critical, 1.5 important). Never store credentials.
 
-**TOOLS:** `memory_search` (mode=hybrid, ISO-date `after`/`before`), `memory_store`, `memory_update`, `memory_quality`. Surface a pill `( 💊 B12 🧠 : found N memories about [topic] ✅ )` on retrieval, `( 💊 B12 🧠 : saved to memory ✅ )` on store, `❌` only when the user explicitly asked and nothing was found.
+**Searching** (`memory_search`): begin with `tags=["proj:<directory name>"]` and drop the filter when fewer than three results come back. For a rough date such as "last week", set `after` and `before` to ISO dates (2026-01-15), a day or two wider.
 
-Default tag scope is `proj:<project-name>` (extracted from cwd) to keep retrieval focused; widen to no tag filter when results are sparse.
-
-For importance scoring, time-window searches, scope types, and dual memory layers (B12 SQLite vs Continue's own `~/.continue/sessions/`), see the B12 docs in the project repo.
+**Correcting**: remove the wrong memory with `memory_delete` (it can be restored) and store the right one. `memory_update` changes tags, type and metadata, not the text.

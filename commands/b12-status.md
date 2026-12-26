@@ -7,7 +7,7 @@ Run a B12 health check and display system status.
 
 Steps:
 1. Call `mcp__B12__memory_dashboard` to get overall statistics
-2. Call `mcp__B12__memory_quality` with mode `report` for quality metrics
+2. Call `mcp__B12__memory_quality` with action `analyze` for quality metrics
 3. Display a concise status report:
 
 ```

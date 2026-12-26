@@ -14,7 +14,7 @@
 - [Add preferences as you discover them]
 
 ## Learned Patterns
-- [Claude will add patterns it learns about your working style here]
+- [Patterns in your working style that every session should know]
 
 ## Last Updated
 [date]
