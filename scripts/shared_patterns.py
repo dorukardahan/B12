@@ -404,6 +404,16 @@ INFRA_RE = re.compile(
     r')'
 )
 
+# Work the last reply names as open. A bare "remaining", "kalan" or "sonra" says nothing about it.
+OPEN_WORK_RE = re.compile(
+    r'(?i)(?:'
+    r'\bto-?do\s*:|\A(?:next steps?|(?:still )?(?:open|remaining)(?: (?:work|tasks?|steps?|items?|points?))?)\s*:'
+    r'|\b(?:the|my|your|our) next step (?:is|will be)\b|\bleft to do\b'
+    r'|\byapılacak(?: iş)?(?:lar)?\s*:|\Aaçık kalan(?:lar)?\s*:'
+    r'|\b(?:sıradaki|sonraki|(?:açık )?kalan(?: \w+){0,2}?) (?:iş|adım|madde|konu)(?:ler|lar)?\b(?! (?:yok|kalmadı))'
+    r')'
+)
+
 CONTENT_RE = re.compile(
     r'(?i)(?:'
     r'(?:(?:blog|article)\s+.{0,30}(?:published|approved|rejected|hazır|onaylandı))'
@@ -446,6 +456,35 @@ def summary_filter(text: str) -> bool:
     return sum(1 for m in _SUMMARY_MARKERS if m in text) >= 2
 
 
+# ── What the user typed ─────────────────────────────────────
+_NOT_TYPED_RE = re.compile(
+    r'\s*(?:<(?:local-command|bash-|system-reminder|task-notification|teammate-message|artifact-content)'
+    r'|\[Request interrupted|Another Claude session sent a message)')
+_COMMAND_RE = re.compile(r'<command-name>\s*(\S+)\s*</command-name>(?:.*?<command-args>(.*?)</command-args>)?', re.DOTALL)
+
+
+def typed_text(entry: dict) -> str:
+    """What the user typed in one line of a transcript, '' for every other line.
+
+    Claude Code also writes tool results, notifications, loaded skills, messages of other
+    agents and the summary of a compaction as lines of the type `user`. The adapters of the
+    other tools write `human`.
+    """
+    origin = entry.get('origin')
+    if (entry.get('type') not in ('user', 'human') or any(entry.get(k) for k in ('isMeta', 'isSidechain', 'isCompactSummary'))
+            or (isinstance(origin, dict) and origin.get('kind', 'human') != 'human')):
+        return ''
+    text = (entry.get('message') or {}).get('content')
+    if isinstance(text, list):
+        text = '\n'.join(b.get('text') or '' for b in text if isinstance(b, dict) and b.get('type') == 'text')
+    if not isinstance(text, str) or _NOT_TYPED_RE.match(text):
+        return ''
+    command = _COMMAND_RE.search(text)
+    if command:   # a slash command is a request when something stands behind it
+        text = f'{command[1]} {command[2]}' if (command[2] or '').strip() else ''
+    return re.sub(r'</?pasted_content[^>]*>|\[Image #\d+\]|\A\s*❯', '', text).strip()
+
+
 # ── Whole statements ────────────────────────────────────────
 # The patterns match on a word ("because", "since", "yerine", "çünkü"), so a
 # match begins wherever that word stands. Storing the match, or a fixed window
@@ -453,7 +492,7 @@ def summary_filter(text: str) -> bool:
 # sessions. Here a pattern only picks a sentence; the sentence is what is stored.
 
 _NOT_PROSE_RE = re.compile(
-    r'^\s*(?:</?[a-zA-Z!]|[-=*_]{3,}\s*$|`?[─━═]*[^─━═]{0,60}[─━═]{3,}`?\s*$|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
+    r'^\s*(?:</?[a-zA-Z!]|\(\s*💊|[-=*_]{3,}\s*$|`?[─━═]*[^─━═]{0,60}[─━═]{3,}`?\s*$|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
 _HEADING_RE = re.compile(r'^\s*(?:#{1,6}\s+(.*?)|\*\*([^*]*[^*.!…])\*\*)[:#\s]*$')
 _LIST_ITEM_RE = re.compile(r'^\s*(?:[-*•+]|(\d{1,2})[.)])\s+(?:\[[ xX]\]\s+)?')
 _EMOJI_RE = re.compile('^[→⇒►▶\\s]+|\\s*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')
@@ -637,6 +676,36 @@ def leading_sentences(text, max_len=300):
             break
         out = f'{out} {sentence}'.strip()
     return out if len(out.split()) > 3 else ''
+
+
+def opening(text, max_len=300):
+    """The first whole sentences of a reply, from as many paragraphs as fit: they say how things stand."""
+    out = ''
+    for sentences, begins, ends, intro in _prose_blocks(text or ''):
+        for i, sentence in enumerate(sentences):
+            if intro and i == len(sentences) - 1 and len(out) + len(sentence) >= max_len:
+                sentence = sentence[:intro]   # the list under this line does not fit
+            if sentence.endswith(':') and len(sentence.split()) < 4:
+                continue   # "Summary:" says nothing, "All done, here is the list:" does
+            sentence = re.sub(r':$', '.', sentence)
+            if sentence.rstrip('.;,') in out or not _is_whole(sentence, begins and not i, ends and i == len(sentences) - 1):
+                continue   # an entry of a list stands behind its first line already
+            if len(out) + len(sentence) >= max_len:
+                return out
+            out = f'{out} {sentence}'.strip()
+    return out
+
+
+def closing_question(text, max_len=240):
+    """The question in the last three paragraphs of a reply, with the sentences before it that fit; '' without one."""
+    for sentences, *_ in reversed(_prose_blocks(text or '')[-3:]):
+        last = max((i for i, s in enumerate(sentences) if s.rstrip(_CLOSERS).endswith('?')), default=None)
+        if last is not None:
+            first = last
+            while first and len(' '.join(sentences[first - 1:last + 1])) <= max_len:
+                first -= 1
+            return ' '.join(sentences[first:last + 1])
+    return ''
 
 
 def _extract(pattern, text, min_words=4):

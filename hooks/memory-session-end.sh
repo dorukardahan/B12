@@ -163,8 +163,8 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
-                             CORRECTION_RE, INFRA_RE, CONTENT_RE,
-                             summary_filter, clip, extract_statements)
+                             INFRA_RE, CONTENT_RE, OPEN_WORK_RE,
+                             summary_filter, clip, closing_question, extract_statements, opening, typed_text)
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -179,6 +179,9 @@ if not setup_context or setup_context.strip() == '':
 
 user_messages = []
 assistant_messages = []
+last_reply = ''
+tasks = {}   # the agent's own task list: id -> [subject, state, time of the last change]
+stamp = ''
 tools_used = set()
 files_modified = set()
 memory_stores = 0
@@ -192,7 +195,6 @@ tool_prefs = []
 arch_decisions = []
 workflows = []
 file_conventions = []
-corrections = []
 infra_items = []
 content_items = []
 
@@ -223,16 +225,22 @@ try:
 
                 msg_type = obj.get('type', '')
 
-                if msg_type == 'human':
-                    content = obj.get('message', {}).get('content', '')
-                    if isinstance(content, str) and content.strip():
-                        user_messages.append(content[:300])
-                    elif isinstance(content, list):
-                        for block in content:
-                            if isinstance(block, dict) and block.get('type') == 'text':
-                                user_messages.append(block['text'][:300])
+                typed = typed_text(obj)
+                if typed:
+                    user_messages.append(' '.join(typed.split())[:300])
+                    preferences += [f"[user] {c}" for c, _, _ in
+                                    extract_statements(clip(typed, 2000), [(PREFERENCE_RE, '', 0)], limit=1, min_words=3)]
 
-                elif msg_type == 'assistant':
+                stamp = obj.get('timestamp') or stamp
+                result = obj.get('toolUseResult')
+                if isinstance(result, dict):
+                    task, change = result.get('task'), result.get('statusChange')
+                    if isinstance(task, dict) and task.get('subject'):
+                        tasks.setdefault(str(task.get('id')), [task['subject'], task.get('status') or 'pending', stamp])
+                    elif isinstance(change, dict) and str(result.get('taskId')) in tasks:
+                        tasks[str(result['taskId'])][1:] = [change.get('to'), stamp]
+
+                if msg_type == 'assistant':
                     content = obj.get('message', {}).get('content', [])
                     if isinstance(content, list):
                         for block in content:
@@ -246,6 +254,7 @@ try:
                                     # Pattern matching on the assistant text (the first 4000 chars)
                                     scan_text = clip(text, 4000)
                                     assistant_messages.append(scan_text)
+                                    last_reply = text
 
                                     # Layer 0: Skip session summary recitations (v12.2)
                                     if summary_filter(scan_text):
@@ -264,16 +273,6 @@ try:
                                         memory_stores += 1
                                     elif tool_name in ('mcp__B12__memory_search', 'mcp__memory__memory_search', 'mcp__memory__retrieve_memory'):
                                         memory_searches += 1
-
-                # User preference detection
-                if msg_type == 'human':
-                    content = obj.get('message', {}).get('content', '')
-                    text = content if isinstance(content, str) else ''
-                    if isinstance(content, list):
-                        text = ' '.join(b.get('text', '') for b in content if isinstance(b, dict))
-                    for bucket, regex in ((preferences, PREFERENCE_RE), (corrections, CORRECTION_RE)):
-                        bucket += [f"[user] {c}" for c, _, _ in
-                                   extract_statements(clip(text, 2000), [(regex, '', 0)], limit=1, min_words=3)]
 
             except (json.JSONDecodeError, KeyError, TypeError):
                 continue
@@ -346,13 +345,6 @@ def score_extraction(text, category):
                                           'dizin', 'klasör', 'dosya', 'isimlendirme']):
             score += 2
 
-    elif category == 'correction':
-        if any(w in text_lower for w in ['not', 'actually', 'wrong', 'incorrect', 'should be',
-                                          'değil', 'yanlış', 'hatalı', 'aslında']):
-            score += 2
-        if any(w in text_lower for w in ['changed', 'updated', 'renamed', 'değiştirdik']):
-            score += 1
-
     elif category == 'infra':
         if re.search(r'(?:\d{1,3}\.){3}\d{1,3}', text):  # IP address
             score += 2
@@ -403,7 +395,6 @@ tool_prefs = [t for t in dedup(tool_prefs) if score_extraction(t, 'tool_pref') >
 arch_decisions = [a for a in dedup(arch_decisions) if score_extraction(a, 'arch') >= 1]
 workflows = [w for w in dedup(workflows) if score_extraction(w, 'workflow') >= 1]
 file_conventions = [fc for fc in dedup(file_conventions) if score_extraction(fc, 'file_conv') >= 1]
-corrections = [c for c in dedup(corrections) if score_extraction(c, 'correction') >= 1]
 infra_items = [i for i in dedup(infra_items) if score_extraction(i, 'infra') >= 1]
 content_items = [ci for ci in dedup(content_items) if score_extraction(ci, 'content') >= 1]
 
@@ -501,12 +492,6 @@ if content_items:
         lines.append(f"- {ci}")
     lines.append("")
 
-if corrections:
-    lines.append("## Identity Corrections")
-    for c in corrections:
-        lines.append(f"- {c}")
-    lines.append("")
-
 # User requests (first 8, deduplicated)
 if user_messages:
     lines.append("## What the user asked")
@@ -559,53 +544,42 @@ executive_summary = '\n'.join(exec_lines[:6])
 # SPRINT HANDOFF — compact state for next session (v12)
 # ═══════════════════════════════════════════════════════════════
 
-NEXT_STEP_RE = re.compile(
-    r'(?i)(?:TODO|next step|yapılacak|sonra|sıradaki|remaining|kalan|pending)\s*[:—-]?\s+(.{10,150})'
-)
-
 handoff_lines = []
 handoff_lines.append(f"## Sprint Handoff: {project_name}")
 handoff_lines.append(f"**Date**: {now}")
 
-# Current tasks: last 3 user messages
-if user_messages:
-    handoff_lines.append("**Tasks**:")
-    for msg in user_messages[-3:]:
-        handoff_lines.append(f"  - {msg[:150]}")
+def short(text, limit=160):
+    return text if len(text) <= limit else text[:limit].rsplit(' ', 1)[0] + ' …'
 
-# Completed work
-completed_parts = []
-if files_modified:
-    completed_parts.append(f"{len(files_modified)} files modified.")
-completed_parts += decisions[:2]
-if completed_parts:
-    handoff_lines.append(f"**Completed**: {' '.join(completed_parts)}")
+# What the user asked for last; "yes" alone tells a new session nothing
+asked = [m for m in dict.fromkeys(user_messages) if len(m.split()) > 2][-3:]
+if asked:
+    handoff_lines.append("**Asked last**:")
+    handoff_lines += [f"  - {short(m)}" for m in asked]
 
-# Pending items (scan assistant messages for NEXT_STEP patterns)
-pending = []
-for msg in assistant_messages[-10:]:
-    pending += [c for c, _, _ in extract_statements(msg, [(NEXT_STEP_RE, 'next_step', 0)], limit=1)]
+# The last reply says how things stand. What an earlier one planned may be done by now.
+if opening(last_reply):
+    handoff_lines.append(f"**Last reply**: {opening(last_reply)}")
+
+def days_before_the_end(when):
+    try:
+        return (datetime.fromisoformat(stamp.replace('Z', '+00:00')) - datetime.fromisoformat(when.replace('Z', '+00:00'))).days
+    except ValueError:
+        return 0
+
+# Open work: the open entries of the task list, and what the last reply names as open.
+# A long session keeps entries nobody has touched for weeks; those tell nothing about its end.
+pending = [short(subject) for subject, state, when in tasks.values()
+           if state in ('pending', 'in_progress') and days_before_the_end(when) < 21]
+pending += [c for c, _, _ in extract_statements(last_reply, [(OPEN_WORK_RE, 'next_step', 0)], limit=3, min_words=3)]
 if pending:
-    seen_p = set()
-    handoff_lines.append("**Pending**:")
-    for p in pending:
-        if p[:50] not in seen_p:
-            handoff_lines.append(f"  - {p}")
-            seen_p.add(p[:50])
+    handoff_lines.append(f"**Pending**{f' (6 of {len(pending)})' if len(pending) > 6 else ''}:")
+    handoff_lines += [f"  - {p}" for p in pending[:6]]
 
-# Blockers (errors without resolution)
-blockers = []
-for e in errors_fixes:
-    near = next((m[max(0, m.find(e) - 50):m.find(e) + len(e) + 100] for m in assistant_messages if e in m), e)
-    e_lower = near.lower()   # the fix may stand in the next sentence
-    has_fix = any(w in e_lower for w in ['fixed', 'resolved', 'solved', 'workaround',
-                                          'düzelttik', 'çözdük', 'giderdik'])
-    if not has_fix:
-        blockers.append(e)
-if blockers:
-    handoff_lines.append("**Blockers**:")
-    for b in blockers[:3]:
-        handoff_lines.append(f"  - {b}")
+# The session ended with this question, so nobody has answered it
+question = closing_question(last_reply)
+if question:
+    handoff_lines.append(f"**Open question**: {short(question, 300)}")
 
 # Active files (last 5 modified)
 if files_modified:
@@ -912,7 +886,6 @@ try:
         '## File Conventions': ('general', 1.1),
         '## Infrastructure': ('infra', 1.5),
         '## Content Decisions': ('content_decision', 1.3),
-        '## Identity Corrections': ('correction', 2.0),
     }
     micro_texts = []
     micro_meta = []
@@ -975,7 +948,6 @@ try:
         prefix_map = {'decision': 'Decision', 'error_fix': 'Error Fix',
                       'learning': 'Learning', 'progress': 'Progress',
                       'infra': 'Infrastructure', 'content_decision': 'Content Decision',
-                      'correction': 'Identity Correction',
                       'general': section_hdr.lstrip('# ')}
         for bullet in bullets[:5]:
             if not is_actionable(bullet):

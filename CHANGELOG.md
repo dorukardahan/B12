@@ -2,6 +2,24 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- The note a new session starts with (sprint handoff) says what the user asked last, how the last reply opens, what is open, and which question was left unanswered. Open work now comes from the task list of the agent and from what the last reply names as open. Before, it came from common words such as "remaining", "kalan" and "sonra" in the last ten replies: on 117 real sessions 18% of those entries were open work, the others were finished or no work at all.
+- The cross-project line of the start text shows topics this project shares with others, the most frequent first. It used to show the first eight topics of the alphabet.
+
+### Fixed
+- In Claude Code the session summary, the handoff and the notes for a compaction contain what the user typed. The hooks looked for transcript lines of the type `human`, but Claude Code writes `user`, so every summary said "0 user messages". Tool results, notifications, loaded skills and messages of other agents, which have the same type, are left out.
+- After a compaction a session gets its own notes. With two sessions at work it could get those of the other one.
+- Searches are logged with their real number of results. The hook read a field Claude Code does not send, so every search counted as empty and each session began with the alarm "100% of searches return no results". Entries of the former version count as unknown.
+- The summary Claude Code writes for a compaction is no longer stored in pieces as the words of an unknown subagent.
+- Tags given as the JSON text of a list are stored as tags. The server repairs older rows of this kind when it starts; no search for one of their tags found them.
+
+### Removed
+- "Completed" and "Blockers" in the handoff: they showed the first decisions and errors of the session, not its end. None of the 11 blockers in 117 real sessions was one.
+- Two alarms that were wrong by design: missing project tags, which a hook adds by itself, and "refined" searches, which counted every second search of a session.
+- The extraction of corrections from the messages of the user at the end of a session. It never ran in Claude Code, and on 9,000 real messages all four matches were wrong.
+
 ## [v11.86.2] — 2026-12-26
 
 `memory_search` keeps its full results after many memories were hidden.

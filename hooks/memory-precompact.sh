@@ -37,7 +37,7 @@ import sys, json, os, re
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-                             summary_filter, clip, extract_statements, leading_sentences)
+                             summary_filter, clip, extract_statements, leading_sentences, typed_text)
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -82,14 +82,9 @@ try:
             obj = json.loads(line)
             msg_type = obj.get('type', '')
 
-            if msg_type == 'human':
-                content = obj.get('message', {}).get('content', '')
-                if isinstance(content, str) and content.strip():
-                    user_messages.append(content[:300])
-                elif isinstance(content, list):
-                    for block in content:
-                        if isinstance(block, dict) and block.get('type') == 'text':
-                            user_messages.append(block['text'][:300])
+            typed = typed_text(obj)
+            if typed:
+                user_messages.append(' '.join(typed.split())[:300])
 
             elif msg_type == 'assistant':
                 content = obj.get('message', {}).get('content', [])

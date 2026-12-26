@@ -401,6 +401,10 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
             SELECT RAISE(ABORT, 'B12: metadata must be valid JSON');
         END
     """)
+    # No search for a tag finds a row that holds the JSON text of a list
+    for row in db.execute("SELECT id, tags FROM memories WHERE tags LIKE '[%'").fetchall():
+        if _normalize_tags(row[1]) != row[1]:
+            db.execute("UPDATE memories SET tags = ? WHERE id = ?", (_normalize_tags(row[1]), row[0]))
     db.commit()
 
 
@@ -961,7 +965,15 @@ def compute_content_hash(content: str) -> str:
 
 def _normalize_tags(tags) -> str:
     if tags is None: return ""
-    if isinstance(tags, list): return ",".join(t.strip() for t in tags if t)
+    if isinstance(tags, str) and tags.lstrip().startswith("["):
+        # The JSON text of a list, which a former tag hook joined with more tags: '["a", "b"],proj:x'
+        text = tags.lstrip()
+        try:
+            listed, end = json.JSONDecoder().raw_decode(text)
+        except ValueError:
+            return tags
+        tags = listed + text[end:].split(",")
+    if isinstance(tags, list): return ",".join(dict.fromkeys(t for t in (str(t).strip() for t in tags) if t))
     return str(tags)
 
 

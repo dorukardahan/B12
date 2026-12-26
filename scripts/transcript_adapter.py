@@ -4,15 +4,19 @@ B12 Transcript Adapter — Unified parser for Claude Code and Codex CLI transcri
 Normalizes both formats into a common structure so session-end processing
 can work identically across platforms.
 
-Claude Code format: JSONL with {type: "human"|"assistant", message: {content: [...]}}
+Claude Code format: JSONL with {type: "user"|"assistant", message: {content: [...]}}
 Codex CLI format:   JSONL with {type: "response_item"|"event_msg", payload: {...}}
 """
 
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Optional
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from shared_patterns import typed_text  # noqa: E402
 
 
 @dataclass
@@ -181,18 +185,9 @@ def _parse_claude(path: str, tail_lines: int = 0) -> tuple:
             continue
 
         if msg_type in ('human', 'user'):
-            msg = Message(role="user", timestamp=obj.get('timestamp', ''))
-            content = obj.get('message', {}).get('content', '')
-            if isinstance(content, str):
-                msg.content = content
-            elif isinstance(content, list):
-                texts = []
-                for block in content:
-                    if isinstance(block, dict) and block.get('type') == 'text':
-                        texts.append(block['text'])
-                msg.content = '\n'.join(texts)
-            if msg.content.strip():
-                messages.append(msg)
+            text = typed_text(obj)
+            if text:
+                messages.append(Message(role="user", timestamp=obj.get('timestamp', ''), content=text))
 
         elif msg_type == 'assistant':
             msg = Message(role="assistant", timestamp=obj.get('timestamp', ''))

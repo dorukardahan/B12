@@ -749,7 +749,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full notes.
   subagent responses (Agent tool, `/batch`, Explore/Plan/general-purpose)
   as candidate memories before they vanish from parent context. Tags
   with `[subagent:<type>]` prefix so future retrieval can distinguish
-  who said what. Caps at 4 candidates per subagent return.
+  who said what. Caps at 4 candidates per subagent return. Claude Code's
+  own helpers, which have no type, are not stored.
 - **`Stop` hook** (`memory-turn-end.sh`) — scans the assistant's
   end-of-turn response text for decision / learning / error / preference
   / correction patterns and queues matches into the existing

@@ -119,14 +119,14 @@ On `startup` or `resume`:
 1. Detects setup context (personal vs work) from path patterns
 2. Loads `user-profile.md` if recently updated (within 7 days)
 3. Loads `{project}-latest.md` session summary (or global fallback)
-4. Loads cross-project topic hints from consolidation index
+4. Loads cross-project topic hints from the consolidation index: the topics (hand-written tags) this project shares with others, the most frequent first
 5. Loads feedback digest alerts (if recent)
 6. Pre-fetches project-relevant + universal memories via FTS5 + tag queries
 7. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
 8. Outputs as `additionalContext` JSON
 
 On `compact`:
-1. Checks `memory-staging/` for pre-compaction summaries
+1. Checks `memory-staging/` for the pre-compaction summary of this session
 2. Loads Working Memory (active/modified files, search patterns)
 3. If staged context found: injects summary + Working Memory
 4. If not: falls back to user profile + last session + scope reminder
@@ -166,7 +166,7 @@ Process:
 1. Intercepts `mcp__B12__memory_store` calls
 2. Derives project name from CWD
 3. Detects setup context (personal/work)
-4. Puts all tags into `metadata.tags`, the only place where the server reads them, and adds `proj:<name>` and `user:<setup>` if missing
+4. Puts all tags into `metadata.tags`, the only place where the server reads them, and adds `proj:<name>` and `user:<setup>` if missing. A list, a comma-separated text and the JSON text of a list all work; the server repairs older rows that hold such JSON text when it starts
 5. Returns modified tool input
 
 ### PreCompact hook (v2)
@@ -174,7 +174,7 @@ Process:
 **Purpose**: Capture comprehensive context before it's lost to compaction.
 
 Process:
-1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions)
+1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions). The requests of the user come from `shared_patterns.typed_text()`: Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, and only typed text counts
 2. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), and ranks it by category (decisions > errors > learnings, preferences > general)
 3. Extracts within token budget (~8000 chars)
 4. Writes structured summary to `memory-staging/precompact-{session_id}.txt`
@@ -188,14 +188,16 @@ Process:
 **Purpose**: Extract a comprehensive session summary and persist micro-memories.
 
 Process:
-1. Parses the transcript JSONL file
+1. Parses the transcript JSONL file; what the user typed comes from `typed_text()`, as in the PreCompact hook
 2. Extracts structured categories in whole sentences: decisions, errors/fixes, learnings, preferences
 3. Scores items by category-specific heuristics
-4. Writes to `{project}-latest.md` (overwritten each session)
+4. Writes to `{project}-latest.md` (overwritten each session) and `{project}-handoff.md`, the note the next session starts with
 5. Appends to `{project}-history.md` (rolling, separated by `<!-- SESSION_BREAK -->`)
 6. Logs session metadata to `sessions.jsonl`
 7. Generates embeddings for micro-memories in background
 8. Uses write-time semantic merge (if available) to deduplicate
+
+**Handoff note**: the last three requests of the user, how the last reply opens, open work, and the question the session ended with. Open work is what the task list of the agent says (entries that are not done and changed in the last three weeks) and what the last reply names as open ("Next steps:", "Kalan işler:"). Earlier replies are not read for it, because what they planned is usually done by the end. On 117 real sessions the former list, made from words such as "remaining" and "sonra" in the last ten replies, was right in 18% of its entries.
 
 **Background embedding**: A Python subprocess generates embeddings after the main hook completes. Uses WAL mode + busy_timeout for safe concurrent DB access.
 
@@ -244,7 +246,7 @@ split by `memory_type`, and excludes secret-suppressed rows; full design in
 
 ### PostToolUse hooks
 
-**Feedback hook** (v3): Logs every memory store/search/update/quality call to `feedback.jsonl`. Tracks: action, query text, result count, session sequence number, scope compliance. Used by the weekly feedback digest.
+**Feedback hook** (v3): Logs every memory store/search/update/quality call to `feedback.jsonl`. Tracks: action, query text, result count, session sequence number, scope compliance. A search whose answer the host does not send is logged without a count and does not enter the rate of empty searches. Used by the weekly feedback digest.
 
 <a id="whole-statements"></a>**Whole statements** (`shared_patterns.extract_statements()`): the capture patterns match on a word such as "because", "since", "yerine" or "çünkü". A match therefore begins wherever that word stands, and the hooks used to store the match itself or a fixed window around it: on a sample of real sessions 91% of the captures were half sentences. Now a pattern only picks a sentence.
 
@@ -252,7 +254,7 @@ split by `memory_type`, and excludes secret-suppressed rows; full design in
 - A sentence counts when it starts and ends like one and leaves no quote or bracket open. At the edge of a paragraph or list item it may also start in lower case (`npm`, `iOS`) or lack the period, unless a code block touches it there.
 - A sentence that points at the one before it ("This ...", "Bu yüzden ...") is stored together with it, or not at all when nothing stands before it. A heading or a line that ends in a colon is stored with the list under it when the whole list fits.
 - Questions, the agent's next steps ("I'll ...", "Şimdi ...") and statements over 450 characters are left out.
-- The `Stop` and `SubagentStop` hooks fill their few slots from the end of the reply, where the conclusion stands.
+- The `Stop` and `SubagentStop` hooks fill their few slots from the end of the reply, where the conclusion stands. A subagent without a type is one of Claude Code's own helpers, for example the one that writes the summary of a compaction, and is not stored.
 
 The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, `codex_session_end.py` and the Grok hooks all use it. Not covered: the OpenCode plugin has its own TypeScript extraction and still stores the match, and the rows for changed rule files and goals are raw excerpts of a fixed length. A whole statement carries `"whole": true` in its metadata. The prompt hook does not show an automatic capture that opens in lower case without this mark, because older captures were often half a sentence.
 

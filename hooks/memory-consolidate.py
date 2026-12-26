@@ -28,6 +28,7 @@ if sys.version_info < (3, 11):
     sys.exit(2)
 
 import os
+import re
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -91,13 +92,17 @@ def get_project_tag(mem):
         return ''
 
 
+# Tags that say what kind of row it is or where it comes from, not what it is about
+_NO_TOPIC_RE = re.compile(r'.*:.*|\d[\d.-]*|checkpoint|precompact-save|session[-_]summary|critical|universal')
+
+
 def build_cross_project_index(memories):
-    """Build topic->projects mapping using scope-aware tag namespaces."""
+    """Build topic->projects mapping from the tags that name a topic."""
     project_topics = defaultdict(lambda: defaultdict(int))
+    types = {m.get('memory_type') for m in memories}
 
     for mem in memories:
         tags = [t.strip() for t in (mem.get('tags') or '').split(',') if t.strip()]
-        content = mem.get('content', '')
 
         projects = set()
         for tag in tags:
@@ -118,19 +123,7 @@ def build_cross_project_index(memories):
         if not projects:
             continue
 
-        topics = set()
-        for tag in tags:
-            if not tag.startswith(('proj:', 'user:')):
-                topics.add(tag)
-
-        snippet = content[:300].lower()
-        for keyword in ['docker', 'git', 'ssh', 'python', 'typescript', 'react',
-                       'api', 'database', 'sqlite', 'mcp', 'hook', 'memory',
-                       'deploy', 'test', 'auth', 'ci/cd', 'nginx', 'redis',
-                       'plugin', 'config', 'migration', 'performance', 'security']:
-            if keyword in snippet:
-                topics.add(keyword)
-
+        topics = {tag.lower() for tag in tags if tag not in types and not _NO_TOPIC_RE.fullmatch(tag)}
         for project in projects:
             for topic in topics:
                 project_topics[topic][project] += 1

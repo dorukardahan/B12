@@ -34,7 +34,8 @@ fi
 # So all tags go there, with the scope tags that are missing. updatedInput replaces the
 # whole tool_input. Nothing is printed for a complete call, or when metadata is not an object.
 echo "$INPUT" | jq --arg proj "proj:${PROJECT_NAME}" --arg user "user:${SETUP}" '
-  def list: (if type == "array" then map(tostring) elif type == "string" then split(",") else [] end)
+  def list: (if type == "string" and test("^\\s*\\[") then (fromjson? // .) else . end)
+    | (if type == "array" then map(tostring) elif type == "string" then split(",") else [] end)
     | map(gsub("^\\s+|\\s+$"; "") | select(. != ""));
   .tool_input as $in | ($in.metadata // {}) as $meta | select($meta | type == "object")
   | (($meta.tags | list) + ($in.tags | list)) as $have
