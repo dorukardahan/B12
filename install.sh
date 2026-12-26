@@ -667,7 +667,7 @@ with open(template_path, 'r') as f:
 # memory-*.sh hook.
 _LEGACY_B12 = re.compile(r"/\.claude[^/]*/hooks/(memory-[A-Za-z0-9_-]+\.(?:sh|py))\b")
 # Hooks the template registered in the past and no longer does.
-_RETIRED_B12_HOOKS = {'memory-consolidate.py', 'memory-upgrade.sh'}
+_RETIRED_B12_HOOKS = {'memory-consolidate.py', 'memory-upgrade.sh', 'memory-tool-failure.sh'}
 
 def _template_hook_names(template):
     names = set()

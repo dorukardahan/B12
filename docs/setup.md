@@ -384,7 +384,7 @@ launchctl load ~/Library/LaunchAgents/com.b12.graph-enrich.plist
 ```bash
 # In a Claude Code session
 /hooks
-# Should show [User] tagged hooks for all 13 events
+# Should show [User] tagged hooks for all 12 events
 ```
 
 ### Check session summaries
@@ -656,7 +656,7 @@ Each platform-specific flag performs the same minimal contract:
 | `/mcp` verification | ✓ | ✓ | Cline panel | Host-specific UI |
 
 Claude Code remains the most automated surface because it ships the
-richest hook event taxonomy (13 events). Codex caught up in 0.130 with
+richest hook event taxonomy (B12 uses 12 events). Codex caught up in 0.130 with
 formal hooks. Other platforms rely on the model reading the
 B12-MEMORY-START instructions block to invoke MCP tools at the right
 moments.

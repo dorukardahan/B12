@@ -389,7 +389,6 @@ B12/
 │   ├── memory-checkpoint.sh        #   PostToolUse — mid-session memory capture (rate-limited)
 │   ├── memory-instructions-loaded.sh # InstructionsLoaded — CLAUDE.md / rules load telemetry
 │   ├── memory-file-changed.sh      #   FileChanged — capture user edits to CLAUDE.md/MEMORY.md
-│   ├── memory-tool-failure.sh      #   PostToolUseFailure — capture tool errors as memories
 │   ├── memory-turn-end.sh          #   Stop — end-of-turn response scan
 │   ├── memory-prompt-expansion.sh  #   UserPromptExpansion — /goal lifecycle + slash log
 │   ├── memory-subagent-stop.sh     #   SubagentStop — capture subagent findings
@@ -750,6 +749,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full notes.
 - **`PostToolUseFailure` hook** (`memory-tool-failure.sh`) — records
   failed tool calls (Bash, Edit, Write, WebFetch, MCP) as high-importance
   error memories. Skips noise sources (Read / Glob / Grep failures).
+  Removed after v11.86.0: raw command output is not a memory.
 
 ### v11.7 (2026-03-03) — Tier 3: Stemming, Health Report, Gemini Hooks, MCP Resources
 
