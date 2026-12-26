@@ -127,7 +127,8 @@ except Exception as e:
         ef.write(f"[{__import__('datetime').datetime.now().isoformat()}] PreCompact error: {e}\n")
         ef.write(traceback.format_exc() + "\n")
 
-# Sort by priority (highest first), dedup, take top items within token budget
+# Sort by priority (highest first, the latest first among equals), dedup, take top items within token budget
+scored_items.reverse()
 scored_items.sort(key=lambda x: -x[0])
 
 # Dedup by first 80 chars

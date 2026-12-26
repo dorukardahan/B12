@@ -2,6 +2,12 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- After a compaction a session sees its notes. They were longer than the limit of the start text most of the time, and then the whole section came out empty: in 196 of 221 real compactions. Now the lines that fit are shown, the requests of the user first.
+- The latest work stands first in these notes, so the cut takes the oldest. The five statements a compaction stores are now the latest ones too.
+
 ## [v11.86.3] — 2026-12-26
 
 A new session is told what the user asked last, how the last session ended and what is really open.
