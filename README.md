@@ -609,6 +609,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.87.0 (2026-12-27)
+
+- Codex sessions get their notes back after a compaction too, and in Claude Code these notes are as new as the compaction. A starting session no longer kills the background work of others, and version 2 of the MCP SDK works. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.86.4 (2026-12-26)
 
 - After a compaction a session gets its own notes back: your last requests, how the last reply opens, open work and its question. Most of the time this section was empty. See [CHANGELOG.md](CHANGELOG.md) for details.
