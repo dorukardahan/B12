@@ -609,6 +609,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.86.4 (2026-12-26)
+
+- After a compaction a session gets its own notes back: your last requests, how the last reply opens, open work and its question. Most of the time this section was empty. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.86.3 (2026-12-26)
 
 - A new session is told what you asked last, how the last session ended and what is really open. The false alarms about empty searches are gone, and a password in Markdown or JSON is redacted. See [CHANGELOG.md](CHANGELOG.md) for details.

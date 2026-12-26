@@ -2,7 +2,9 @@
 
 All notable changes to B12 are documented in this file.
 
-## [Unreleased]
+## [v11.86.4] — 2026-12-26
+
+After a compaction a session gets its own notes back, and they hold what still holds then.
 
 ### Changed
 - After a compaction a session gets notes that still hold: the last ten requests of the user, how the last reply opens, the work it names as open, and its question. The openings of earlier replies and the extracted statements are gone from the text. Read after 40 real compactions, one in five and one in six of them were out of date ("the tests are running").
