@@ -242,9 +242,11 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
         except json.JSONDecodeError:
             continue
 
+        payload = obj.get('payload') if isinstance(obj, dict) else None
+        if not isinstance(payload, dict):   # an odd line costs only itself
+            continue
         entry_type = obj.get('type', '')
         timestamp = obj.get('timestamp', '')
-        payload = obj.get('payload', {})
 
         if entry_type == 'session_meta':
             info.session_id = payload.get('id', '')
@@ -260,7 +262,7 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
             git = obj.get('git') or payload.get('git') or {}
             if isinstance(git, dict):
                 info.git_branch = str(git.get('branch') or '')
-                info.git_repo_url = str(git.get('repository_url') or '')
+                info.git_repo_url = re.sub(r'^(https?://)[^/@]*@', r'\1', str(git.get('repository_url') or ''))   # no password
                 info.git_commit = str(git.get('commit_hash') or '')
             continue
 
@@ -298,7 +300,7 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
                 texts = []
                 for block in content:
                     if isinstance(block, dict) and block.get('type') == 'output_text':
-                        texts.append(block.get('text', ''))
+                        texts.append(block.get('text') or '')
                 msg.content = '\n'.join(texts)
             if msg.content.strip():
                 messages.append(msg)
@@ -584,7 +586,7 @@ def extract_assistant_texts(messages: list) -> list:
 _MACRO_VERB_RE = re.compile(
     r"(?m)^[ \t>]*"
     r"\[M#(?P<type>[a-zA-Z_][a-zA-Z0-9_-]{0,31})"
-    r"(?::(?P<importance>[123]))?\]\s+(?P<content>[^\n]{4,400})",
+    r"(?::(?P<importance>[123]))?\]\s+(?P<content>[^\n]{4,})",
 )
 _MACRO_TYPE_ALIASES = {
     "dec": "decision", "err": "gotcha", "err_fix": "gotcha", "fix": "gotcha",
@@ -600,7 +602,7 @@ _MACRO_IMPORTANCE = {"1": 1.0, "2": 1.5, "3": 2.0}
 
 
 def extract_macro_verbs(messages: list, max_count: int = 20) -> list:
-    """Scan both sides of the transcript for `[M#<type>] <content>` lines.
+    """Scan both sides of the transcript for `[M#<type>] <content>` lines. In full: scrub them before you cut them.
 
     Returns list of {type, importance, content, source}. Dedupes within a
     session by (type, content[:120]).

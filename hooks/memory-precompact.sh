@@ -25,7 +25,8 @@ PROJECT_NAME=$(basename "$CWD" 2>/dev/null || echo "unknown")
 STAGING_DIR="$B12_BASE/memory-staging"
 mkdir -p "$STAGING_DIR"
 
-# What a subagent finds is stored when it ends (memory-subagent-stop.sh)
+# What a subagent finds is stored when it ends (memory-subagent-stop.sh). Codex has no such hook here; there the
+# findings count that the main session takes over into its replies.
 if [ -n "$(echo "$INPUT" | jq -r '.agent_id // ""')" ]; then
   exit 0
 fi

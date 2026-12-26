@@ -792,10 +792,11 @@ elif [ "$SOURCE" = "compact" ]; then
   STAGED_CONTEXT=""
 
   # The notes come from the transcript as it is now, not from the PreCompact hook: Claude Code may prepare
-  # a compaction half an hour before it happens.
-  _TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // ""' 2>/dev/null)
+  # a compaction half an hour before it happens. The transcript is the one of the main session, not of a subagent.
+  _TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r 'if .agent_id then "" else .transcript_path // "" end' 2>/dev/null)
   if [ -f "$_TRANSCRIPT" ]; then
-    STAGED_CONTEXT=$(PYTHONUTF8=1 python3 "$B12_SCRIPTS/session_note.py" "$_TRANSCRIPT" 2>/dev/null)
+    mkdir -p "$B12_BASE/memory-logs"
+    STAGED_CONTEXT=$(PYTHONUTF8=1 python3 "$B12_SCRIPTS/session_note.py" "$_TRANSCRIPT" 2>>"$B12_BASE/memory-logs/memory-errors.log")
   fi
 
   # Load working memory (active files, modified files, search patterns)

@@ -125,12 +125,12 @@ On `startup` or `resume`:
 8. Outputs as `additionalContext` JSON
 
 On `compact`:
-1. Makes the notes of this session from its transcript (`scripts/session_note.py`): the last ten requests of the user, how the last reply opens, the work it names as open, the question it ends with, and the changed files. This happens here and not in the PreCompact hook, because Claude Code may prepare a compaction long before it happens: in 10 of 222 real ones it did, up to 44 minutes, and 9 of these notes held an old reply
+1. Makes the notes of this session from its transcript (`scripts/session_note.py`): the last ten requests of the user, how the last reply opens, the work it names as open, the question it ends with, and the changed files that still exist. A long request keeps its beginning and its end, where the next step or a condition often stands. This happens here and not in the PreCompact hook, because Claude Code may prepare a compaction long before it happens: in 10 of 222 real ones it did, up to 44 minutes, and 9 of these notes held an old reply
 2. Loads Working Memory (active/modified files, search patterns)
 3. If there are notes: injects them + Working Memory. When they do not fit into the 6000-char cap beside the instructions, whole lines are cut at their end. The most important lines stand first, the latest before older ones
-4. If not: falls back to user profile + last session + scope reminder
+4. If not: only the policy, Working Memory and the pre-fetched memories
 
-`memory-codex-session-start.sh` puts the same notes before the recent memories when Codex has compacted a session.
+`memory-codex-session-start.sh` puts the same notes first when Codex has compacted a session, before a goal and the recent memories, because Codex takes only about 9,000 bytes. When the notes cannot be made, the reason is in `memory-errors.log` or `codex-hook-errors.log`.
 
 **Performance**: Uses `jq` for JSON (no Python startup), `printf '%b'` for POSIX portability, direct SQLite queries for pre-fetch (no embedding model needed). The notes of a transcript of 173 MB take 0.4 seconds.
 
@@ -178,10 +178,10 @@ Process:
 1. Reads the replies in the last 3000 lines of the transcript
 2. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), and ranks them by category (decisions > errors > learnings, preferences)
 3. Stores the latest five as memories. They are not shown after the compaction: read after 40 real ones, one in six was out of date, and so was one in five of the openings of earlier replies that stood there before
-4. Leaves a subagent to the `SubagentStop` hook
+4. Skips a subagent. Claude Code has the `SubagentStop` hook for it; in Codex only what the main session takes over into its replies is stored
 5. Logs errors to `memory-logs/memory-errors.log`
 
-**Reading a transcript** (`scripts/session_note.py`): `read_transcript()` gives the last 3000 lines in full, and from the lines before them only what the user typed (after a long run the last request lies there). `typed_text()` and `reply_blocks()` tell the words of the user and of the agent from everything else. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies. Codex writes `AGENTS.md`, the environment and loaded skills as messages of the user and names the kind of each part beside it. Typed text is scrubbed before it is cut, because half a key looks like no key any more. The PreCompact and SessionEnd hooks, the notes and `transcript_adapter.py` all use these functions.
+**Reading a transcript** (`scripts/session_note.py`): `read_transcript()` gives the last 3000 lines in full, and from the lines before them only what the user typed (after a long run the last request lies there). `typed_text()` and `reply_blocks()` tell the words of the user and of the agent from everything else. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies. Codex writes `AGENTS.md`, the environment and loaded skills as messages of the user and names the kind of each part beside it, puts an answer to a question of the agent into JSON, and with a model of another provider writes the summary of a compaction like a reply. Typed text is scrubbed before it is cut, because half a key looks like no key any more. The PreCompact and SessionEnd hooks, the notes and `transcript_adapter.py` all use these functions.
 
 ### SessionEnd hook (v5)
 

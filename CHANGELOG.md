@@ -8,9 +8,15 @@ All notable changes to B12 are documented in this file.
 - B12 runs with version 2 of the MCP Python SDK as well as with version 1, on its own and through the shared daemon. CI starts both.
 - Codex sessions get their notes back after a compaction too: your last requests, how the last reply opens, open work and its question. The start hook of Codex never looked for them, and the PreCompact hook could not read Codex transcripts, so it stored nothing from them either.
 
+### Changed
+- In the notes after a compaction and in the handoff a long request keeps its beginning and its end. The next step or a condition often stands at the end, and it was cut off.
+- The notes say that older requests may be done, and they leave out files that were deleted again.
+
 ### Fixed
 - The notes after a compaction are as new as the compaction. Claude Code may prepare one long before it happens (in 10 of 222 real cases, up to 44 minutes), and the notes were made at the preparation. In 9 of these 10 the "last reply" was an old one.
-- The summary of a Codex session no longer lists loaded skills as your messages, and it names the changed files again. Your answer to a question of the agent stands before the question. A pasted key is removed before the message is cut to a line.
+- The summary of a Codex session no longer lists loaded skills and picture tags as your messages, shows your answers beside their questions, and names the changed files again. An odd line in the transcript no longer costs the whole summary.
+- Codex sessions: a pasted key is removed before the message is cut to a line, and the address of a repository is stored without the password in it.
+- When the notes cannot be made, a log says why. The log of the Codex hooks never got a line, and the health check did not look for the module.
 - A session start no longer kills the work of other sessions. It cleared away every memory hook without a parent process, and a hook that works in the background looks just like that: in a test, 18 of 60 log entries were lost. Now only hooks that hang for ten minutes or more are ended.
 
 ## [v11.86.4] — 2026-12-26

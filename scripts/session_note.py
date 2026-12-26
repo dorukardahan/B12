@@ -10,6 +10,7 @@ Run with the path of a transcript, this module prints the notes a session gets b
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections import deque
@@ -32,14 +33,21 @@ def scrub(text: str) -> str:
 
 # What Codex writes in the name of the user. Newer versions name the kind of each part, the typed one "user.text".
 _CODEX_ADDS_RE = re.compile(r'\s*(?:# AGENTS\.md instructions|<(?:environment_context|user_instructions|permissions|app-context|skill|turn_aborted|subagent_notification)\b)')
+_CODEX_MARKS_RE = re.compile(r'</?image\b[^<>]*>|\[(\$[\w:-]+)\]\([^)\s]*\)')   # a picture, or a skill with the path to its file
 _CODEX_FILES_RE = re.compile(r'\A\s*# Files (?:mentioned|pasted) by the user:.*?^## My request[^\n]*:\s*', re.DOTALL | re.MULTILINE)
 
 
 def _answers(text: str) -> str:
-    """What the user answered to questions of the agent. The answers stand first: a long question would push them out of the line."""
+    """What the user answered to questions of the agent. Each answer stands before its question, which may be long."""
     try:
-        asked = json.loads(text[text.index('>') + 1:text.rindex('<')])
-        return f"{'; '.join(str(a['answer']) for a in asked)} (asked: {' / '.join(str(a['question']) for a in asked)})"
+        said = []
+        for each in json.loads(text[text.index('>') + 1:text.rindex('<')]):
+            if each['answer'] is None:
+                continue
+            question = str(each['question'])
+            asking = [s for s in _sentences(question) if s.rstrip().endswith('?')]
+            said.append(f"{each['answer']} (asked: {both_ends(asking[-1] if asking else question, 100)})")
+        return '; '.join(said)
     except (ValueError, KeyError, TypeError):
         return text
 
@@ -51,7 +59,9 @@ def _from_codex(entry: dict) -> dict:
         return {}
     done = item.get('item') if item.get('type') == 'item_completed' else None
     if isinstance(done, dict) and done.get('type') == 'FileChange' and done.get('status') == 'completed' and isinstance(done.get('changes'), dict):
-        return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Edit', 'input': {'file_path': path}} for path in done['changes']]}}
+        return {'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'name': 'Edit', 'input': {'file_path': isinstance(change, dict) and change.get('move_path') or path}}
+            for path, change in done['changes'].items()]}}
     if item.get('type') != 'message' or item.get('role') not in ('user', 'assistant') or not isinstance(item.get('content'), list):
         return {}
     meta = item.get('internal_chat_message_metadata_passthrough')
@@ -64,7 +74,7 @@ def _from_codex(entry: dict) -> dict:
         if item['role'] == 'user':
             if (kinds[n] != 'user.text') if isinstance(kinds, list) and n < len(kinds) else _CODEX_ADDS_RE.match(text):
                 continue
-            text = _CODEX_FILES_RE.sub('', re.sub(r'<image\b[^>]*>\s*(?:</image>)?', '', text))
+            text = _CODEX_FILES_RE.sub('', _CODEX_MARKS_RE.sub(lambda m: m[1] or '', text))
             if text.lstrip().startswith('<send_user_message_question_reply>'):
                 text = _answers(text)
         parts.append({'type': 'text', 'text': text})
@@ -183,6 +193,16 @@ def shorten(text: str, limit: int) -> str:
     return text[:space if space > 0 else limit] + ' …'
 
 
+def both_ends(text: str, limit: int) -> str:
+    """Like shorten(), but the end stays too: the next step or a condition often stands there."""
+    text = ' '.join(text.split())
+    if len(text) <= limit:
+        return text
+    end = len(text) - limit // 3
+    space = text.find(' ', end, end + 40)
+    return shorten(text, limit * 2 // 3) + ' ' + text[space + 1 if space > 0 else end:]
+
+
 _LONG_QUERY_RE = re.compile(r'(https?://[^\s?]+\?)[!-~]{30,}')
 _NO_SPACES_RE = re.compile('[\u3040-\u9fff\uac00-\ud7af]')   # Japanese, Chinese, Korean
 
@@ -197,9 +217,9 @@ def last_requests(typed: list, waiting: int, count: int, limit: int) -> list:
         if n >= max(waiting, 1) and len(text.split()) == 1 and len(text) <= (3 if _NO_SPACES_RE.search(text) else 8):
             continue
         text = _LONG_QUERY_RE.sub(r'\1…', text)
-        line = shorten(text, limit)
+        line = both_ends(text, limit)
         if line not in asked:
-            asked[line] = (line if asked else shorten(text, 400)) + (' (no reply yet)' if n < waiting else '')
+            asked[line] = (line if asked else both_ends(text, 400)) + (' (no reply yet)' if n < waiting else '')
         if len(asked) == count:
             break
     return list(asked.values())
@@ -414,7 +434,7 @@ def notes(path: str) -> str:
     typed, waiting, last_reply, files = [], 0, '', set()
     for entry, recent in read_transcript(path):
         try:
-            text = ' '.join(scrub(typed_text(entry)).split())[:1000]
+            text = both_ends(scrub(typed_text(entry)), 1000)
             if text:
                 typed.append(text)
                 waiting += recent   # whether an earlier one got a reply is not known
@@ -425,16 +445,16 @@ def notes(path: str) -> str:
                     files.add(str(block['input']['file_path']))
         except (KeyError, TypeError, AttributeError, ValueError):   # an odd line
             continue
-    last_reply = scrub(last_reply)
+    last_reply, files = scrub(last_reply), sorted(filter(os.path.exists, files))   # what is deleted again needs no line
     stand, question = opening(last_reply, 600), closing_question(last_reply)
     lines = []
     if typed:
-        lines += ['USER REQUESTS: (latest first)', *(f'  - {t}' for t in last_requests(typed, waiting, 10, 200)), '']
+        lines += ['USER REQUESTS: (latest first, the older ones may be done)', *(f'  - {t}' for t in last_requests(typed, waiting, 10, 200)), '']
     lines += [f'LAST REPLY (its opening): {stand}'] if stand else []
     lines += [f'OPEN WORK: {work}' for work in open_work(last_reply) if work not in stand]
     lines += [f'QUESTION TO THE USER: {shorten(question, 300)}'] if question else []
     if files:
-        lines += ['', 'FILES MODIFIED:', *(f'  - {f}' for f in sorted(files)[:20])]
+        lines += ['', 'FILES MODIFIED:', *(f'  - {f}' for f in files[:20])]
     return scrub('\n'.join(lines)).strip('\n')
 
 

@@ -61,7 +61,7 @@ me with a PR if any cell drifts.
   memory service (cloud-side data breach, retention policy changes,
   vendor exit) is structurally absent.
 - **Hooks and lifecycle automation in Claude Code**. Session-end micro-extraction,
-  pre-compact transcript staging, working-memory restore, classifier
+  notes and stored decisions at a compaction, working-memory restore, classifier
   tagging — none of the alternatives ship hook-level integration.
 - **MIT license + local DB = no vendor lock-in.** You can read your
   memories in `sqlite3` from any language, any host.

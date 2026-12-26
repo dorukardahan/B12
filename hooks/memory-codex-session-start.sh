@@ -28,6 +28,7 @@
   LOG_DIR="$B12_BASE/memory-logs"
   ERR_LOG="$LOG_DIR/codex-hook-errors.log"
   mkdir -p "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
+  exec 2>>"$ERR_LOG"
 
   # Source spillover helper.
   SPILL="$B12_HOOK_DIR_LOCAL/_b12_codex_spillover.sh"
@@ -51,9 +52,10 @@
   ACTIVE_GOAL_FILE="$STATE_DIR/active-codex-goal-${SID}.txt"
 
   # Compose body. Sections (in priority order):
-  #   1. Active /goal (if any) — first because it shapes everything else.
-  #   1b. After a compaction: the notes of this session, made from its
-  #      transcript as in Claude Code (scripts/session_note.py).
+  #   0. After a compaction: the notes of this session, made from its
+  #      transcript as in Claude Code (scripts/session_note.py). They stand
+  #      before the goal, because a long goal would push them over the cap.
+  #   1. Active /goal (if any) — early because it shapes everything else.
   #   2. Top-K recent memories for this project (FTS query via the
   #      shared MCP daemon would be heavier; we use a fast SQLite
   #      grep for the session-start emission and let the model pull
@@ -61,19 +63,19 @@
   #   3. Cross-project highlights (latest 3 decisions / learnings).
   BODY=""
 
-  if [ -f "$ACTIVE_GOAL_FILE" ]; then
-    GOAL_BODY=$(cat "$ACTIVE_GOAL_FILE" 2>/dev/null)
-    BODY="${BODY}🎯 Active /goal (Codex session $SID):
-${GOAL_BODY}
+  if [ "$SOURCE" = "compact" ] && [ -f "$TRANSCRIPT" ]; then
+    NOTES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/session_note.py" "$TRANSCRIPT")
+    [ -n "$NOTES" ] && BODY="${BODY}🗒 Where this session stood before the compaction:
+${NOTES}
 
 ---
 "
   fi
 
-  if [ "$SOURCE" = "compact" ] && [ -f "$TRANSCRIPT" ]; then
-    NOTES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/session_note.py" "$TRANSCRIPT" 2>/dev/null)
-    [ -n "$NOTES" ] && BODY="${BODY}🗒 Where this session stood before the compaction:
-${NOTES}
+  if [ -f "$ACTIVE_GOAL_FILE" ]; then
+    GOAL_BODY=$(cat "$ACTIVE_GOAL_FILE" 2>/dev/null)
+    BODY="${BODY}🎯 Active /goal (Codex session $SID):
+${GOAL_BODY}
 
 ---
 "
@@ -216,5 +218,5 @@ print(json.dumps({
 }))
 PYEOF
 
-} 2>>"${ERR_LOG:-/dev/null}" || true
+} 2>/dev/null || true
 exit 0

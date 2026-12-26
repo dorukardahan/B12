@@ -6,6 +6,8 @@ only lines in the form of Claude Code, the second one never looked for notes.
 from __future__ import annotations
 
 import json
+import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -38,13 +40,20 @@ SKILL = "<skill>\n<name>review</name>\nRead the diff first.\n</skill>"
     (message("user", RULES, PLACE, kinds=["agents_md.instructions", "environments.environment_context"]), ""),
     (message("user", SKILL, kinds=["skills.selected_skill_instructions"]), ""),
     (message("user", PLACE, "Test the parser.", kinds=["environments.environment_context", "user.text"]), "Test the parser."),
+    (typed('<image name=[Image #1] path="a.png">', "</image>", "Use this one."), "Use this one."),
     (typed('<image name=[Image #1] path="a.png">\n</image>\nUse this one.'), "Use this one."),
     (typed("\n# Files mentioned by the user:\n\n## a.png: /w/a.png\nImage attachment: true\n\n## My request:\nWhy is this red?"), "Why is this red?"),
-    # Answers to questions of the agent: they stand first, a long question would push them out of the line
-    (typed(ASKED % '[{"questionItemId": "1", "question": "Which disk?", "answer": "The new one"}]'), "The new one (asked: Which disk?)"),
-    (typed(ASKED % '[{"question": "Which disk?", "answer": "The new one"}, {"question": "When?", "answer": "Now"}]'), "The new one; Now (asked: Which disk? / When?)"),
+    (typed("Read it with [$review](/w/skills/review/SKILL.md) and [the guide](/w/guide.md)."), "Read it with $review and [the guide](/w/guide.md)."),
+    # Answers to questions of the agent: each stands before its question, a long one would push it out of the line
+    (typed(ASKED % '[{"questionItemId": "1", "question": "The old disk is full. Which disk do you want? Do not send a key.", "answer": "The new one"}]'), "The new one (asked: Which disk do you want?)"),
+    (typed(ASKED % '[{"question": "Which disk?", "answer": "The new one"}, {"question": "Name the day.", "answer": "Now"}]'), "The new one (asked: Which disk?); Now (asked: Name the day.)"),
+    (typed(ASKED % ('[{"question": "Is it' + " right" * 90 + '?", "answer": "Yes"}]')), "Yes (asked: Is it" + " right" * 10 + " …" + " right" * 5 + "?)"),
     (typed(ASKED % '[{"question": "Which disk?"'), (ASKED % '[{"question": "Which disk?"').strip()),
+    (typed(ASKED % '[{"question": "Which disk?", "answer": null}, {"question": "Now?", "answer": "Yes"}]'), "Yes (asked: Now?)"),
+    # Only the kind counts where there is one
+    (message("user", "Remember the disk.", kinds=["memories.instructions"]), ""), (typed("<skill> tags are broken, fix the parser."), "<skill> tags are broken, fix the parser."),
     # Older versions do not name the kinds
+    (message("user", "<turn_aborted>\nThe user stopped the turn.\n</turn_aborted>"), ""), (message("user", "<user_instructions>\nUse tabs.\n</user_instructions>"), ""),
     (message("user", RULES), ""), (message("user", PLACE), ""), (message("user", SKILL), ""), (message("user", "Tag the release."), "Tag the release."),
     (message("developer", "Permissions: read only."), ""), (message("assistant", "Done."), ""),
     # The same message once more, as an event
@@ -55,15 +64,15 @@ def test_what_the_user_typed_in_codex(line, text):
     assert sn.typed_text(line) == text
 
 
-def changed(*paths, status="completed"):
-    return {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "FileChange", "id": "x", "status": status, "changes": {p: {"type": "update"} for p in paths}}}}
+def changed(*paths, status="completed", **more):
+    return {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "FileChange", "id": "x", "status": status, "changes": {p: {"type": "update", **more} for p in paths}}}}
 
 
 SESSION = [{"type": "session_meta", "payload": {"id": "c-1", "cwd": "/w/demo"}}, message("user", RULES, PLACE, kinds=["agents_md.instructions", "environments.environment_context"]),
            typed("Test the parser."), message("user", SKILL, kinds=["skills.selected_skill_instructions"]), {"type": "response_item", "payload": {"type": "reasoning", "summary": []}},
-           message("assistant", "We decided to test it on the new disk, because the old one is full."), changed("/w/demo/a.py", "/w/demo/b.py"), changed("/w/demo/no.py", status="declined"), {"type": "compacted", "payload": {"message": ""}},
+           message("assistant", "We decided to test it on the new disk, because the old one is full."), changed(__file__, "/w/demo/deleted-again.py"), changed("/w/demo/old.py", move_path=sn.__file__), changed(sys.executable, status="declined"), {"type": "compacted", "payload": {"message": ""}},
            message("assistant", "All tests are green.\n\nShall I publish it?"), typed("Leave the docs alone.")]
-NOTES = """USER REQUESTS: (latest first)
+NOTES = f"""USER REQUESTS: (latest first, the older ones may be done)
   - Leave the docs alone. (no reply yet)
   - Test the parser.
 
@@ -71,13 +80,21 @@ LAST REPLY (its opening): All tests are green.
 QUESTION TO THE USER: Shall I publish it?
 
 FILES MODIFIED:
-  - /w/demo/a.py
-  - /w/demo/b.py"""
+  - {sn.__file__}
+  - {__file__}"""
 
 
 def _write(tmp_path, lines=SESSION):
     (tmp_path / "rollout.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     return tmp_path / "rollout.jsonl"
+
+
+def _database(env):
+    path = Path(env["HOME"]) / "Library/Application Support/mcp-memory/sqlite_vec.db"
+    path.parent.mkdir(parents=True)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, tags TEXT, memory_type TEXT, updated_at REAL, deleted_at REAL)")
+        db.execute("INSERT INTO memories VALUES (1, 'The backup runs at night.', 'proj:demo', 'decision', 1, NULL)")
 
 
 def _start(hooks_dir, env, source, **payload):
@@ -94,12 +111,38 @@ def test_a_codex_session_gets_its_notes_back(hooks_dir, hook_env, tmp_path):
         assert "Where this session stood" not in _start(hooks_dir, hook_env, source, **more)
 
 
+def test_the_notes_stand_before_what_may_be_cut(hooks_dir, hook_env, tmp_path):
+    """Codex takes about 9,000 bytes. A long goal or old memories must not push the state of the work out."""
+    _database(hook_env)
+    goal = Path(hook_env["B12_DATA_DIR"]) / "state" / "active-codex-goal-c-1.txt"
+    goal.parent.mkdir()
+    goal.write_text("Rebuild the parser.\n" * 600)
+    text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
+    assert text.startswith("🗒 Where this session stood before the compaction:\n" + NOTES) and "Rebuild the parser." in text
+    goal.unlink()
+    text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
+    assert 0 < text.index("QUESTION TO THE USER") < text.index("The backup runs at night.")
+
+
+@pytest.mark.parametrize("hook", ["session-start", "pre-compact"])
+def test_a_broken_reader_leaves_a_trace(hook, hooks_dir, hook_env, tmp_path):
+    """The log of the Codex hooks never got a line: its name was set too late."""
+    broken = tmp_path / "hooks"
+    shutil.copytree(hooks_dir, broken, ignore=shutil.ignore_patterns("scripts"))
+    (broken / "scripts").mkdir()
+    (broken / "scripts" / "session_note.py").write_text("raise RuntimeError('no reader')\n")
+    r = subprocess.run(["bash", str(broken / f"memory-codex-{hook}.sh")], env={**hook_env, "B12_HOOK_DIR": str(broken)}, capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"session_id": "c-1", "cwd": "/w/demo", "source": "compact", "transcript_path": str(_write(tmp_path))}))
+    logs = Path(hook_env["B12_DATA_DIR"]) / "memory-logs"
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "") and any("rror" in f.read_text() for f in logs.glob("codex-hook-errors.log"))
+
+
 def test_the_summary_of_a_compaction_is_no_reply(stored, tmp_path):
     """With a model of another provider Codex writes the summary like a reply, and the same text into the line "compacted"."""
     def compacted(text):
         return [message("assistant", text), {"type": "event_msg", "payload": {"type": "token_count"}}, {"type": "compacted", "payload": {"message": f"Another model wrote this summary:\n{text}"}}]
     lines = [typed("Test the parser."), message("assistant", "The tests are running."), *compacted("We decided to test the parser on the new disk, because the old one is full.")]
-    assert sn.notes(str(_write(tmp_path, lines))) == "USER REQUESTS: (latest first)\n  - Test the parser.\n\nLAST REPLY (its opening): The tests are running."
+    assert sn.notes(str(_write(tmp_path, lines))) == "USER REQUESTS: (latest first, the older ones may be done)\n  - Test the parser.\n\nLAST REPLY (its opening): The tests are running."
     assert stored(tmp_path / "rollout.jsonl") == []
     lines[-1]["payload"]["message"] = ""   # the summary of OpenAI's own models is not in the transcript
     assert "LAST REPLY (its opening): We decided" in sn.notes(str(_write(tmp_path, lines)))
@@ -114,7 +157,7 @@ def test_the_statements_of_a_codex_session_are_stored(stored, tmp_path):
 def test_the_summary_of_a_codex_session_counts_only_typed_messages(tmp_path):
     info, messages = transcript_adapter.parse(str(_write(tmp_path)))
     assert info.platform == "codex" and [m.content for m in messages if m.role == "user"] == ["Test the parser.", "Leave the docs alone."]
-    assert transcript_adapter.extract_files_modified(messages) == {"/w/demo/a.py", "/w/demo/b.py"}
+    assert transcript_adapter.extract_files_modified(messages) == {__file__, sn.__file__, "/w/demo/deleted-again.py"}
 
 
 def test_a_key_pasted_into_codex_leaves_no_piece(tmp_path, monkeypatch):
@@ -125,6 +168,22 @@ def test_a_key_pasted_into_codex_leaves_no_piece(tmp_path, monkeypatch):
     summaries = []
     monkeypatch.setattr(codex_session_end, "get_db_path", lambda: str(_write(tmp_path)))
     monkeypatch.setattr(codex_session_end, "get_embedding", lambda text: None)
-    monkeypatch.setattr(codex_session_end, "store_memory", lambda db, content, *args, **more: summaries.append(content))
+    monkeypatch.setattr(codex_session_end, "store_memory", lambda db, content, *args, **more: summaries.append(content) or 1)
     codex_session_end.process_rollout(str(_write(tmp_path, [*SESSION, typed(f"Use this one: {key}")])), force=True)
     assert "Use this one" in summaries[0] and "FakeFake" not in summaries[0]
+    # Statements the user marked, with a key that goes on behind the place where the line is cut
+    monkeypatch.setenv("B12_OPENCODE_MACRO_INGEST", "true")
+    summaries.clear()
+    codex_session_end.process_rollout(str(_write(tmp_path, [*SESSION, typed("[M#decision] Use the new key. " + "It is long. " * 28 + "gh" + "p_" + "a1B2c3D4e5" * 4)])), force=True)
+    assert any(s.startswith("Use the new key.") and len(s) <= 400 for s in summaries) and not any("a1B2" in s for s in summaries)
+
+
+def test_the_address_of_a_repository_is_stored_without_its_password(tmp_path):
+    for url, kept in (("https://bob:Sesame77@git.example.com/o/r.git", "https://git.example.com/o/r.git"), ("ssh://git@github.com/o/r.git",) * 2, ("git@github.com:o/r.git",) * 2):
+        assert transcript_adapter.parse(str(_write(tmp_path, [{"type": "session_meta", "payload": {"id": "c-1", "git": {"repository_url": url}}}])))[0].git_repo_url == kept
+
+
+def test_an_odd_line_does_not_cost_the_summary(tmp_path):
+    odd = [[], 7, {"type": "response_item", "payload": None}, {"type": "event_msg", "payload": []}, {"type": "session_meta"},
+           {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": None}]}}]
+    assert len(transcript_adapter.parse(str(_write(tmp_path, [SESSION[0], *odd, *SESSION[1:]])))[1]) == len(transcript_adapter.parse(str(_write(tmp_path)))[1]) == 4

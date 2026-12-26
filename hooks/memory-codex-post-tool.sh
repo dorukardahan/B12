@@ -43,6 +43,7 @@
   ERR_LOG="$LOG_DIR/codex-hook-errors.log"
   TELE_LOG="$LOG_DIR/codex-post-tool.log"
   mkdir -p "$LOG_DIR" 2>/dev/null || true
+  exec 2>>"$ERR_LOG"
 
   INPUT=""
   if [ ! -t 0 ]; then
@@ -109,5 +110,5 @@ except OSError:
 PYEOF
   } >/dev/null 2>&1 & disown
 
-} 2>>"${ERR_LOG:-/dev/null}" || true
+} 2>/dev/null || true
 exit 0

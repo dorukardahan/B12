@@ -53,6 +53,7 @@ REQUIRED_HOOKS = [
 
 REQUIRED_PYTHON_MODULES = [
     "shared_patterns.py",
+    "session_note.py",
     "embed_daemon.py",
     "prompt_recall.py",
     "write_time_merge.py",
