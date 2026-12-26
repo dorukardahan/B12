@@ -146,7 +146,9 @@ def test_one_broken_memory_does_not_hide_the_others(recall):
 
 def test_a_question_below_a_long_paste_is_read(recall):
     recall.add(1, "The backup of Polaris runs at two in the morning.")
+    recall.add(2, "The other Worker is fine.", OTHER)   # so every line of the paste has a name, too
     assert recall.ids("10:02 worker 7 is done\n" * 2000 + "when does the polaris backup run?") == [1]
+    assert recall.asked[-1].endswith("when does the polaris backup run?")
 
 
 def test_a_common_name_counts_for_the_nearest_memories(recall):

@@ -120,6 +120,11 @@ def _show(text, limit=300):
     return line if len(line) <= limit else line[:limit].rsplit(' ', 1)[0] + ' …'
 
 
+def _ends(text, limit):
+    """A long text without its middle: a question can stand above or below a paste."""
+    return text if len(text) <= limit else f'{text[:limit // 2]}\n{text[-limit // 2:]}'
+
+
 def _letters(text):
     """What a shown text is compared by: accents, case, punctuation and labels do not count."""
     return re.sub(r'\W+', '', fold(_LABELS_RE.sub('', _show(text))))
@@ -136,9 +141,7 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
     text into a normalized embedding; it is called only when the prompt has a name."""
     import numpy as np
 
-    text = _NOISE_RE.sub(' ', prompt or '')
-    if len(text) > MAX_CHARS:   # a question can stand above or below a long paste
-        text = f'{text[:MAX_CHARS // 2]}\n{text[-MAX_CHARS // 2:]}'
+    text = _ends(_NOISE_RE.sub(' ', prompt or ''), MAX_CHARS)
     total = conn.execute('SELECT count(*) FROM memories WHERE deleted_at IS NULL').fetchone()[0]
     rare, cap = max(3, int(total * RARE_SHARE)), max(NAME_COUNT, int(total * NAME_SHARE))
     match = ('SELECT id FROM memory_fts CROSS JOIN memories ON id = memory_fts.rowid'   # CROSS: the word search comes first
@@ -161,7 +164,7 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
 
     sentences = re.split(r'(?<=[.!?])\s+|\n+', text)
     naming = ' '.join(s for s in sentences if not weight.keys().isdisjoint(_terms(s)))
-    query = np.asarray(encode(f'{project}: {naming}'[:1000]), dtype=np.float32).tobytes()
+    query = np.asarray(encode(f'{project}: {_ends(naming, 1000)}'), dtype=np.float32).tobytes()
     # What cannot be shown (retired memories keep their vector) is left out before the nearest are taken.
     seen = list(skip_ids)
     nearest = ('SELECT rowid, distance FROM memory_embeddings WHERE content_embedding MATCH ? AND k = ? AND rowid IN'

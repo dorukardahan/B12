@@ -148,7 +148,7 @@ The hook asks the embed daemon one question (op `prompt_recall`, `scripts/prompt
 2. **Meaning.** The score is the cosine between the memory and the sentences of the prompt that carry a name. It gets a little more for a memory stored with `memory_store`, for the same project and for a rare name, and a little less with age and in a prompt with many names. It has to reach 0.62.
 3. **Left out**: session summaries, progress notes, expired rows, raw tool failures, half sentences from older automatic captures, copies that read the same or were cut off, and what this session has seen already.
 
-At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 88%, and a memory that was needed is found about as often as before.
+At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 86%, and a memory that was needed is found about as often as before.
 
 Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), reads only the first and last 1,500 characters of a long one, and waits at most one second for the daemon. Further limits:
 
