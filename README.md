@@ -44,7 +44,7 @@ installs the venv, configures the MCP server, and deploys lifecycle hooks
 where the platform supports them.
 For a fresh install, plain `./install.sh` auto-promotes to full setup;
 use `--minimal` only when you want the legacy hooks without the venv or
-MCP server.
+MCP server; no memories are shown with a prompt then.
 
 **Jump to:** [Supported Platforms](#supported-platforms) · [Features](#features) · [Architecture](docs/architecture.md) · [Security](SECURITY.md) · [Comparison](docs/comparison.md) · [Releases](#releases)
 
@@ -129,6 +129,7 @@ the runner that produced it is [`benchmarks/locomo/run_full_matrix.sh`](benchmar
 - **Claude Code** or any supported AI coding assistant (see table below)
 - **jq** — used by hooks for JSON processing (`brew install jq` on macOS)
 - **sqlite3** — used for memory database operations (pre-installed on macOS)
+- **nc** with Unix sockets (`nc -U`) — used for the memories shown with a prompt (pre-installed on macOS; `netcat-openbsd` on Debian and Ubuntu)
 
 ## Supported Platforms
 

@@ -50,14 +50,15 @@ def run(hooks_dir, hook_env):
             server.listen(1)
 
             def answer():
-                conn, _ = server.accept()
-                asked.append(json.loads(conn.makefile().readline()))
-                time.sleep(delay)
-                try:
-                    conn.sendall((json.dumps(reply) + "\n").encode())
-                except OSError:   # the hook has stopped waiting
-                    pass
-                conn.close()
+                while True:
+                    conn, _ = server.accept()
+                    asked.append(json.loads(conn.makefile().readline()))
+                    time.sleep(delay)
+                    try:
+                        conn.sendall((json.dumps(reply) + "\n").encode())
+                    except OSError:   # the hook has stopped waiting
+                        pass
+                    conn.close()
             threading.Thread(target=answer, daemon=True).start()
         r = subprocess.run(["bash", str(hooks_dir / "memory-retrieval.sh")], env={**env, **more}, capture_output=True, text=True, timeout=60,
                            input=json.dumps({"prompt": prompt, "cwd": "/work/demo", "session_id": sid}))
@@ -92,6 +93,16 @@ def test_fitting_memories_are_shown_once_per_session(run):
     assert second["skip_ids"] == [1, 2]
     log = [json.loads(line) for line in (run.data / "memory-logs" / "feedback.jsonl").read_text().splitlines()]
     assert [e["result_count"] for e in log if e["type"] == "hook_retrieval"] == [2, 0]
+
+
+def test_a_daemon_of_an_older_version_is_asked_to_stop(run):
+    """The next prompt starts the new one; otherwise the hook would stay silent until the old one exits."""
+    assert run("why did we keep SQLite in this service?", {"ok": False, "error": "unknown_op: prompt_recall"}) == ""
+    for _ in range(60):
+        if len(run.asked) == 2:
+            break
+        time.sleep(0.05)
+    assert run.asked[-1] == {"op": "shutdown"}
 
 
 def test_a_busy_daemon_does_not_hold_up_the_prompt(run):
