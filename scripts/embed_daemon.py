@@ -12,6 +12,7 @@ Protocol:
 
 Operations:
   semantic_search  {query, db_path, limit}      → {results: [{id, display, score}]}
+  prompt_recall    {prompt, db_path, project, skip_ids, limit} → {results: [{id, score, type, text, names, ...}]}
   rerank           {query, db_path, ids}         → {ranked_ids: [int]}
   encode_batch     {texts}                       → {embeddings: [base64]}
   nli_check        {pairs: [[a,b], ...]}         → {results: [{label, scores}]}
@@ -466,6 +467,16 @@ def _recall(model, data):
 
     hits.sort(key=lambda x: x['score'], reverse=True)
     return {'ok': True, 'results': hits[:limit], 'threshold': threshold}
+
+
+def _prompt_recall(model, data):
+    """The memories that belong to a prompt, for the UserPromptSubmit hook."""
+    from prompt_recall import prompt_recall
+    if not data.get('db_path'):
+        return {'ok': False, 'error': 'missing db_path'}
+    return {'ok': True, 'results': prompt_recall(
+        lambda text: model.encode([text], normalize_embeddings=True)[0], _open_db(data['db_path']), data.get('prompt', ''),
+        data.get('project', ''), data.get('skip_ids') or (), int(data.get('limit', 3)))}
 
 
 def _rerank(model, data):
@@ -1148,6 +1159,8 @@ def handle_request(model, data, start_time, requests_served):
             return _semantic_search(model, data)
         elif op == 'recall':
             return _recall(model, data)
+        elif op == 'prompt_recall':
+            return _prompt_recall(model, data)
         elif op == 'rerank':
             return _rerank(model, data)
         elif op == 'encode_batch':

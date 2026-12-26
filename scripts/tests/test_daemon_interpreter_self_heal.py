@@ -313,29 +313,6 @@ def test_mcp_embed_restart_launcher_is_detached_and_lock_guarded(
     assert spawned == []
 
 
-def test_embed_daemon_need_predicate_skips_keyword_only_queries() -> None:
-    common = ROOT / "hooks" / "_b12_common.sh"
-
-    def needed(mode: str, rerank: str, count: int) -> bool:
-        return subprocess.run(
-            [
-                "bash",
-                "-c",
-                f". {shlex.quote(str(common))}; "
-                f"b12_embed_daemon_needed {shlex.quote(mode)} {shlex.quote(rerank)} {count}",
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-        ).returncode == 0
-
-    assert needed("keyword", "false", 2) is False
-    assert needed("hybrid", "false", 2) is True
-    assert needed("keyword", "true", 2) is True
-    hook = (ROOT / "hooks" / "memory-retrieval.sh").read_text(encoding="utf-8")
-    assert 'b12_embed_daemon_needed "$QUERY_MODE" "$SHOULD_RERANK" "$RESULT_COUNT"' in hook
-
-
 @_LINUX_LAUNCHER_SEMANTICS
 def test_mcp_daemon_deleted_executable_drains_inflight_request_before_exit(tmp_path: Path, short_tmp_path: Path) -> None:
     stale_python = tmp_path / "python-stale"

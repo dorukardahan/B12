@@ -6,6 +6,7 @@
 - **Python 3.11+** (for the MCP server and embedding daemon)
 - **jq** (for hook scripts — pre-installed on most systems)
 - **sqlite3 CLI** (for pre-fetch and browse — pre-installed on macOS/Linux)
+- **nc** with Unix sockets (`nc -U`), for the memories shown with a prompt (pre-installed on macOS; `netcat-openbsd` on Debian and Ubuntu)
 
 ## Quick Install
 
@@ -401,7 +402,7 @@ cat ~/.B12/memory-summaries/<your-project>-latest.md
 # Test SessionStart
 echo '{"source":"startup","cwd":"/tmp","session_id":"test"}' | ~/.B12/hooks/memory-session-start.sh
 
-# Test retrieval
+# Test retrieval (prints nothing when no memory belongs to the prompt)
 echo '{"prompt":"how does authentication work","cwd":"/tmp","session_id":"test"}' | ~/.B12/hooks/memory-retrieval.sh
 ```
 

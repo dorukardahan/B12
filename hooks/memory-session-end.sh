@@ -845,9 +845,7 @@ try:
     # richness-based level (1.0-2.0) is the summary's DELIBERATE, context-assigned
     # importance, so it is preserved for non-secret summaries — finalize_importance's
     # content heuristic / type floor are intentionally NOT applied here: they would
-    # override the context level and, being fractional, could drop it below the
-    # un-normalized downstream filters that read importance_score raw (e.g.
-    # b12_long_session's >= 0.7/0.8). Same lesson as PreCompact.
+    # override the context level. Same lesson as PreCompact.
     try:
         import b12_importance as _b12imp
         if _b12imp.is_secret(content):
