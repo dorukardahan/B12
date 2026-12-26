@@ -28,7 +28,8 @@ def load_json(path: Path, default: dict[str, Any] | None = None) -> dict[str, An
 
 
 def write_json(path: Path, data: dict[str, Any]) -> None:
-    """Atomically write JSON while preserving an existing file's permissions."""
+    """Atomically write JSON while preserving an existing file's permissions, and a link."""
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     old_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)

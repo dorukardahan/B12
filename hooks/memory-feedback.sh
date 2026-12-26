@@ -45,11 +45,11 @@ mkdir -p "$FEEDBACK_DIR" 2>/dev/null
 if [ "$TOOL_NAME" = "mcp__B12__memory_store" ]; then
   # Track store quality — metadata, tags, scope compliance
   HAS_METADATA=$(echo "$INPUT" | jq -r 'if .tool_input.metadata then "true" else "false" end' 2>/dev/null)
-  HAS_TAGS=$(echo "$INPUT" | jq -r 'if .tool_input.tags then "true" else "false" end' 2>/dev/null)
+  HAS_TAGS=$(echo "$INPUT" | jq -r 'if .tool_input.metadata.tags // .tool_input.tags then "true" else "false" end' 2>/dev/null)
   CONTENT_LEN=$(echo "$INPUT" | jq -r '.tool_input.content // "" | length' 2>/dev/null)
 
   # Scope compliance checks
-  TAGS_STR=$(echo "$INPUT" | jq -r '.tool_input.tags // ""' 2>/dev/null)
+  TAGS_STR=$(echo "$INPUT" | jq -r '.tool_input.metadata.tags // .tool_input.tags // ""' 2>/dev/null)
   HAS_PROJ_TAG="false"
   if echo "$TAGS_STR" | grep -q "proj:"; then
     HAS_PROJ_TAG="true"

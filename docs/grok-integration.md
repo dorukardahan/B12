@@ -43,9 +43,8 @@ You should see the B12 MCP tools (`B12__memory_*`) and the `b12-memory` skill.
 
 ## What You Get
 
-- Automatic context loading at the start of sessions (via the `b12-memory` skill).
+- One memory policy (via the `b12-memory` skill): search when a task needs history that is missing, store what is settled.
 - Clean "B12 pill" summaries when relevant memories are found.
-- Proactive memory storage during work.
 - The ability to spawn specialized memory subagents for deep analysis on long sessions.
 - PreCompact and SessionEnd lifecycle automation (via thin hooks that reuse the shared B12 engine).
 - Full access to the B12 dashboard, quality tools, consolidation, etc. through the normal MCP tools.

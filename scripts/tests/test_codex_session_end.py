@@ -361,6 +361,13 @@ def test_codex_installer_preserves_symlink_and_mixed_hook_siblings(tmp_path):
     python.symlink_to(sys.executable)
     env = os.environ | {"HOME": str(home), "B12_DATA_DIR": str(home / ".B12")}
 
+    before = config_target.read_text()
+    out = subprocess.run(["bash", str(ROOT / "install.sh"), "--codex", "--no-gc-cron"], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30).stdout
+    assert config_target.read_text() == before  # a linked config is left alone, unless asked for
+    assert "Installation complete with" in out and "Installation complete!" not in out
+    env["B12_FOLLOW_LINKS"] = "1"
+
     def install(check=True):
         subprocess.run(
             ["bash", str(ROOT / "install.sh"), "--codex", "--no-gc-cron"], env=env,

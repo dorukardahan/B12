@@ -708,6 +708,12 @@ def _flush_session_tracker(db: sqlite3.Connection | None, tracker: dict | None =
         _reset_session_tracker(tracker)
 
 server = FastMCP("B12", lifespan=lifespan)
+
+# config/memory-policy.md, which is not deployed next to the server; tests/test_memory_policy.py compares them.
+MEMORY_POLICY = """- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end."""
 # After FastMCP has configured logging: collapse known protocol-probe warnings
 # from the pinned SDK (see b12_log_noise.py).
 from b12_log_noise import quiet_mcp_protocol_noise
@@ -1161,7 +1167,7 @@ def _fmt_memory(row, score=None) -> str:
 
 @server.tool()
 async def memory_store(content: str, metadata: dict | None = None) -> str:
-    """Store a new memory with optional metadata, tags, and type."""
+    """Store a new memory. Tags and type go into metadata: {"tags": ["proj:<name>"], "type": "decision", "scope": "project"}."""
     _require_db()
     tracker = _current_session_tracker()
     tracker["tool_calls"] += 1
@@ -1440,6 +1446,7 @@ async def memory_search(
     max_response_chars: int = int(os.environ.get("MCP_MAX_RESPONSE_CHARS", "40000")),
 ) -> str:
     """Search memories by semantic similarity, full-text, or hybrid.
+    A memory has to have every one of `tags`; `after` and `before` are ISO dates (2026-01-15).
     Set stemmed=True to use porter-stemmed FTS (matches morphological variants: run/running/ran)."""
     _require_db()
     tracker = _current_session_tracker()
@@ -1952,8 +1959,8 @@ async def memory_forget(
     Three modes:
 
       privatize (default, soft, reversible)
-        Flip the row's tags to include `private` so cross-project
-        recall excludes it. The content stays in the DB; running
+        Add the tag `private` to the row. Nothing filters on that tag
+        yet, so searches still show it; memory_delete hides a row.
         memory_update with tags removal undoes the privatize.
 
       hard_delete (irreversible)
@@ -2214,8 +2221,9 @@ async def memory_session_context(
     project_name: str = "",
     cwd: str = "",
 ) -> str:
-    """Get session start context: pre-fetched project memories, last session summary,
-    and behavioral instructions. Call this FIRST in every new session.
+    """Get the broad context of a project: its recent memories, the last session summary,
+    the user profile and the memory policy. For a task that needs this history and does not
+    have it; not a step for every new session (where B12 has hooks, they inject it).
 
     Returns a Markdown-formatted block. Per-row content is trimmed at
     RENDER_CONTENT_CAP_CHARS (600) with a "…(truncated)" breadcrumb so
@@ -2387,10 +2395,7 @@ async def memory_session_context(
     # 5. Behavioral instructions
     sections.append("## Instructions")
     sections.append(
-        "- Search memory before answering questions about past work\n"
-        "- Store decisions, errors/fixes, and learnings as memories\n"
-        "- Include tags (proj:<name>) and metadata (scope, importance_score) when storing\n"
-        "- Update existing memories instead of creating duplicates"
+        MEMORY_POLICY + "\n- When storing, put `tags` (proj:<name>) and `scope` into `metadata`."
     )
 
     if not sections:
@@ -2582,11 +2587,8 @@ async def memory_surface(
     context: str = "",
     trigger_type: str = "topic",
 ) -> str:
-    """Proactively surface relevant memories based on context.
-
-    Searches for memories related to the given context (file path, error message,
-    or topic keywords) and returns relevant past knowledge. Useful on platforms
-    without hook support (Gemini CLI, Codex CLI, etc.).
+    """Find memories about a file, an error or a topic, when the task needs history
+    that is neither in the conversation nor in the project files.
 
     Args:
         context: The context to search for (file path, error text, or topic)
@@ -2930,10 +2932,7 @@ async def resource_project_context(name: str) -> str:
     # Behavioral instructions (no DB needed)
     sections.append("## Instructions")
     sections.append(
-        "- Search memory before answering questions about past work\n"
-        "- Store decisions, errors/fixes, and learnings as memories\n"
-        "- Include tags (proj:<name>) and metadata when storing\n"
-        "- Update existing memories instead of creating duplicates"
+        MEMORY_POLICY + "\n- When storing, put `tags` (proj:<name>) and `scope` into `metadata`."
     )
 
     return "\n\n".join(sections) if sections else "No project context available."

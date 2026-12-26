@@ -66,6 +66,26 @@ info()  { echo -e "${GREEN}[OK]${NC} $1"; }
 warn()  { echo -e "${YELLOW}[!]${NC} $1"; }
 error() { echo -e "${RED}[ERR]${NC} $1"; exit 1; }
 
+# True when a target is a link or lies behind one in the home folder. What the link points to
+# belongs to something else (a rule file or a skill that several tools read, a dotfiles
+# repository), so the caller leaves it alone. With B12_FOLLOW_LINKS=1 the installer writes
+# through links.
+B12_LINKS_LEFT=0
+b12_is_link() {
+  local target path
+  [ "${B12_FOLLOW_LINKS:-0}" = 1 ] && return 1
+  for target in "$@"; do
+    path="$target"
+    while [ ! -L "$path" ]; do
+      case "$path" in "$HOME"/*/*) path="${path%/*}" ;; *) continue 2 ;; esac
+    done
+    warn "$target is left unchanged, because $path is a link to $(readlink "$path"). Make the change there yourself, or run the installer with B12_FOLLOW_LINKS=1."
+    B12_LINKS_LEFT=$((B12_LINKS_LEFT + 1))
+    return 0
+  done
+  return 1
+}
+
 # ─────────────────────────────────────────────
 # Shared helper: inject B12 section into a file
 # ─────────────────────────────────────────────
@@ -82,6 +102,7 @@ inject_b12_section() {
     return 1
   fi
 
+  b12_is_link "$TARGET" && return 0
   [ -f "$TARGET" ] || touch "$TARGET"
 
   if grep -q '<!-- B12-MEMORY-START -->' "$TARGET" 2>/dev/null; then
@@ -493,6 +514,7 @@ update_launchd_plists() {
       com.b12.*) ;;
       *) continue ;;
     esac
+    b12_is_link "$plist" && continue
 
     # Check for old ~/.claude/hooks/ paths
     if grep -q "$HOME/.claude/hooks/" "$plist" 2>/dev/null; then
@@ -603,6 +625,8 @@ install_to_setup() {
     return
   fi
 
+  b12_is_link "$SETTINGS_FILE" && return 0
+
   # Create settings.json if it doesn't exist
   if [ ! -f "$SETTINGS_FILE" ]; then
     echo '{}' > "$SETTINGS_FILE"
@@ -703,6 +727,7 @@ setup_venv() {
 # ─────────────────────────────────────────────
 inject_mcp_config() {
   local CLAUDE_JSON="$HOME/.claude.json"
+  b12_is_link "$CLAUDE_JSON" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   # Verify paths exist
@@ -863,6 +888,7 @@ verify() {
 inject_codex_mcp_config() {
   local CODEX_DIR="$HOME/.codex"
   local CONFIG_TOML="$CODEX_DIR/config.toml"
+  b12_is_link "$CONFIG_TOML" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$CODEX_DIR" ]; then
@@ -1025,6 +1051,7 @@ inject_codex_hooks_state() {
 register_codex_hooks_json() {
   local CODEX_DIR="$HOME/.codex"
   local HOOKS_JSON="$CODEX_DIR/hooks.json"
+  b12_is_link "$HOOKS_JSON" && return 0
   [ -d "$CODEX_DIR" ] || { warn "Codex directory not found at $CODEX_DIR — skipping hooks.json"; return 1; }
 
   # Verify deployed hooks exist; without them the json entries point at
@@ -1150,6 +1177,11 @@ PYEOF
 }
 
 retire_codex_legacy_notify() {
+  if b12_is_link "$HOME/.codex/config.toml"; then
+    ! grep -q b12-codex-notify.sh "$HOME/.codex/config.toml" 2>/dev/null \
+      || warn "Remove b12-codex-notify.sh from notify there: the SessionEnd hook has replaced it."
+    return 0
+  fi
   if python3 - "$HOME/.codex/config.toml" "$HOME/.codex/hooks.json" "$HOOK_DEST/b12-codex-notify.sh" "$HOOK_DEST/memory-codex-session-end.sh" << 'PYEOF'
 import json, os, re, stat, sys, tempfile, tomllib
 config_path, hooks_path, legacy_path, replacement_path = sys.argv[1:]
@@ -1410,6 +1442,10 @@ install_codex_skill() {
   # in place with a warning, since it may be user-authored.
   for legacy in "$CODEX_DIR/skills/b12" "$CODEX_DIR/skills/b12-memory"; do
     [ -f "$legacy/SKILL.md" ] || continue
+    if b12_is_link "$legacy/SKILL.md" "$legacy/agents/openai.yaml"; then
+      warn "Codex loads this skill next to the one in ~/.agents/skills. Remove the link if you do not need it."
+      continue
+    fi
     if b12_skill_is_installer_owned "$legacy"; then
       rm -f "$legacy/SKILL.md" "$legacy/agents/openai.yaml"
       rmdir "$legacy/agents" 2>/dev/null || true
@@ -1421,6 +1457,8 @@ install_codex_skill() {
       warn "or delete it if it is stale B12 output."
     fi
   done
+
+  b12_is_link "$SKILL_DEST/SKILL.md" "$SKILL_DEST/agents/openai.yaml" && return 0
 
   # ~/.agents/skills is a shared user skill root: never overwrite a b12-memory
   # skill there that a B12 installer did not write. Checked after the legacy
@@ -1587,6 +1625,7 @@ b12_verify_codex_skill() {
 inject_gemini_mcp_config() {
   local GEMINI_DIR="$HOME/.gemini"
   local SETTINGS_JSON="$GEMINI_DIR/settings.json"
+  b12_is_link "$SETTINGS_JSON" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$GEMINI_DIR" ]; then
@@ -1685,6 +1724,7 @@ install_gemini_hooks() {
   info "Gemini hook adapters copied to $GEMINI_HOOK_DEST"
 
   # Register hooks in ~/.gemini/settings.json
+  b12_is_link "$SETTINGS_JSON" && return 0
   if [ ! -f "$SETTINGS_JSON" ]; then
     echo '{}' > "$SETTINGS_JSON"
   fi
@@ -1828,7 +1868,9 @@ install_antigravity() {
   fi
 
   mkdir -p "$AG_CONFIG_DIR"
-  if ! PYTHONPATH="$SCRIPT_DEST:$SCRIPT_SOURCE" python3 - "$AG_MCP_CONFIG" "$VENV_PYTHON" "$SERVER_SCRIPT" << 'PYEOF'
+  if b12_is_link "$AG_MCP_CONFIG"; then
+    :
+  elif ! PYTHONPATH="$SCRIPT_DEST:$SCRIPT_SOURCE" python3 - "$AG_MCP_CONFIG" "$VENV_PYTHON" "$SERVER_SCRIPT" << 'PYEOF'
 import sys
 from pathlib import Path
 from antigravity_install import merge_global_mcp_config
@@ -1836,8 +1878,9 @@ merge_global_mcp_config(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
 PYEOF
   then
     error "Failed to update Antigravity MCP config at $AG_MCP_CONFIG"
+  else
+    info "B12 MCP server configured for Antigravity in $AG_MCP_CONFIG"
   fi
-  info "B12 MCP server configured for Antigravity in $AG_MCP_CONFIG"
 
   if ! "$VENV_PYTHON" "$SCRIPT_DEST/antigravity_install.py" \
     "$SCRIPT_DIR" "$STAGE_DIR" "$VENV_PYTHON" "$SERVER_SCRIPT" "$ADAPTER_SCRIPT"
@@ -1924,6 +1967,7 @@ inject_vscode_mcp_config() {
   esac
 
   local MCP_JSON="$VSCODE_USER_DIR/mcp.json"
+  b12_is_link "$MCP_JSON" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$VSCODE_USER_DIR" ]; then
@@ -2000,6 +2044,7 @@ inject_vscode_instructions() {
 
   local COPILOT_DIR="$SCRIPT_DIR/.github"
   local COPILOT_MD="$COPILOT_DIR/copilot-instructions.md"
+  b12_is_link "$COPILOT_MD" && return 0
 
   mkdir -p "$COPILOT_DIR"
 
@@ -2067,6 +2112,7 @@ verify_vscode() {
 inject_cursor_mcp_config() {
   local CURSOR_DIR="$HOME/.cursor"
   local MCP_JSON="$CURSOR_DIR/mcp.json"
+  b12_is_link "$MCP_JSON" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$CURSOR_DIR" ]; then
@@ -2135,6 +2181,7 @@ inject_cursor_rules() {
   local CURSOR_DIR="$HOME/.cursor"
   local RULES_DIR="$CURSOR_DIR/rules"
   local RULE_FILE="$RULES_DIR/b12-memory.mdc"
+  b12_is_link "$RULE_FILE" && return 0
   local TEMPLATE="$SCRIPT_DIR/config/cursor-rules-template.md"
 
   if [ ! -d "$CURSOR_DIR" ]; then
@@ -2205,6 +2252,7 @@ verify_cursor() {
 inject_kimi_mcp_config() {
   local KIMI_DIR="$HOME/.kimi"
   local MCP_JSON="$KIMI_DIR/mcp.json"
+  b12_is_link "$MCP_JSON" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$KIMI_DIR" ]; then
@@ -2318,6 +2366,7 @@ verify_kimi() {
 inject_windsurf_mcp_config() {
   local WINDSURF_DIR="$HOME/.codeium/windsurf"
   local MCP_CONFIG="$WINDSURF_DIR/mcp_config.json"
+  b12_is_link "$MCP_CONFIG" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$HOME/.codeium" ]; then
@@ -2484,6 +2533,7 @@ get_cline_mcp_settings_path() {
 inject_cline_mcp_config() {
   local CLINE_SETTINGS
   CLINE_SETTINGS="$(get_cline_mcp_settings_path)"
+  b12_is_link "$CLINE_SETTINGS" && return 0
   local CLINE_DIR
   CLINE_DIR="$(dirname "$CLINE_SETTINGS")"
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
@@ -2571,6 +2621,7 @@ inject_cline_rules() {
   mkdir -p "$GLOBAL_RULES_DIR"
 
   local GLOBAL_RULE="$GLOBAL_RULES_DIR/b12-memory.md"
+  b12_is_link "$GLOBAL_RULE" && return 0
   cp "$TEMPLATE" "$GLOBAL_RULE"
   info "B12 rules installed to $GLOBAL_RULE"
   echo "     Copy to your project: cp \"$TEMPLATE\" .clinerules/b12-memory.md"
@@ -2587,6 +2638,7 @@ inject_continue_mcp_config() {
   local CONTINUE_DIR="${CONTINUE_GLOBAL_DIR:-$HOME/.continue}"
   local MCP_DIR="$CONTINUE_DIR/mcpServers"
   local MCP_FILE="$MCP_DIR/b12.yaml"
+  b12_is_link "$MCP_FILE" && return 0
   local TEMPLATE="$SCRIPT_DIR/config/continue-mcp-template.yaml"
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
@@ -2627,6 +2679,7 @@ inject_continue_rules() {
     warn "Continue rules template not found at $TEMPLATE"
     return 1
   fi
+  b12_is_link "$RULES_DIR/b12-memory.md" && return 0
   mkdir -p "$RULES_DIR"
   cp "$TEMPLATE" "$RULES_DIR/b12-memory.md"
   info "B12 rules installed to $RULES_DIR/b12-memory.md"
@@ -2663,6 +2716,7 @@ inject_continue_hooks() {
     info "Continue.dev: skipping settings.json write — B12 hooks already in ~/.claude/settings.json (Continue cross-loads both files)"
     return 0
   fi
+  b12_is_link "$SETTINGS" && return 0
   if ! python3 - "$TEMPLATE" "$SETTINGS" <<'PYEOF'
 import json, os, sys
 template_path, settings_path = sys.argv[1], sys.argv[2]
@@ -2711,6 +2765,7 @@ inject_zed_mcp_config() {
     ZED_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/zed"
   fi
   local SETTINGS="$ZED_DIR/settings.json"
+  b12_is_link "$SETTINGS" && return 1
   local TEMPLATE="$SCRIPT_DIR/config/zed-settings-template.json"
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
@@ -2889,6 +2944,7 @@ PYEOF
 inject_amp_mcp_config() {
   local AMP_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/amp"
   local SETTINGS="$AMP_DIR/settings.json"
+  b12_is_link "$SETTINGS" && return 1
   local TEMPLATE="$SCRIPT_DIR/config/amp-settings-template.json"
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
@@ -3066,6 +3122,7 @@ inject_cline_hooks() {
               "$TEMPLATE_DIR"/UserPromptSubmit \
               "$TEMPLATE_DIR"/PreCompact; do
     [ -f "$shim" ] || continue
+    b12_is_link "$CLINE_HOOK_DIR/$(basename "$shim")" && continue
     cp "$shim" "$CLINE_HOOK_DIR/"
     chmod +x "$CLINE_HOOK_DIR/$(basename "$shim")"
     n=$((n + 1))
@@ -3117,6 +3174,7 @@ verify_cline() {
 inject_opencode_mcp_config() {
   local OPENCODE_DIR="$HOME/.config/opencode"
   local CONFIG_JSON="$OPENCODE_DIR/opencode.json"
+  b12_is_link "$CONFIG_JSON" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$OPENCODE_DIR" ]; then
@@ -3195,40 +3253,30 @@ inject_opencode_agents() {
 install_opencode_skill() {
   local OPENCODE_DIR="$HOME/.config/opencode"
   local SKILL_DEST="$OPENCODE_DIR/skills/b12"
+  b12_is_link "$SKILL_DEST/SKILL.md" && return 0
 
   mkdir -p "$SKILL_DEST"
 
   cat > "$SKILL_DEST/SKILL.md" << 'SKILLEOF'
 ---
 name: b12
-description: B12 persistent memory system — search, store, and manage cross-session memories
+description: B12 cross-session memory. Use when a task needs a fact from an earlier session that is absent from the conversation and project files, or when something is settled that a later session will need
 ---
 
 # B12 Memory Skill
 
-Use B12 memory tools to persist knowledge across sessions.
+B12 hooks already inject startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-## Tools
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 
-- `mcp__B12__memory_session_context` — Get session start context (project memories, last summary, instructions)
-- `mcp__B12__memory_search` — Find past memories by query, tags, or semantic similarity
-- `mcp__B12__memory_store` — Save decisions, patterns, errors, preferences
-- `mcp__B12__memory_update` — Update existing memory metadata or tags
-- `mcp__B12__memory_quality` — Check memory quality or system health
+**Storing** (`memory_store`): pass `metadata` as a dict with `tags` (`proj:<directory name>`, plus `user:pref` for a preference of the user or `user:universal` for something that holds in every project), a `type` (`decision`, `learning`, `gotcha`, `pattern`, `architecture` or `preference`) and, when it is not ordinary, an `importance_score` (2.0 critical, 1.5 important). Never store credentials.
 
-## Usage Pattern
+**Searching** (`memory_search`): begin with `tags=["proj:<directory name>"]` and drop the filter when fewer than three results come back. For a rough date such as "last week", set `after` and `before` to ISO dates (2026-01-15), a day or two wider.
 
-1. At session start: call `mcp__B12__memory_session_context(project_name="<project>")` first
-2. Search for additional project context as needed
-3. During work: store important findings as you go
-4. Before session end: store a session summary
-
-## Tagging
-
-Always tag memories with:
-- `proj:{directory_name}` — project scope
-- `user:{username}` — user scope
-- Type: `architecture`, `decision`, `pattern`, `gotcha`, `preference`, `progress`
+**Correcting**: remove the wrong memory with `memory_delete` (it can be restored) and store the right one. `memory_update` changes tags, type and metadata, not the text.
 SKILLEOF
 
   info "B12 skill installed to $SKILL_DEST/SKILL.md"
@@ -3275,6 +3323,7 @@ build_opencode_plugin() {
 deploy_opencode_plugin() {
   local PLUGIN_SRC="$SCRIPT_DIR/plugins/opencode"
   local PLUGIN_DEST="$HOME/.config/opencode/plugins/b12"
+  b12_is_link "$PLUGIN_DEST" && return 0
   local COMPILED_JS="$PLUGIN_SRC/dist/index.js"
 
   # Verify compiled JS exists (build_opencode_plugin must run first)
@@ -3304,6 +3353,7 @@ deploy_opencode_plugin() {
 inject_opencode_plugin_config() {
   local OPENCODE_DIR="$HOME/.config/opencode"
   local CONFIG_JSON="$OPENCODE_DIR/opencode.json"
+  b12_is_link "$CONFIG_JSON" && return 0
   local PLUGIN_PATH="./plugins/b12"
 
   if [ ! -d "$OPENCODE_DIR" ]; then
@@ -3417,6 +3467,7 @@ verify_opencode() {
 inject_grok_mcp_config() {
   local GROK_CONFIG_DIR="$HOME/.grok"
   local CONFIG_TOML="$GROK_CONFIG_DIR/config.toml"
+  b12_is_link "$CONFIG_TOML" && return 0
   local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
 
   if [ ! -d "$GROK_CONFIG_DIR" ]; then
@@ -3514,6 +3565,7 @@ deploy_grok_plugin() {
     return 1
   fi
 
+  b12_is_link "$PLUGIN_DEST" && return 0
   rm -rf "$PLUGIN_DEST" 2>/dev/null || true
   mkdir -p "$PLUGIN_DEST"
   cp -r "$PLUGIN_SRC"/* "$PLUGIN_DEST"/ 2>/dev/null || true
@@ -3549,6 +3601,7 @@ deploy_grok_plugin() {
 install_grok_skill() {
   local SKILL_SRC="$SCRIPT_DIR/.grok/skills/b12-memory"
   local SKILL_DEST="$HOME/.grok/skills/b12-memory"
+  b12_is_link "$SKILL_DEST/SKILL.md" && return 0
 
   if [ ! -f "$SKILL_SRC/SKILL.md" ]; then
     warn "Grok skill source not found at $SKILL_SRC/SKILL.md"
@@ -3567,6 +3620,7 @@ install_grok_skill() {
 # ─────────────────────────────────────────────
 inject_grok_agents() {
   local TARGET="$SCRIPT_DIR/AGENTS.md"
+  b12_is_link "$TARGET" && return 0
   local TEMPLATE="$SCRIPT_DIR/config/grok-instructions-template.md"
 
   if [ ! -f "$TARGET" ]; then
@@ -3678,22 +3732,25 @@ install_mcp_daemon() {
     launchctl unload "$PLIST_DEST" 2>/dev/null || true
   fi
 
-  # Render the plist with absolute paths substituted in
-  sed \
-    -e "s|B12_HOME_PYTHON|$VENV_PYTHON|g" \
-    -e "s|B12_HOME_DAEMON|$DAEMON_PY|g" \
-    -e "s|B12_HOME_DATA_DIR|$DATA_DIR|g" \
-    "$TEMPLATE" > "$PLIST_DEST"
+  # A linked job is restarted with the new code, but not rewritten
+  if ! b12_is_link "$PLIST_DEST"; then
+    # Render the plist with absolute paths substituted in
+    sed \
+      -e "s|B12_HOME_PYTHON|$VENV_PYTHON|g" \
+      -e "s|B12_HOME_DAEMON|$DAEMON_PY|g" \
+      -e "s|B12_HOME_DATA_DIR|$DATA_DIR|g" \
+      "$TEMPLATE" > "$PLIST_DEST"
 
-  # Carry custom runtime paths into the job, so the daemon binds the socket
-  # this function waits for below. Default installs need nothing here.
-  local _var _val
-  for _var in B12_MCP_DAEMON_SOCK B12_EMBED_RUNTIME_DIR; do
-    _val="${!_var:-}"
-    [ -n "$_val" ] || continue
-    /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:$_var string $_val" "$PLIST_DEST" 2>/dev/null \
-      || /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:$_var $_val" "$PLIST_DEST"
-  done
+    # Carry custom runtime paths into the job, so the daemon binds the socket
+    # this function waits for below. Default installs need nothing here.
+    local _var _val
+    for _var in B12_MCP_DAEMON_SOCK B12_EMBED_RUNTIME_DIR; do
+      _val="${!_var:-}"
+      [ -n "$_val" ] || continue
+      /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:$_var string $_val" "$PLIST_DEST" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:$_var $_val" "$PLIST_DEST"
+    done
+  fi
 
   launchctl load "$PLIST_DEST"
 
@@ -3830,10 +3887,11 @@ install_claude_skill() {
   for dir in "$HOME"/.claude*; do
     is_claude_setup_dir "$dir" || continue
     local SKILL_DEST="$dir/skills/b12-memory"
+    b12_is_link "$SKILL_DEST/SKILL.md" && continue
     mkdir -p "$SKILL_DEST"
-    cp "$SKILL_SRC/SKILL.md" "$SKILL_DEST/SKILL.md"
+    [ "$SKILL_SRC/SKILL.md" -ef "$SKILL_DEST/SKILL.md" ] || cp "$SKILL_SRC/SKILL.md" "$SKILL_DEST/SKILL.md"
+    info "B12 skill installed to $SKILL_DEST"
   done
-  info "B12 skill installed to Claude Code skill directories"
 }
 install_claude_skill
 
@@ -4054,9 +4112,7 @@ fi
 if $INSTALL_AMP; then
   echo ""
   echo "── Amp Setup ────────────────────"
-  inject_amp_mcp_config
-  echo ""
-  info "Amp: B12 registered as an mcpServer. Restart Amp to activate."
+  inject_amp_mcp_config && info "Amp: B12 registered as an mcpServer. Restart Amp to activate."
   echo ""
 fi
 
@@ -4064,11 +4120,11 @@ fi
 if $INSTALL_ZED; then
   echo ""
   echo "── Zed Setup ────────────────────"
-  inject_zed_mcp_config
-  echo ""
-  info "Zed: B12 registered as a context_server. Restart Zed for the change"
-  info "  to take effect. Transcript capture (threads.db poller) is deferred"
-  info "  to a v2 follow-up; today B12 is MCP-only on Zed."
+  if inject_zed_mcp_config; then
+    info "Zed: B12 registered as a context_server. Restart Zed for the change"
+    info "  to take effect. Transcript capture (threads.db poller) is deferred"
+    info "  to a v2 follow-up; today B12 is MCP-only on Zed."
+  fi
 fi
 
 # Grok setup
@@ -4295,6 +4351,7 @@ $INSTALL_CLINE && PLATFORMS_INSTALLED="$PLATFORMS_INSTALLED Cline"
 $INSTALL_OPENCODE && PLATFORMS_INSTALLED="$PLATFORMS_INSTALLED OpenCode"
 $INSTALL_GROK && PLATFORMS_INSTALLED="$PLATFORMS_INSTALLED Grok"
 
+VERIFY_RESULT=$((VERIFY_RESULT + B12_LINKS_LEFT))
 if [ $VERIFY_RESULT -eq 0 ]; then
   if [ -n "$PLATFORMS_INSTALLED" ]; then
     info "Installation complete! Restart your AI tools ($PLATFORMS_INSTALLED) to activate B12."

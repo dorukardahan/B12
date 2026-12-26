@@ -61,7 +61,7 @@ Session lifecycle:
        |                                 (proj:<name>, user:<setup>)
        v
 [Claude works] ─── uses memory MCP ──> Stores/retrieves silently
-       |            tools as needed      Updates user-profile.md
+       |            tools as needed
        v
 [PostToolUse] ─── memory tools ───────> Log usage patterns (feedback)
        |       ─── file tools ────────> Track active/modified files
@@ -93,9 +93,9 @@ Per-project markdown files that bridge between sessions:
 ### Layer 5: User profile (persistent identity)
 
 A markdown file in the project memory directory:
-- `~/.claude/projects/<project-hash>/memory/user-profile.md`
+- `~/.B12/projects/<project-hash>/memory/user-profile.md`
 - Contains: communication style, preferences, work context, learned patterns
-- Claude updates it proactively when learning new preferences
+- You maintain it; a preference that Claude learns becomes a memory with the tag `user:pref`
 - Loaded by SessionStart if updated within last 7 days (lazy loading)
 - Best for: Personal context that makes Claude feel like a consistent collaborator
 
@@ -122,7 +122,7 @@ On `startup` or `resume`:
 4. Loads cross-project topic hints from consolidation index
 5. Loads feedback digest alerts (if recent)
 6. Pre-fetches project-relevant + universal memories via FTS5 + tag queries
-7. Combines everything with scope-aware behavioral instructions
+7. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
 8. Outputs as `additionalContext` JSON
 
 On `compact`:
@@ -166,7 +166,7 @@ Process:
 1. Intercepts `mcp__B12__memory_store` calls
 2. Derives project name from CWD
 3. Detects setup context (personal/work)
-4. Injects `proj:<name>` and `user:<setup>` tags if missing
+4. Puts all tags into `metadata.tags`, the only place where the server reads them, and adds `proj:<name>` and `user:<setup>` if missing
 5. Returns modified tool input
 
 ### PreCompact hook (v2)

@@ -35,9 +35,9 @@ def test_commands_and_code_are_not_sentences(text):
 
 @pytest.mark.parametrize("text", [
     "because the scanner rejects symlinks outside the home folder, which is safer.",
-    "çünkü ürün stratejisi içeriyor ve iki alt-repo'dan birine gömmek istememiştim.",
-    "workaround for the same clip cost about 1.3 0G and still cut 5 cue endings early ([[transcribe-notes]]).",
-    "yerine `0g.ai/{path}` alıyor (0g-edge proxy). get.0g.ai zaten canlı surface'i.",
+    "çünkü tasarım notları içeriyor ve iki klasörden birine koymak istememiştim.",
+    "workaround for the same report took about 1.3 hours and still left 5 rows empty ([[report-notes]]).",
+    "yerine `example.com/{path}` alıyor (edge proxy). docs.example.com zaten yayında olan adres.",
     "because the router call to the preview endpoint timed out. Standard tier was fine.",
 ])
 def test_sentences_are_kept(text):
