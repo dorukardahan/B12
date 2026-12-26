@@ -78,18 +78,18 @@ def shorten(text: str, limit: int) -> str:
     return text[:space if space > 0 else limit] + ' …'
 
 
-_LONG_QUERY_RE = re.compile(r'(https?://[^\s?]+\?)\S{30,}')
+_LONG_QUERY_RE = re.compile(r'(https?://[^\s?]+\?)[!-~]{30,}')
 _NO_SPACES_RE = re.compile('[\u3040-\u9fff\uac00-\ud7af]')   # Japanese, Chinese, Korean
 
 
 def last_requests(typed: list, waiting: int, count: int, limit: int) -> list:
     """What the user asked for last, the latest first and with more room. The last `waiting` messages have no reply yet.
 
-    A single "yes" or "ok" on the way asks for nothing.
+    A single "yes" or "ok" on the way asks for nothing. One without a reply answers the question that looks open.
     """
     asked = {}
     for n, text in enumerate(reversed(typed)):
-        if n and len(text.split()) == 1 and len(text) <= (3 if _NO_SPACES_RE.search(text) else 8):
+        if n >= max(waiting, 1) and len(text.split()) == 1 and len(text) <= (3 if _NO_SPACES_RE.search(text) else 8):
             continue
         text = _LONG_QUERY_RE.sub(r'\1…', text)
         line = shorten(text, limit)
@@ -218,15 +218,17 @@ _TO_USER_RE = re.compile(
     r'(?i)\b(?:shall|should|may|can) (?:i|we)\b|\b(?:do|would|could|can|will|are|did|have) you\b|\byou (?:want|like|prefer|think)\b'
     r'|\w[ae][yl][ıi]m\b|m[ıiuü]s[ıiuü]n(?:[ıiuü]z)?\b|\bolur mu\b|\bister\b')
 _ANSWER_RE = re.compile(r'(?i)\W*(?:yes|no|nothing|evet|hayır|yok)\b')
-_FROM_USER_RE = re.compile(r'(?i)\byour?\b|\bsen(?:in|den|ce)?\b|\bsana\b|\bkarar|\bdecisions?\b')   # "I need from you:"
+_FOR_USER_RE = re.compile(   # the line above a list: "I need from you:", "Two things to decide:", "Sorular:"
+    r'(?i)\byour?\b|\bdeci(?:de|sions?)\b|\bquestions?\b|\banswers?\b|\bneed to know\b|\b(?:shall|should) (?:i|we)\b'
+    r'|\bsen(?:in|den|ce)?\b|\bsana\b|\bkarar|\bsoru(?!n)|\bcevap|\bcevab|\bonay')
 
 
 def closing_question(text: str, max_len: int = 240) -> str:
     """The question to the user in the last three paragraphs of a reply, with the sentences before it that fit.
 
     Its options may follow as a list. A list of questions counts when one of them, or the line above, speaks to
-    the user. So does a question the reply goes on to answer: "Shall I publish it? I would." is one, "Why did it
-    fail? Because ..." is not.
+    the user, or when the reply ends with it. A question the reply goes on to answer counts only when it speaks to
+    the user: "Shall I publish it? I would." does, "Why did it fail? Because ..." does not.
     """
     parts, paragraphs, below = _outline(text), 0, ''   # below: the first sentence under this part
     asks = lambda n: n >= 0 and parts[n][0] == 'item' and parts[n][2] and _asks(parts[n][2][-1])
@@ -234,12 +236,12 @@ def closing_question(text: str, max_len: int = 240) -> str:
     while n >= 0 and paragraphs < 3:
         kind, level, sentences, *_ = parts[n]
         if asks(n):
-            questions = []
+            questions, at_the_end = [], n == len(parts) - 1
             while asks(n):
                 questions[:0] = parts[n][2]
                 n -= 1
             label = parts[n][2][-1] if n >= 0 and parts[n][0] != 'item' and parts[n][2] and parts[n][2][-1].endswith(':') else ''
-            if _FROM_USER_RE.search(label) or any(_TO_USER_RE.search(q) for q in questions):
+            if _FOR_USER_RE.search(label) or any(_TO_USER_RE.search(q) for q in questions) or (at_the_end and not label):
                 return ' '.join(filter(None, (label, *questions)))
             continue
         for last in reversed(range(len(sentences))):

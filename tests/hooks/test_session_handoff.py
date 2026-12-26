@@ -136,12 +136,19 @@ def test_an_answer_nobody_acted_on_is_shown(hooks_dir, hook_env, tmp_path):
                        "**Question to the user**: It works. Shall I publish it?")
 
 
+def test_a_short_answer_nobody_acted_on_is_shown_too(hooks_dir, hook_env, tmp_path):
+    """Without it the question still looks open."""
+    handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser.", **HUMAN), user("ok", **HUMAN), reply("It works. Shall I publish it?"), user("evet", **HUMAN), queued("Leave the docs alone."))[0]
+    assert handoff.startswith("**Asked last**:\n  - Test the parser.\n  - evet (no reply yet)\n  - Leave the docs alone. (no reply yet)\n")
+
+
 @pytest.mark.parametrize("asked, shown", [
     (["Move the backup to the new disk.", "Testleri çalıştır", "evet", "Sürümü yayınla", "ok"], ["Testleri çalıştır", "Sürümü yayınla", "ok"]),
     (["把备份移动到新磁盘并检查日志", "是", "修复登录页面错误", "Fix lint"], ["把备份移动到新磁盘并检查日志", "修复登录页面错误", "Fix lint"]),
     # The long part of a link says nothing, and the latest request gets more room
     (["Read https://example.com/a?v=1 now.", "See https://example.com/b?thread=" + "9" * 40 + " and answer it."], ["Read https://example.com/a?v=1 now.", "See https://example.com/b?… and answer it."]),
     (["First" + " word" * 90, "Fix the login.", "Final" + " word" * 90], ["First" + " word" * 30 + " …", "Fix the login.", "Final" + " word" * 78 + " …"]),
+    (["看看https://example.com/issues?id=5这个页面为什么打不开，请修复并且加上测试，然后提交一个新的拉取请求，谢谢你", "Fix lint"], ["看看https://example.com/issues?id=5这个页面为什么打不开，请修复并且加上测试，然后提交一个新的拉取请求，谢谢你", "Fix lint"]),
     # A repeated request counts where it was made last
     (["Go on with this.", "Test the parser.", "Test the writer.", "Test the cache.", "Go on with this."], ["Test the writer.", "Test the cache.", "Go on with this."]),
 ])
@@ -246,7 +253,7 @@ def test_a_request_far_back_is_found(hooks_dir, hook_env, tmp_path):
 
 def test_a_damaged_or_odd_line_costs_only_itself(hooks_dir, hook_env, tmp_path):
     """A line separator of Unicode inside a message, a byte that is no UTF-8, and a locale without "…"."""
-    lines = [user("Test the parser\u2028again, " + "and check the log " * 30, **HUMAN), '{"type": "x", "v": "\udcff"}', reply("It works\u2028now.")]
+    lines = [user("Test the parser\u2028again, " + "and check the log " * 30, **HUMAN), '{"type": "x", "v": "\udcff"}', "[" * 200000, reply("It works\u2028now.")]
     for env in (hook_env, {**hook_env, "LC_ALL": "en_US.ISO8859-1"}, {**hook_env, "LC_ALL": "C"}):
         notes = _notes(hooks_dir, env, tmp_path, lines)
         assert notes[3].startswith("  - Test the parser again, and check") and notes[3].endswith(" …") and notes[5] == "LAST REPLY (its opening): It works now."
@@ -370,8 +377,12 @@ def test_how_a_reply_opens(text, state):
     ("- **Canlıda mı?** Hayır, son sürüm daha eski.\n- **Testler:** Geçti.", ""),
     ('The delete button works again. The dialog now asks "Delete all files?"', ""),
     ("Shall I start?\n\nI started.\n\nThe first part is done.\n\nAll is done.", ""),
-    # A list of questions counts when it speaks to the user, all of them or the line above
+    # A list of questions counts when it speaks to the user, one of them or the line above, or when the reply ends with it
     ("I look into it while the tests run. The plan:\n- Which formats does the parser read?\n- Is there a second store?", ""),
+    ("Sorunlar:\n- Neden yavaş?\n- Neden büyük?\n\nİkisine de bakıyorum.", ""),
+    ("The importer reads both formats.\n\nBefore I go on, two things to decide:\n1. Postgres or SQLite?\n2. Keep the old API?", "Before I go on, two things to decide: Postgres or SQLite? Keep the old API?"),
+    ("Testler geçti.\n\n**Sorular:**\n- Hangi disk?\n- Hangi biçim?\n\nCevabına göre devam ederim.", "Sorular: Hangi disk? Hangi biçim?"),
+    ("The tests pass.\n\n1. Postgres or SQLite?\n2. Keep the old API?", "Postgres or SQLite? Keep the old API?"),
     ("The parser works. I need from you:\n- Which disk?\n- Which format?", "I need from you: Which disk? Which format?"),
     ("Bekleyenler:\n- Eski tabloyu sileyim mi?\n- Formda ne yazacak?", "Bekleyenler: Eski tabloyu sileyim mi? Formda ne yazacak?"),
 ])

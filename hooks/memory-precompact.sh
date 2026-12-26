@@ -113,7 +113,7 @@ def read_all(lines, far_back=False):
     for line in lines:
         try:
             read(line, far_back)
-        except (ValueError, KeyError, TypeError, AttributeError):   # a damaged or odd line
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):   # a damaged or odd line
             continue
 
 
