@@ -90,7 +90,7 @@ def _write(tmp_path, lines=SESSION):
 
 
 def _database(env):
-    path = Path(env["HOME"]) / "Library/Application Support/mcp-memory/sqlite_vec.db"
+    path = Path(env["HOME"]) / ("Library/Application Support" if sys.platform == "darwin" else ".local/share") / "mcp-memory/sqlite_vec.db"
     path.parent.mkdir(parents=True)
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, tags TEXT, memory_type TEXT, updated_at REAL, deleted_at REAL)")
