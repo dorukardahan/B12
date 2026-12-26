@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - standalone partial install
 
 # ── Constants ────────────────────────────────────────────────────────
 
-VERSION = "11.85.1"  # keep in sync with package.json / plugin.json / B12_VERSION (see docs/releasing.md)
+VERSION = "11.86.0"  # keep in sync with package.json / plugin.json / B12_VERSION (see docs/releasing.md)
 
 _HOME = Path.home()
 _B12_DIR = Path(os.environ.get("B12_DATA_DIR", _HOME / ".B12"))

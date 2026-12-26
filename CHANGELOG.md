@@ -2,28 +2,37 @@
 
 All notable changes to B12 are documented in this file.
 
-## [Unreleased]
+## [v11.86.0] — 2026-12-26
+
+Memories that fit the prompt, captures that are whole sentences, and one policy for every tool.
+
+### Added
+- `./install.sh --health` checks that the embed daemon can answer the prompt hook.
+- `B12_FOLLOW_LINKS=1` lets the installer write through links, for example into a dotfiles repository.
 
 ### Changed
-- The prompt hook shows only memories that belong to the prompt, and nothing when none does. A memory has to share a name with the prompt and mean something similar; the embed daemon decides in one call (op `prompt_recall`). Judged by hand on 101 real prompts, 13% of the shown memories belonged to the prompt before and 86% now, and the memories that were needed are found about as often. A lookup takes about 0.3 s instead of 0.7 s. The hook needs the embed daemon now, and with it the venv of `./install.sh --full`: without them, and while the daemon loads the model, it shows nothing, and the assistant can still call `memory_search`.
-- One memory policy in every tool. The session-start text, the `b12-memory` skills, the templates for Codex, Cursor, Gemini, OpenCode, Cline, Continue, Grok, Kimi, VS Code and Windsurf, the Antigravity rule and the MCP server now say the same, word for word from `config/memory-policy.md`: search only for history that is in neither the conversation nor the project files, and store without being asked when a decision, a correction or a lasting fact is settled that nothing else records. Before, some texts asked for a search on every recall word and at every session start, others allowed storing only on request. The long templates shrink from about 150 lines to about 20.
-- The sentence after a compaction no longer asks the agent to store key learnings, and the usage alerts no longer ask for more memories, updates or quality checks.
-- The installer leaves a target alone that is a link or lies behind one in the home folder, and names it in a message: instruction files, rules, skills, plugins, MCP and settings files, launchd jobs, and the embedding-model repair at the end. Before, it wrote through the link, so installing B12 for one tool changed the rule file of all tools that share it. To write through links, for example into a dotfiles repository, set `B12_FOLLOW_LINKS=1`.
+- The prompt hook shows only memories that belong to the prompt, and nothing when none does. A memory has to share a name with the prompt and mean something similar. Judged by hand on 101 real prompts, 86% of the shown memories belonged to the prompt, against 13% before, and the ones that were needed are found about as often. A lookup takes about 0.3 s instead of 0.7 s.
+- The prompt hook needs the embed daemon and `nc -U` now, and so the venv of `./install.sh --full`. With `--minimal`, and while the daemon loads its model, it shows nothing; `memory_search` works as before. `B12_AGING_ALPHA` and `B12_WEIGHT_*` affect `memory_search` only, and the `hook_retrieval` entries of the usage log have fewer fields.
+- All texts that B12 gives an assistant state one policy, word for word: search only for history that is in neither the conversation nor the project files, and store without being asked when a decision, a correction or a lasting fact is settled that nothing else records. Before, some texts asked for a search on every recall word, others allowed storing only on request. Run `./install.sh --<tool>` again and restart the tool to get the new text.
+- After a compaction the session-start text no longer asks the assistant to store key learnings, and the usage alerts no longer ask for more memories, updates or quality checks.
+- The installer leaves a target alone that is a link or lies behind one in the home folder, and names it in a message. Before, it wrote through the link, so installing B12 for one tool changed the rule file of every tool that shares it.
 
 ### Removed
-- The line that told the agent to "surface these memories aggressively" after a word such as "earlier", the filler results (graph neighbours, keyword matches without the embed daemon, alias words, the hint on few results), and the periodic and topic-shift re-surfacing with `scripts/b12_long_session.py`, `B12_RESURFACE_EVERY_N` and `B12_TOPICSHIFT_*`.
+- The line that told the assistant to "surface these memories aggressively" after a word such as "earlier", and the filler results: graph neighbours, alias words, and keyword matches without the embed daemon.
+- The periodic and topic-shift re-surfacing in long sessions, with `B12_RESURFACE_EVERY_N` and `B12_TOPICSHIFT_*`.
 
 ### Fixed
-- Automatic capture stores whole statements instead of the piece around a matched word. The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, the Codex session end and the Grok hooks share one extraction: a pattern picks a sentence, and only the complete sentence is stored, together with the one before it when it leans on that. On a sample of 477 real hook events the share of half sentences fell from 91% to 0. Quoted lines, code blocks, front matter and written code files are no longer captured.
-- What the `Stop`, `SubagentStop`, goal and tool-failure hooks find reaches the store in every session. Only the checkpoint hook writes their buffer, and it stopped before that whenever its own tool call held nothing to scan, so in a session that wrote only code the finds were deleted after a day.
-- The session-start text shows Turkish letters and the B12 pill instead of `\u0131` and `\ud83d`, and a backslash in the project path or in a memory no longer cuts it off.
-- The texts say where the tags of a memory go: into `metadata`. Several described them as an argument of `memory_store`, which the server drops without a word, so a search with the project tag did not find the memory. The usage log reads them from there as well.
-- The tag hook for Claude Code keeps all tags of `memory_store` in `metadata`. A list without a `user:` tag became one broken string, and tags given outside `metadata`, or added by the hook itself, were lost. The Codex hook reminds the assistant only when the project tag is missing.
-- The texts no longer suggest an importance of 0.7 for a "temporary" memory, which a search ranks above an ordinary one, say that `after` and `before` take ISO dates, and no longer promise that `memory_forget` hides a session. `/b12-status` calls `memory_quality` with an action that exists.
-- `./install.sh --codex` no longer deletes a skill behind a link when it removes old copies from `~/.codex/skills`.
-- A linked launchd job no longer stops the installer (the linked job of the MCP daemon is restarted, but not rewritten), and `--antigravity` with `B12_FOLLOW_LINKS=1` keeps the link of its config file.
-- An embed daemon that cannot answer the prompt hook no longer silences it until it exits: one of an older version, or one that an old launchd job started with another embedding model. The hook asks it to stop, `./install.sh --health` warns about it, and the installer corrects the model in such jobs.
-- An upgrade replaces each hook file in one step, and the scripts before the hooks. A hook that ran at that moment went on in the middle of the new text and stopped with a syntax error, so a session that ended during an upgrade was not saved.
+- Automatic capture stores whole statements instead of the piece around a matched word. On 477 real hook events the share of half sentences fell from 91% to 0. Quoted lines, code blocks, front matter and code files are no longer captured. Half sentences from older versions stay in the store: `memory_search` still finds them, the prompt hook skips them.
+- What the `Stop`, `SubagentStop`, goal and tool-failure hooks find reaches the store in every session, not only in one that also writes prose.
+- Tags of `memory_store` belong into `metadata`; the server drops them elsewhere without a word. The texts say so now, and the tag hook for Claude Code moves them there. It also no longer turns a list without a `user:` tag into one broken string.
+- The session-start text shows Turkish letters and emoji instead of codes such as `\u0131`, and a backslash in a path or a memory no longer cuts it off. Lines of the session summary are no longer cut at 120 characters.
+- The texts no longer suggest an importance that ranks a "temporary" memory above an ordinary one, say that `after` and `before` take ISO dates, and no longer promise that `memory_forget` hides a session. `/b12-status` calls `memory_quality` with an action that exists.
+- `./install.sh --codex` no longer deletes a skill behind a link when it removes old copies from `~/.codex/skills`, and a linked launchd job no longer stops the installer.
+- An embed daemon of an older version, or one that an old launchd job started with another model, is replaced instead of silencing the prompt hook. The installer corrects the model in such jobs.
+- An upgrade replaces each hook file in one step. A hook that ran at that moment could stop with a syntax error, so a session that ended during an upgrade was not saved.
+
+### Internal
+- The capture hooks share one extraction (`extract_statements()` in `scripts/shared_patterns.py`), and a test compares every instruction text with `config/memory-policy.md`. The OpenCode plugin has its own lookup and capture; both are unchanged.
 
 ## [v11.85.1] — 2026-12-17
 
