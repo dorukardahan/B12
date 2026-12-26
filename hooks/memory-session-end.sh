@@ -1005,7 +1005,7 @@ try:
                 "scope": "project", "type": mem_type,
                 "source_session": session_id[:12],
                 "importance_score": imp,
-                "extraction_method": "regex_v2",
+                "extraction_method": "regex_v2", "whole": True,
                 "extraction_patterns": [_section_hdr.lstrip('# ')]
             })
             m_emb = micro_emb_bytes[i]

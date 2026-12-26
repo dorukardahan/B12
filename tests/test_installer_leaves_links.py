@@ -74,7 +74,7 @@ def _function(name: str) -> str:
 
 
 def _run(home: Path, call: str, first: str = "", **env: str) -> str:
-    helpers = [n for n in ("b12_is_link", "inject_b12_section", "b12_sha256", "b12_file_is_shipped", "b12_skill_is_installer_owned",
+    helpers = [n for n in ("b12_is_link", "b12_copy", "inject_b12_section", "b12_sha256", "b12_file_is_shipped", "b12_skill_is_installer_owned",
                            "is_claude_setup_dir") if f"\n{n}() {{\n" in SOURCE]
     script = "\n".join([
         'info() { echo "OK $1"; }; warn() { echo "WARN $1"; }; error() { echo "ERR $1"; exit 1; }; launchctl() { :; }; B12_LINKS_LEFT=0',
@@ -99,7 +99,7 @@ def _home(tmp_path: Path, target: str) -> Path:
     for folder in (".claude", ".codex", ".grok"):   # what the functions take for an installed tool
         (home / folder).mkdir(exist_ok=True)
     (home / ".claude" / "projects").mkdir()
-    shutil.copytree(ROOT / "hooks", home / ".B12" / "hooks", ignore=lambda d, names: [n for n in names if not n.startswith("memory-codex-")])
+    shutil.copytree(ROOT / "hooks", home / ".B12" / "hooks", dirs_exist_ok=True, ignore=lambda d, names: [n for n in names if not n.startswith("memory-codex-")])
     return home
 
 
@@ -202,3 +202,16 @@ def test_a_linked_daemon_job_is_restarted_but_not_rewritten(tmp_path):
                'uname() { echo Darwin; }; sleep() { :; }; launchctl() { echo "$*" >> "$HOME/calls"; echo com.b12.mcp.daemon; }')
     assert shared.read_text() == "mine\n" and "links left alone: 1" in out, out
     assert [line.split()[0] for line in (home / "calls").read_text().splitlines()] == ["list", "unload", "load"]
+
+
+@pytest.mark.parametrize("call, name", [("copy_hooks", "memory-session-end.sh"), ("copy_scripts", "scripts/shared_patterns.py")])
+def test_a_file_in_use_is_replaced_not_overwritten(call, name, tmp_path):
+    """bash reads a script piece by piece: new text under a running hook ends in a syntax error."""
+    home = _home(tmp_path, ".B12/hooks/scripts/x")
+    target = home / ".B12/hooks" / name
+    target.write_text("old text\n")
+    with target.open() as running:
+        out = _run(home, call, first='SCRIPT_DEST="$HOOK_DEST/scripts"')
+        assert running.read() == "old text\n", out
+    assert target.read_text() != "old text\n" and not list(target.parent.glob("*.b12new"))
+    assert SOURCE.index("\ncopy_scripts\n") < SOURCE.index("\ncopy_hooks\n")   # the new hooks need the new scripts

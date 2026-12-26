@@ -93,3 +93,15 @@ def test_older_agy_without_json_flag_still_works(home, monkeypatch):
     ok, detail = H._antigravity_plugin_loadable()
     assert ok, detail
     assert [c[1:] for c in calls] == [["plugin", "list", "--json"], ["plugin", "list"]]
+
+
+@pytest.mark.parametrize("recall, status", [
+    ({"ok": True, "results": []}, H.Status.OK),
+    ({"ok": False, "error": "model_not_loaded"}, H.Status.OK),              # it has just started
+    ({"ok": False, "error": "unknown_op: prompt_recall"}, H.Status.WARN),   # an older version: no memories with a prompt
+])
+def test_a_daemon_that_cannot_answer_the_prompt_hook_is_reported(monkeypatch, recall, status):
+    monkeypatch.setattr(H.os.path, "exists", lambda path: True)
+    monkeypatch.setattr(H, "_ask_embed_daemon", lambda request: {"ok": True} if request["op"] == "health" else recall)
+    result = H.check_embed_daemon()
+    assert result.status == status and (status == H.Status.OK or "unknown_op" in result.detail)

@@ -412,20 +412,26 @@ uninstall_gc_cron() {
 # ─────────────────────────────────────────────
 # Step 2: Copy hook scripts to shared location
 # ─────────────────────────────────────────────
+# b12_copy FILE FOLDER [MODE]. The new file gets its name in one step, so a hook that runs at
+# that moment keeps its old text. bash reads a script piece by piece, and `cp` over the file
+# would let it go on in the middle of the new text.
+b12_copy() {
+  local new="$2/$(basename "$1")"
+  cp "$1" "$new.b12new" && { [ -z "${3:-}" ] || chmod "$3" "$new.b12new"; } && mv -f "$new.b12new" "$new"
+}
+
 copy_hooks() {
   local count=0
   for f in "$HOOK_SOURCE"/memory-*.sh "$HOOK_SOURCE"/memory-*.py; do
     [ -f "$f" ] || continue
-    cp "$f" "$HOOK_DEST/"
-    chmod +x "$HOOK_DEST/$(basename "$f")"
+    b12_copy "$f" "$HOOK_DEST" +x
     count=$((count + 1))
   done
   # Shared hook helper (b12_async_fork, b12_sync_watchdog, b12_should_skip_trivial)
   # sourced by memory-retrieval / memory-proactive-surface / memory-checkpoint /
   # memory-working-context / memory-feedback as of v11.34 / P-SPEED.
   if [ -f "$HOOK_SOURCE/_b12_common.sh" ]; then
-    cp "$HOOK_SOURCE/_b12_common.sh" "$HOOK_DEST/"
-    chmod +x "$HOOK_DEST/_b12_common.sh"
+    b12_copy "$HOOK_SOURCE/_b12_common.sh" "$HOOK_DEST" +x
     count=$((count + 1))
   fi
   # Codex spillover helper sourced by memory-codex-session-start.sh.
@@ -434,8 +440,7 @@ copy_hooks() {
   # SessionStart's fallback `EMIT="$BODY"` shipped the raw payload and
   # bypassed the ~9.2KB direct-emit safeguard for issue #22861.
   if [ -f "$HOOK_SOURCE/_b12_codex_spillover.sh" ]; then
-    cp "$HOOK_SOURCE/_b12_codex_spillover.sh" "$HOOK_DEST/"
-    chmod +x "$HOOK_DEST/_b12_codex_spillover.sh"
+    b12_copy "$HOOK_SOURCE/_b12_codex_spillover.sh" "$HOOK_DEST" +x
     count=$((count + 1))
   fi
   info "Copied $count hook scripts to $HOOK_DEST"
@@ -451,13 +456,12 @@ copy_scripts() {
     [ -f "$f" ] || continue
     local base=$(basename "$f")
     case " $EXCLUDE " in *" $base "*) continue ;; esac
-    cp "$f" "$SCRIPT_DEST/"
+    b12_copy "$f" "$SCRIPT_DEST"
     count=$((count + 1))
   done
   # Smoke harness — bash script, not matched by the *.py glob above.
   if [ -f "$SCRIPT_SOURCE/b12_smoke.sh" ]; then
-    cp "$SCRIPT_SOURCE/b12_smoke.sh" "$SCRIPT_DEST/"
-    chmod +x "$SCRIPT_DEST/b12_smoke.sh"
+    b12_copy "$SCRIPT_SOURCE/b12_smoke.sh" "$SCRIPT_DEST" +x
     count=$((count + 1))
   fi
   # Make MCP server executable
@@ -545,12 +549,16 @@ update_launchd_plists() {
     # Constraint Violation") on its first spawn after each Homebrew Python
     # upgrade, because launchd recorded the old interpreter's identity. Start
     # it through /bin/sh, which execs Python in the same process, as the
-    # templates do. The daemon plist is skipped: install_mcp_daemon renders it
-    # from the template.
+    # templates do. A job that names an outdated embedding model gets the model of
+    # the store: it starts the embed daemon with its own environment, and a daemon
+    # with vectors of another size answers nothing. The daemon plist is skipped:
+    # install_mcp_daemon renders it from the template.
     if [ "$label" != "com.b12.mcp.daemon" ] && [ -n "$VENV_PYTHON" ] \
-      && python3 - "$plist" "$VENV_PYTHON" << 'PYEOF'
+      && python3 - "$plist" "$VENV_PYTHON" "$SCRIPT_SOURCE" << 'PYEOF'
 import os, plistlib, sys
 path, venv = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+from heal_embedding_model import resolve_canonical
 try:
     with open(path, 'rb') as f:
         data = plistlib.load(f)
@@ -558,10 +566,15 @@ except Exception:
     sys.exit(1)
 if not isinstance(data, dict):
     sys.exit(1)
-args = data.get('ProgramArguments')
-if not isinstance(args, list) or not args or args[0] != venv:
+args, env, model = data.get('ProgramArguments'), data.get('EnvironmentVariables'), resolve_canonical()[0]
+direct = isinstance(args, list) and args[:1] == [venv]
+outdated = isinstance(env, dict) and model and env.get('MCP_EMBEDDING_MODEL', model) != model
+if not direct and not outdated:
     sys.exit(1)
-data['ProgramArguments'] = ['/bin/sh', '-c', 'exec "$0" "$@"'] + args
+if direct:
+    data['ProgramArguments'] = ['/bin/sh', '-c', 'exec "$0" "$@"'] + args
+if outdated:
+    env['MCP_EMBEDDING_MODEL'] = model
 with open(path + '.b12tmp', 'wb') as f:
     plistlib.dump(data, f)
 os.replace(path + '.b12tmp', path)
@@ -585,7 +598,7 @@ PYEOF
   done
 
   if [ "$updated" -gt 0 ]; then
-    info "Updated $updated launchd plist(s) to current paths and interpreter"
+    info "Updated $updated launchd plist(s) to current paths, interpreter and embedding model"
   fi
 }
 
@@ -3873,11 +3886,12 @@ if $FULL_SETUP; then
   echo ""
 fi
 
-# Always create dirs and copy files (Claude Code hooks + scripts)
+# Always create dirs and copy files (Claude Code hooks + scripts). The scripts go
+# first: the new hooks need the new scripts, and the old hooks work with both.
 create_dirs
 seed_user_config
-copy_hooks
 copy_scripts
+copy_hooks
 restart_embed_daemon_if_running || warn "Embedding daemon restart failed — stop the running embed_daemon.py process before using the upgraded MCP client."
 update_launchd_plists
 

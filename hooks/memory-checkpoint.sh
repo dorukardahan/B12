@@ -102,8 +102,9 @@ SCAN_TEXT=$(echo "$INPUT" | jq -r '
   ] | map(select(. != null and . != "")) | join("\n") | tostring | .[:20000]
 ' 2>/dev/null)
 
-# Skip if nothing to scan
-if [ -z "$SCAN_TEXT" ] || [ ${#SCAN_TEXT} -lt 20 ]; then
+# Skip if there is nothing to scan and no batch of three in the buffer. The Stop,
+# SubagentStop, goal and tool-failure hooks fill it, and only this hook stores it.
+if [ ${#SCAN_TEXT} -lt 20 ] && [ "$(cat "$BUFFER_FILE" 2>/dev/null | wc -l)" -lt 3 ]; then
   echo '{}'
   exit 0
 fi
@@ -238,7 +239,7 @@ scan_text = clip(scan_text, 4000)
 
 # ── Layer 0: Skip session summary recitations ───────────────
 if summary_filter(scan_text):
-    sys.exit(0)
+    scan_text = ""
 
 # ── Layer 1: Check for [Label] prefix auto-classification ───
 prefix_classified = False
@@ -249,6 +250,7 @@ if prefix_text:
     with open(buffer_file, "a") as f:
         f.write(json.dumps({
             "content": _pii_scrub(prefix_text),
+            "whole": True,
             "category": prefix_result["type"],
             "score": 9,
             "hash": h,
@@ -272,10 +274,8 @@ PATTERNS = [
 ]
 
 if not prefix_classified:
-    matches = [{"content": text, "category": "general", "score": score, "hash": content_hash(text)}
+    matches = [{"content": text, "whole": True, "category": "general", "score": score, "hash": content_hash(text)}
                for text, _, score in extract_statements(scan_text, PATTERNS)]
-    if not matches:
-        sys.exit(0)
 
     # ── ML classify via daemon (LogReg head over embeddings) ─────
     import socket as _sock
@@ -409,6 +409,7 @@ try:
         metadata = validate_metadata({
             "type": item["category"],
             "source": "checkpoint",
+            "whole": bool(item.get("whole")),   # a sentence, not a raw excerpt (see prompt_recall.py)
             "importance_score": importance_score,
             "project": project_name,
             "content_hash": item["hash"],

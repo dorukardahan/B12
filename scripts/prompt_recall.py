@@ -52,7 +52,7 @@ _NOISE_RE = re.compile(
     r'<pasted_content[^>]*>.*?(?:</pasted_content[^>]*>|\Z)|\[Image #?\d*[^\]]*\]|https?://\S+'
     r'|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]+\b', re.S)
 _JOINED_RE = re.compile(r'\w+(?:[-_./]\w+)+')
-_LABELS_RE = re.compile(r'^(?:\[[^\]]*\]\s*)+')
+_LABELS_RE = re.compile(r'^(?:• *)?(?:\[[^\]\n]*\]\s*)+', re.M)   # "[Decision] ", also in the lines of a merged memory
 _HALF_RE = re.compile(r'^["“\'(*_]*[a-zçğıöşü,;:)\]]')
 
 
@@ -105,7 +105,7 @@ def _names(terms, text):
                 end += 1
             while start and (text[start - 1].isalnum() or (text[start - 1] in '-_./' and text[start - 2:start - 1].isalnum())):
                 start -= 1
-            word, before = text[start:end].rstrip('-_./'), text[:start].rstrip(' *_`"\'(#-“‘[')
+            word, before = text[start:end].rstrip('-_./'), text[:start].rstrip(' *_`"\'(#-•“‘[')
             if ((len(word) > 1 and word.isupper()) or any(c.isdigit() for c in word) or re.search(r'\w[-_./]\w|[a-z][A-Z]', word)
                     or any(part[0].isupper() for part in word.split()[1:]) or text[:start].count('`') % 2):
                 sure.setdefault(term, word)
@@ -189,8 +189,9 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
         except ValueError:
             meta = {}
         meta = meta if isinstance(meta, dict) else {}
-        kept = meta.get('source_type') == 'user'   # memory_store writes this, the hooks do not
-        if not kept and (_HALF_RE.match(_LABELS_RE.sub('', content)) or content.startswith('[error]')):
+        automatic = meta.get('extraction_method') or meta.get('source') in ('checkpoint', 'precompact')
+        kept = meta.get('source_type') == 'user' and not automatic   # memory_store writes this, and so does the OpenCode plugin
+        if not kept and not meta.get('whole') and (_HALF_RE.match(_LABELS_RE.sub('', content)) or content.startswith('[error]')):
             continue   # half a sentence or a raw tool failure from automatic capture
         sure, unsure = written[i]
         names = {t: word for t, word in unsure.items() if t in proper} | sure
