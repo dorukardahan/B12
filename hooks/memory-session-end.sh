@@ -164,8 +164,8 @@ sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
                              INFRA_RE, CONTENT_RE,
-                             summary_filter, clip, closing_question, extract_statements, open_work,
-                             opening, reply_blocks, shorten, typed_text)
+                             summary_filter, clip, extract_statements)
+from session_note import closing_question, open_work, opening, reply_blocks, shorten, typed_text
 try:
     from b12_pii_scrubber import scrub as _pii_scrub
 except ImportError:
@@ -242,8 +242,6 @@ try:
                 if typed:
                     answered = False
                     user_messages.append(' '.join(typed.split())[:300])
-                    preferences += [f"[user] {c}" for c, _, _ in
-                                    extract_statements(clip(typed, 2000), [(PREFERENCE_RE, '', 0)], limit=1, min_words=3)]
 
                 stamp = obj.get('timestamp') or stamp
                 result = obj.get('toolUseResult')
@@ -570,7 +568,7 @@ if asked:
 # The last reply says how things stand. What an earlier one planned may be done by now.
 last_reply = scrub(last_reply)
 if opening(last_reply):
-    handoff_lines.append(f"**Last reply**: {opening(last_reply)}")
+    handoff_lines.append(f"**Last reply** (its opening): {opening(last_reply)}")
 
 def days_before_the_end(when):
     try:
@@ -581,7 +579,7 @@ def days_before_the_end(when):
 # Open work: what the last reply names as open, and the open entries of the task list, the latest first.
 # A long session keeps entries nobody has touched for weeks; those tell nothing about its end.
 pending = open_work(last_reply) + [
-    shorten(subject, 160) for subject, state, when in sorted(tasks.values(), key=lambda t: str(t[2]), reverse=True)
+    shorten(scrub(subject), 160) for subject, state, when in sorted(tasks.values(), key=lambda t: str(t[2]), reverse=True)
     if state in ('pending', 'in_progress') and days_before_the_end(when) < 21]
 if pending:
     handoff_lines.append(f"**Pending**{f' (6 of {len(pending)})' if len(pending) > 6 else ''}:")

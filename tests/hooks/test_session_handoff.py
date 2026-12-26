@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import shared_patterns as sp  # noqa: E402
+import session_note as sn  # noqa: E402
 import transcript_adapter  # noqa: E402
 
 HUMAN = {"origin": {"kind": "human"}}
@@ -25,8 +25,13 @@ def user(text, **fields):
     return {"type": "user", "message": {"role": "user", "content": text}, **fields}
 
 
-def reply(*texts):
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": t} for t in texts]}}
+def queued(text, **fields):
+    """A message typed while the agent works."""
+    return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": text, "commandMode": "prompt", **HUMAN, **fields}}
+
+
+def reply(*texts, **fields):
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": t} for t in texts]}, **fields}
 
 
 def task(number, subject, day=20):
@@ -39,6 +44,8 @@ def task_state(number, state):
                 toolUseResult={"success": True, "taskId": str(number), "updatedFields": ["status"], "statusChange": {"from": "pending", "to": state}})
 
 
+# ── Who said it ─────────────────────────────────────────────
+
 NOT_TYPED = [
     user([{"type": "tool_result", "tool_use_id": "t", "content": "Exit code 1"}], toolUseResult="Error: Exit code 1"),
     user("Base directory for this skill: /skills/review", isMeta=True, sourceToolUseID="t"),
@@ -46,17 +53,24 @@ NOT_TYPED = [
     user("Look into the parser.", isSidechain=True),
     user("<task-notification>\n<status>completed</status>", origin={"kind": "task-notification"}),
     user("Please send me your branch name.", origin={"kind": "peer", "from": "other"}),
+    user('Another Claude session sent a message: <teammate-message id="x">Done.</teammate-message>'),   # versions without `origin`
     user("<local-command-stdout>Set effort level to high</local-command-stdout>"),
     user("<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args></command-args>"),
+    user("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus high</command-args>"),
     user("<bash-input>git status</bash-input>"),
     user("[Request interrupted by user for tool use]"),
+    queued("<task-notification>\n<status>completed</status>", commandMode="task-notification"),
+    queued("Please send me your branch name.", origin={"kind": "peer"}, isMeta=True),
+    {"type": "attachment", "attachment": {"type": "file", "content": "notes"}},
     {"type": "assistant", "message": {"content": "We keep SQLite."}},
     {"type": "system", "subtype": "compact_boundary"},
 ]
 TYPED = [
     (user("Move the backup to the new disk.", **HUMAN), "Move the backup to the new disk."),
-    (user("Yedeği yeni diske taşı."), "Yedeği yeni diske taşı."),   # versions without `origin`
+    (user("Yedeği yeni diske taşı."), "Yedeği yeni diske taşı."),
     ({"type": "human", "message": {"content": "From an adapter."}}, "From an adapter."),
+    (queued("Stop, do not publish it before Friday."), "Stop, do not publish it before Friday."),
+    (queued([{"type": "text", "text": "[Image #1] Use this one."}, {"type": "image", "source": {}}]), "Use this one."),
     (user([{"type": "image", "source": {}}, {"type": "text", "text": "[Image #2] Why is this red?"}], **HUMAN), "Why is this red?"),
     (user("<command-message>review is running…</command-message>\n<command-name>/review</command-name>\n<command-args>the new parser</command-args>", **HUMAN), "/review the new parser"),
     (user('Check this:\n<pasted_content id="1f">\nThe log ends here.\n</pasted_content id="1f">', **HUMAN), "Check this:\n\nThe log ends here."),
@@ -68,28 +82,23 @@ TYPED = [
 ]
 
 
-@pytest.mark.parametrize("line", NOT_TYPED, ids=lambda line: str(line["message"]["content"])[:24] if "message" in line else line["type"])
-def test_only_the_user_is_quoted_as_the_user(line, tmp_path):
-    assert sp.typed_text(line) == ""
+@pytest.mark.parametrize("line", NOT_TYPED, ids=lambda line: json.dumps(line)[-60:])
+def test_only_the_user_is_quoted_as_the_user(line):
+    assert sn.typed_text(line) == ""
 
 
 @pytest.mark.parametrize("line, text", TYPED, ids=[t[:20] for _, t in TYPED])
 def test_typed_messages_are_read(line, text):
-    assert sp.typed_text(line) == text
+    assert sn.typed_text(line) == text
 
 
 def test_the_transcript_adapter_reads_the_same(tmp_path):
-    (tmp_path / "t.jsonl").write_text("".join(json.dumps(x) + "\n" for x in [TYPED[0][0], *NOT_TYPED[:-2], reply("We moved it.")]))
+    (tmp_path / "t.jsonl").write_text("".join(json.dumps(x) + "\n" for x in [TYPED[0][0], *NOT_TYPED[:-2], TYPED[3][0], reply("We moved it.")]))
     _, messages = transcript_adapter.parse(str(tmp_path / "t.jsonl"))
-    assert [(m.role, m.content) for m in messages] == [("user", TYPED[0][1]), ("assistant", "We moved it.")]
+    assert [(m.role, m.content) for m in messages] == [("user", TYPED[0][1]), ("user", TYPED[3][1]), ("assistant", "We moved it.")]
 
 
-def test_typed_text_is_quick_on_odd_text():
-    start = time.monotonic()
-    for text in ("<command-name>x" * 20000, "<bash-input>" * 20000, "<system-reminder>a</system-reminder>" * 9000, "<pasted_content" * 20000):
-        sp.typed_text(user(text))
-    assert time.monotonic() - start < 2
-
+# ── The note as a whole ─────────────────────────────────────
 
 def _end(hooks_dir, env, tmp_path, *lines):
     """Run the session end hook; returns (handoff, summary)."""
@@ -97,9 +106,9 @@ def _end(hooks_dir, env, tmp_path, *lines):
     (tmp_path / "t.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     r = subprocess.run(["bash", str(hooks_dir / "memory-session-end.sh")], env=env, capture_output=True, text=True, timeout=60, input=json.dumps(
         {"session_id": "handoff-1", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(tmp_path / "t.jsonl")}))
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 0 and "rror" not in r.stderr, r.stderr
     out = Path(env["B12_DATA_DIR"]) / "memory-summaries"
-    return (out / "demo-handoff.md").read_text(), (out / "demo-latest.md").read_text()
+    return (out / "demo-handoff.md").read_text().split("\n", 2)[-1], (out / "demo-latest.md").read_text()
 
 
 def test_the_handoff_tells_how_the_session_ended(hooks_dir, hook_env, tmp_path):
@@ -110,29 +119,53 @@ def test_the_handoff_tells_how_the_session_ended(hooks_dir, hook_env, tmp_path):
         task(1, "Write the parser"), task(2, "Publish the package"), task(3, "Ask for the logo"), task_state(1, "in_progress"), task_state(1, "completed"),
         task_state(3, "deleted"), *NOT_TYPED,
         user("Yes", **HUMAN), user("Now test the parser\nand fix what fails.", **HUMAN), reply("After the tests I will publish the remaining 3 files."),
-        {**reply("( 💊 B12 🧠 : saved to memory ✅ )\n\nThe parser passes all tests. The remaining 11 files are the same as before.\n\n| a | b |\n\n"
-                 "The version is 1.4 now. The package has a new name. Shall I publish it today? I would."), "timestamp": "2026-01-28T10:00:00.000Z"})
-    assert handoff.split("\n", 2)[2] == (
-        "**Asked last**:\n  - Set up the parser project.\n  - Now test the parser and fix what fails.\n"
-        "**Last reply**: The parser passes all tests. The remaining 11 files are the same as before. The version is 1.4 now. The package has a new name.\n"
+        queued("Leave the docs alone."),
+        reply("( 💊 B12 🧠 : saved to memory ✅ )\n\nThe parser passes all tests. The remaining 11 files are the same as before.\n\n| a | b |\n\n"
+              "The version is 1.4 now. Shall I publish it today? I would.", timestamp="2026-01-28T10:00:00.000Z"))
+    assert handoff == (
+        "**Asked last**:\n  - Set up the parser project.\n  - Now test the parser and fix what fails.\n  - Leave the docs alone.\n"
+        "**Last reply** (its opening): The parser passes all tests. The remaining 11 files are the same as before. The version is 1.4 now.\n"
         "**Pending**:\n  - Publish the package\n"
-        "**Question to the user**: The version is 1.4 now. The package has a new name. Shall I publish it today?")
-    assert "- **User messages**: 3" in summary and "- Now test the parser and fix what fails." in summary
+        "**Question to the user**: The version is 1.4 now. Shall I publish it today?")
+    assert "- **User messages**: 4" in summary and "- Leave the docs alone." in summary
 
 
 def test_an_answer_nobody_acted_on_is_shown(hooks_dir, hook_env, tmp_path):
     handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser again.", **HUMAN), reply("It works. Shall I publish it?"), user("Yes", **HUMAN))[0]
-    assert handoff.split("\n", 2)[2] == ("**Asked last**:\n  - Test the parser again.\n  - Yes (no reply yet)\n**Last reply**: It works.\n"
-                                         "**Question to the user**: It works. Shall I publish it?")
+    assert handoff == ("**Asked last**:\n  - Test the parser again.\n  - Yes (no reply yet)\n**Last reply** (its opening): It works.\n"
+                       "**Question to the user**: It works. Shall I publish it?")
 
 
 @pytest.mark.parametrize("asked, shown", [
     (["Move the backup to the new disk.", "Testleri çalıştır", "evet", "Sürümü yayınla", "ok"], ["Testleri çalıştır", "Sürümü yayınla", "ok"]),
     (["把备份移动到新磁盘并检查日志", "是", "Fix lint"], ["把备份移动到新磁盘并检查日志", "Fix lint"]),
+    # A repeated request counts where it was made last
+    (["Go on with this.", "Test the parser.", "Test the writer.", "Test the cache.", "Go on with this."], ["Test the writer.", "Test the cache.", "Go on with this."]),
 ])
-def test_short_requests_count_and_the_very_last_message_always(asked, shown, hooks_dir, hook_env, tmp_path):
-    handoff = _end(hooks_dir, hook_env, tmp_path, *[user(a, **HUMAN) for a in asked], reply("Done with all of it."))[0]
-    assert handoff.split("\n", 2)[2].startswith("**Asked last**:\n" + "".join(f"  - {s}\n" for s in shown) + "**Last reply**")
+def test_the_last_requests(asked, shown, hooks_dir, hook_env, tmp_path):
+    handoff = _end(hooks_dir, hook_env, tmp_path, *[x for a in asked for x in (user(a, **HUMAN), reply("Done with all of it."))])[0]
+    assert handoff == "**Asked last**:\n" + "".join(f"  - {s}\n" for s in shown) + "**Last reply** (its opening): Done with all of it."
+
+
+def test_the_newest_open_work_comes_first(hooks_dir, hook_env, tmp_path):
+    handoff = _end(hooks_dir, hook_env, tmp_path, task(1, "Write the parser", day=20), task_state(1, "completed"), task(1, "Write the docs", day=20),
+                   *[task(n, f"Old task {n}", day=21) for n in range(2, 8)], task(8, "Newest task", day=22), reply("The backup is moved.\n\nNext step: restart the server before Friday."))[0]
+    assert "**Pending** (6 of 9):\n  - Next step: restart the server before Friday.\n  - Newest task\n  - Old task" in handoff
+    assert "Write the parser" not in handoff
+
+
+def test_a_long_note_stays_short(hooks_dir, hook_env, tmp_path):
+    lines = _end(hooks_dir, hook_env, tmp_path, *[user(f"Request {n} " + "word " * 90, **HUMAN) for n in range(9)], *[task(n, f"Task {n} " + "word " * 90) for n in range(9)],
+                 reply("It works on every machine. " * 400 + "\n\n**Next steps:**\n" + "- Restart the server on the second machine before the night run\n" * 12 + "\n" + "Do you agree with that " * 40 + "?"))[0].split("\n")
+    assert "**Pending** (6 of 10):" in lines and len(lines) <= 18 and max(map(len, lines)) < 420   # the start text shows 20 lines
+    assert lines[1].startswith("  - Request 6 word") and lines[1].endswith(" word …") and lines[-1].startswith("**Question to the user**: Do you agree")
+
+
+def test_messages_of_the_host_are_no_reply(hooks_dir, hook_env, tmp_path):
+    host = [{"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": t}]}} for t in ("No response requested.", "You have hit your session limit, it resets at 3pm.")]
+    handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser.", **HUMAN), reply("The parser passes all tests."), *host,
+                   reply("The connection to the server was lost.", isApiErrorMessage=True), reply("The helper read four files.", isSidechain=True))[0]
+    assert handoff.endswith("**Last reply** (its opening): The parser passes all tests.")
 
 
 # Put together here, so that no scanner takes the test for a leak
@@ -140,129 +173,38 @@ KEY = "-----BEGIN " + "PRIVATE KEY-----\n" + "MC4CAQAwBQYDK2VwBCIEIFakeFakeFake"
 TOKEN = "gh" + "p_" + "a1B2c3D4e5" * 4
 
 
-@pytest.mark.parametrize("secret, piece", [(KEY, "FakeFake"), ("x " * 54 + TOKEN, "a1B2c3"), ("word " * 10 + "postgres" + "://admin:Sesame77Open@db.example.com/x", "Sesame")])
+@pytest.mark.parametrize("secret, piece", [(KEY, "FakeFake"), ("x " * 54 + TOKEN, "a1B2c3"), ("word " * 10 + "postgres" + "://admin:Sesame77Open@db.example.com/x", "Sesame")], ids=["key", "token", "password"])
 def test_a_pasted_secret_leaves_no_piece(secret, piece, hooks_dir, hook_env, tmp_path):
     """The texts are cut to a line. A key without its last line looks like no key any more."""
-    (tmp_path / "demo").mkdir()
-    (tmp_path / "t.jsonl").write_text("".join(json.dumps(x) + "\n" for x in [user(f"Use this for the server: {secret}", **HUMAN), reply(f"I will use {secret} for the server.")]))
-    for hook in ("memory-session-end.sh", "memory-precompact.sh"):
-        subprocess.run(["bash", str(hooks_dir / hook)], env=hook_env, check=True, capture_output=True, text=True, timeout=60, input=json.dumps(
-            {"session_id": "secret-1", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(tmp_path / "t.jsonl")}))
+    lines = [user(f"Use this for the server: {secret}", **HUMAN), task(1, f"Install {secret} there"), reply(f"I will use {secret} for the server.")]
+    _end(hooks_dir, hook_env, tmp_path, *lines)
+    subprocess.run(["bash", str(hooks_dir / "memory-precompact.sh")], env=hook_env, check=True, capture_output=True, text=True, timeout=60, input=json.dumps(
+        {"session_id": "secret-1", "cwd": str(tmp_path / "demo"), "transcript_path": str(tmp_path / "t.jsonl")}))
     files = [f for f in Path(hook_env["B12_DATA_DIR"]).rglob("*") if f.is_file() and f.suffix in (".md", ".txt")]
     assert len(files) >= 7 and any("Use this for the server" in f.read_text() for f in files)
     assert [f.name for f in files if piece in f.read_text()] == []
 
 
-def test_messages_of_the_host_are_no_reply(hooks_dir, hook_env, tmp_path):
-    limit = {"type": "assistant", "isApiErrorMessage": True, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You have hit your session limit, it resets at 3pm."}]}}
-    handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser.", **HUMAN), reply("The parser passes all tests."),
-                   {**reply("No response requested."), "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}},
-                   limit, {**reply("The helper read four files."), "isSidechain": True})[0]
-    assert handoff.endswith("**Last reply**: The parser passes all tests.")
-
-
-def test_a_lone_half_of_an_emoji_does_not_stop_the_writing(hooks_dir, hook_env, tmp_path):
-    handoff, summary = _end(hooks_dir, hook_env, tmp_path, user("Look at \ud83d this thing please", **HUMAN), task(1, "Fix \ud83d it"), reply("I looked at \ud83d it today."))
-    assert "this thing please" in handoff and "Fix" in handoff and "this thing please" in summary
-
-
-def test_task_numbers_may_start_again_and_the_newest_come_first(hooks_dir, hook_env, tmp_path):
-    handoff = _end(hooks_dir, hook_env, tmp_path, task(1, "Write the parser", day=20), task_state(1, "completed"), task(1, "Write the docs", day=20),
-                   *[task(n, f"Old task {n}", day=21) for n in range(2, 8)], task(8, "Newest task", day=22), reply("The backup is moved.\n\nNext step: restart the server before Friday."))[0]
-    assert "**Pending** (6 of 9):\n  - Next step: restart the server before Friday.\n  - Newest task\n  - Old task" in handoff
-    assert "Write the parser" not in handoff
-
-
-def test_a_repeated_request_counts_where_it_was_made_last(hooks_dir, hook_env, tmp_path):
-    asked = ["Go on with the next one.", "Test the parser again.", "Test the writer again.", "Test the cache again.", "Go on with the next one."]
-    handoff = _end(hooks_dir, hook_env, tmp_path, *[x for a in asked for x in (user(a, **HUMAN), reply("Done with this one."))])[0]
-    assert "**Asked last**:\n" + "".join(f"  - {a}\n" for a in asked[2:]) in handoff
-
-
 ODD = [[], 7, None, "text", {}, {"type": None}, {"type": "user"}, {"type": "user", "message": "text"}, {"type": "user", "message": {"content": None}},
        {"type": "user", "message": {"content": [None, 7, {"type": "text"}, {"type": "text", "text": None}]}}, {"type": "assistant", "message": None},
        {"type": "assistant", "message": {"content": [None, {"type": "text", "text": None}]}}, {"type": "user", "origin": "x", "message": {"content": {}}},
+       {"type": "attachment"}, {"type": "attachment", "attachment": {"type": "queued_command"}},
        {"type": "user", "timestamp": 1700000000, "toolUseResult": {"task": {"id": 5, "subject": 7}}},
-       {"type": "user", "timestamp": 1700000000, "toolUseResult": {"task": {"id": 6, "subject": "Publish\nthe package"}}},
-       {"type": "user", "toolUseResult": {"taskId": "6", "statusChange": {"to": None}}}, {"type": "user", "toolUseResult": {"task": {"id": 6, "subject": "Publish the package"}}}]
+       {"type": "user", "timestamp": 1700000000, "toolUseResult": {"task": {"id": 6, "subject": "Publish\nthe \ud83d package"}}},
+       {"type": "user", "timestamp": "2026-01-01", "toolUseResult": {"task": {"id": 7, "subject": "Tell the team"}}}, {"type": "user", "toolUseResult": {"taskId": "6", "statusChange": {"to": None}}},
+       {"type": "user", "timestamp": "2026-01-02T10:00:00.000Z", "message": {"content": "Look at \ud83d this thing"}}, {"type": "assistant", "message": {"content": [{"type": "text", "text": "Half an emoji: \ud83d here."}]}}]
 
 
-@pytest.mark.parametrize("hook, note", [("memory-session-end.sh", "memory-summaries/demo-latest.md"), ("memory-precompact.sh", "memory-staging/precompact-odd-1.txt")])
-def test_an_odd_line_does_not_end_the_reading(hook, note, hooks_dir, hook_env, tmp_path):
+@pytest.mark.parametrize("hook, notes", [("memory-session-end.sh", ["memory-summaries/demo-latest.md", "memory-summaries/demo-handoff.md", "memory-summaries/demo-history.md"]),
+                                         ("memory-precompact.sh", ["memory-staging/precompact-odd-1.txt"])])
+def test_an_odd_line_does_not_end_the_reading(hook, notes, hooks_dir, hook_env, tmp_path):
     (tmp_path / "demo").mkdir()
-    lines = [json.dumps(x) for x in ODD] + ["{broken", json.dumps(user("Test the parser again.", **HUMAN)), json.dumps(reply("It works on every machine."))]
-    (tmp_path / "t.jsonl").write_text("\n".join(lines) + "\n")
+    (tmp_path / "t.jsonl").write_text("\n".join([json.dumps(x) for x in ODD] + ["{broken", json.dumps(user("Test the parser again.", **HUMAN)), json.dumps(reply("It works on every machine."))]))
     r = subprocess.run(["bash", str(hooks_dir / hook)], env=hook_env, capture_output=True, text=True, timeout=60, input=json.dumps(
         {"session_id": "odd-1", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(tmp_path / "t.jsonl")}))
     assert r.returncode == 0 and "rror" not in r.stderr, r.stderr
-    assert "Test the parser again." in (Path(hook_env["B12_DATA_DIR"]) / note).read_text()
-
-
-@pytest.mark.parametrize("text, question", [
-    ("The backup is ready.\n\nWhich disk do you want?\n\n1. The internal disk\n2. The external disk\n3. The network disk\n\nI would take the first.", "Which disk do you want?"),
-    ("Yedek hazır.\n\nHangi diske taşıyayım?\n- Dahili disk\n- Harici disk\n- Ağ diski", "Hangi diske taşıyayım?"),
-    ("Karar senin: şimdi yayınlayayım mı? Önerim evet. İki dakika sürer.", "Karar senin: şimdi yayınlayayım mı?"),
-    ("The backup works again. Why did it fail? Because the disk was full.", None),
-    ("Shall I start?\n\nI started.\n\nThe first part is done.\n\nThe second part is done.\n\nAll is done.", None),
-])
-def test_the_question_a_reply_ends_with(text, question):
-    assert (sp.closing_question(text) or None) == question
-
-
-def test_a_long_note_stays_short(hooks_dir, hook_env, tmp_path):
-    handoff, _ = _end(hooks_dir, hook_env, tmp_path, *[user(f"Request {n} " + "word " * 90, **HUMAN) for n in range(9)],
-                      *[task(n, f"Task {n} " + "word " * 90) for n in range(9)], reply("It works on every machine. " * 40 + "\n\n" + "Do you agree with that " * 40 + "?"))
-    lines = handoff.split("\n")
-    assert "**Pending** (6 of 9):" in lines and len(lines) <= 20 and max(map(len, lines)) < 330   # the start text shows 20 lines
-    assert lines[3].startswith("  - Request 6 word") and lines[3].endswith(" word …") and lines[-1].endswith(" that …")
-
-
-@pytest.mark.parametrize("text, state", [
-    ("All done, I checked every step in a new session.\n\n**Updates**\n- **parser:** All four copies are on the last version.",
-     "All done, I checked every step in a new session. Updates: parser: All four copies are on the last version"),
-    ("Two notes came in, neither needs an answer:\n\n- " + "a very long entry, " * 17 + "\n- a short one", "Two notes came in, neither needs an answer: a short one"),
-    # Without the line above it, a list would say the opposite
-    ("The release script works.\n\n**Not done:**\n" + "- The parser module is published and tagged with the new version.\n" * 9,
-     "The release script works. Not done: The parser module is published and tagged with the new version."),
-    ("Betik çalışıyor.\n\n### Yapılmayanlar\n\n" + "- Parser modülü yayınlandı ve yeni sürümle etiketlendi.\n" * 9,
-     "Betik çalışıyor. Yapılmayanlar: Parser modülü yayınlandı ve yeni sürümle etiketlendi."),
-    # ... and the line above a list says nothing about the paragraph after the list
-    ("The script works. These parts are still missing:\n\n```\nparser\n```\n\nThe store is published.",
-     "The script works. These parts are still missing. The store is published."),
-    ("All four steps are done. Report:\n\n| a | b |\n\nThe package lies in the build folder.", "All four steps are done. The package lies in the build folder."),
-    ("Done.\n\n" + "I read the whole transcript again and " * 12 + "found nothing new.", "Done. " + "I read the whole transcript again and " * 7 + "I read the whole …"),
-    ("## Not done\n\n" + "- The parser module is published and tagged with the new version.\n" * 9, "Not done: The parser module is published and tagged with the new version."),
-    ("The backup works again. Why did it fail? Because the disk was full.", "The backup works again."),
-    ("The backup of the " + "very " * 70 + "large store is on the new disk.", "The backup of the " + "very " * 56 + "…"),
-    ("```\nonly code\n```", None),
-])
-def test_the_opening_of_a_reply_with_a_list(text, state, hooks_dir, hook_env, tmp_path):
-    handoff = _end(hooks_dir, hook_env, tmp_path, user("Check it.", **HUMAN), reply(text))[0]
-    assert handoff.endswith(f"**Last reply**: {state}") if state else "Last reply" not in handoff
-
-
-def test_a_question_at_the_end_of_a_very_long_reply_is_kept(hooks_dir, hook_env, tmp_path):
-    handoff = _end(hooks_dir, hook_env, tmp_path, reply("The report is ready.\n\n" + "It has many lines.\n\n" * 400 + "Shall I send it to the team today?"))[0]
-    assert handoff.endswith("**Last reply**: The report is ready. It has many lines.\n**Question to the user**: Shall I send it to the team today?")
-
-
-@pytest.mark.parametrize("done", [
-    "Depodaki değişikliği o sürüm kurulduktan sonra yaptım.", "Kalan 11.029 satır yedekle birebir aynı.", "The remaining rows are unchanged.",
-    "Nothing is pending.", "Açık kalan iş yok.", "No next steps.", "There is nothing left to do.", "Kalan iki iş de bitti.", "Remaining work: none at all."])
-def test_a_common_word_is_no_open_work(done, hooks_dir, hook_env, tmp_path):
-    assert "Pending" not in _end(hooks_dir, hook_env, tmp_path, user("Do it.", **HUMAN), reply(done))[0]
-
-
-@pytest.mark.parametrize("text, item", [
-    ("All tests pass.\n\n**Next steps:**\n- Tag the release\n- Tell the team", "Next steps: Tag the release; Tell the team"),
-    ("Testler geçiyor.\n\n**Kalan işler**\n1. Sürümü etiketle\n2. Ekibe haber ver", "Kalan işler: Sürümü etiketle; Ekibe haber ver"),
-    ("TODO: rename the old folder before Friday.", "TODO: rename the old folder before Friday."),
-    ("Sıradaki adım sunucuyu yeniden başlatmak.", "Sıradaki adım sunucuyu yeniden başlatmak."),
-    ("All tests pass. Next step: tag the release and tell the team.", "Next step: tag the release and tell the team."),
-])
-def test_open_work_the_last_reply_names_is_listed(text, item, hooks_dir, hook_env, tmp_path):
-    old = reply("Next step: write the first test for the parser.")   # done by the time of the last reply
-    assert _end(hooks_dir, hook_env, tmp_path, old, reply(text))[0].endswith(f"**Pending**:\n  - {item}")
+    for note in notes:
+        assert "Test the parser again." in (Path(hook_env["B12_DATA_DIR"]) / note).read_text()
 
 
 def test_the_notes_for_a_compaction_hold_the_requests(hooks_dir, hook_env, tmp_path):
@@ -282,3 +224,90 @@ def test_a_compaction_gets_the_notes_of_its_own_session(hooks_dir, hook_env, tmp
     text = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "Test the parser." in text and "Delete the old bucket." not in text
     assert [f.name for f in staging.glob("*.txt")] == ["precompact-aaa-other.txt"]   # the other session still needs its own
+
+
+# ── The lines taken from the last reply ─────────────────────
+
+MODULE = "The parser module is published and tagged with the new version."
+
+
+@pytest.mark.parametrize("text, state", [
+    ("The parser works.\n\nIt has no server.\n```\ncode\n```\nand this is cut off", "The parser works. It has no server."),
+    ("All done, I checked every step in a new session.\n\n**Updates**\n- **parser:** All four copies are on the last version.\n- The writer is next",
+     "All done, I checked every step in a new session. Updates: parser: All four copies are on the last version; The writer is next"),
+    ("Two notes came in, neither needs an answer:\n\n```\ntext\n```", "Two notes came in, neither needs an answer."),
+    ("All four steps are done. Report:\n\n| a | b |\n\nThe package lies in the build folder.", "All four steps are done. The package lies in the build folder."),
+    # The check marks and the lines above a list change what it says
+    ("Here is the state of the release:\n\n- ✅ Parser published\n- ❌ Store migrated\n- [ ] Docs updated", "Here is the state of the release: ✅ Parser published; ❌ Store migrated; [ ] Docs updated"),
+    ("The script works.\n\n**Not done:**\n- Parser published\n- Store migrated.\n\nThe rest is fine.", "The script works. Not done: Parser published; Store migrated. The rest is fine."),
+    ("Betik çalışıyor.\n\n### Yapılmayanlar\n\n" + "- Parser modülü yayınlandı ve etiketlendi.\n" * 9,
+     "Betik çalışıyor. Yapılmayanlar: " + "; ".join(["Parser modülü yayınlandı ve etiketlendi"] * 6) + "."),
+    ("The review is over.\n\n## Rejected ideas\n\n### Storage\n\nWe move the store to Redis.\n\n## Kept\n\nThe parser stays.", "The review is over. Rejected ideas: Storage: We move the store to Redis. Kept: The parser stays."),
+    ("These parts are not done yet:\n- Parser:\n  - The first step runs.\n  - The second step runs.", "These parts are not done yet: Parser: The first step runs; The second step runs."),
+    ("## Not done\n\nIn short:\n\n```\nparser\n```\n\nThe parser module is published.", "Not done: The parser module is published."),
+    ("I looked again.\n\n## Places with the old name\n\n| place |\n\n**Clean places:** the start page.", "I looked again."),   # the table is not read
+    ("The script works. These parts are still missing:\n\n```\nparser\n```\n\nThe store is published.", "The script works. These parts are still missing. The store is published."),
+    # Up to a question, whose options are no report
+    ("The backup is ready. Which disk do you want?\n1. The internal disk\n2. The external disk", "The backup is ready."),
+    ("Why did it fail? Because the disk was full.", "Why did it fail? Because the disk was full."),
+    # Long sentences are cut, short openings go on
+    ("Done.\n\n" + "I read the whole transcript again and " * 12 + "found nothing new.", "Done. " + "I read the whole transcript again and " * 7 + "I read the whole …"),
+    ("The backup works. " + MODULE + "\n\n" + "It took a long time and " * 20 + "it ended.", "The backup works. " + MODULE),
+    ("```\nonly code\n```", ""), ("", ""),
+])
+def test_how_a_reply_opens(text, state):
+    assert sn.opening(text) == state and len(state) <= 300
+
+
+@pytest.mark.parametrize("text, question", [
+    ("The backup is ready.\n\nWhich disk do you want?\n\n1. The internal disk\n2. The external disk\n3. The network disk\n\nI would take the first.", "Which disk do you want?"),
+    ("Yedek hazır.\n\nHangi diske taşıyayım?\n- Dahili disk\n- Harici disk\n- Ağ diski", "Hangi diske taşıyayım?"),
+    ("Karar senin: şimdi yayınlayayım mı? Önerim evet. İki dakika sürer.", "Karar senin: şimdi yayınlayayım mı?"),
+    ("The package is ready. Did the first test run?\n\nIt has two parts.\n\n**Shall I publish it now?**", "Shall I publish it now?"),
+    ("The report is ready.\n\n" + "It has many lines.\n\n" * 400 + "Shall I send it to the team today?", "Shall I send it to the team today?"),
+    # Answered at once, only quoted, or long ago
+    ("The backup works again. Why did it fail? Because the disk was full.", ""),
+    ("Paket yayında. Linux'ta çalışıyor mu? Evet, orada da denedim.", ""),
+    ("- **Canlıda mı?** Hayır, son sürüm daha eski.\n- **Testler:** Geçti.", ""),
+    ('The delete button works again. The dialog now asks "Delete all files?"', ""),
+    ("Shall I start?\n\nI started.\n\nThe first part is done.\n\nAll is done.", ""),
+])
+def test_the_question_a_reply_ends_with(text, question):
+    assert sn.closing_question(text) == question
+
+
+@pytest.mark.parametrize("text, work", [
+    ("All tests pass.\n\n**Next steps:**\n- Tag the release\n- Tell the team", ["Next steps: Tag the release; Tell the team"]),
+    ("Testler geçiyor.\n\n**Kalan işler**\n1. Sürümü etiketle\n2. Ekibe haber ver.\n\nHepsi bu.", ["Kalan işler: Sürümü etiketle; Ekibe haber ver"]),
+    ("## Next steps\n\nTag the release.", ["Next steps: Tag the release"]),
+    ("TODO: rename the old folder before Friday.", ["TODO: rename the old folder before Friday."]),
+    ("Sıradaki adım sunucuyu yeniden başlatmak.", ["Sıradaki adım sunucuyu yeniden başlatmak."]),
+    ("All tests pass. Next step: tag the release and tell the team.", ["Next step: tag the release and tell the team."]),
+    # What is done is left out, entry by entry
+    ("**Next steps:**\n- [x] Tag the release\n- ✅ Publish the package\n- [ ] Tell the team\n- Write the notes: done", ["Next steps: [ ] Tell the team"]),
+    ("**Next steps:**\n- Fix the login that no longer works\n- Delete the rows that have none of the tags", ["Next steps: Fix the login that no longer works; Delete the rows that have none of the tags"]),
+    ("Kalan işler:\n- README yok, yazılacak\n- Sürümü etiketle", ["Kalan işler: README yok, yazılacak; Sürümü etiketle"]),
+    ("Next step: find out why the parser returns nothing for empty files.", ["Next step: find out why the parser returns nothing for empty files."]),
+    ("**Next steps:**\n" + "- Restart the server on the second machine and check that the queue is empty\n" * 9, ["Next steps: " + "Restart the server on the second machine and check that the queue is empty; " * 5 + "Restart …"]),
+    *[(done, []) for done in (
+        "Depodaki değişikliği o sürüm kurulduktan sonra yaptım.", "Kalan 11.029 satır yedekle birebir aynı.", "The remaining rows are unchanged.", "Nothing is pending.",
+        "Açık kalan iş yok.", "No next steps.", "There is nothing left to do.", "No work is left to do.", "I completed what was left to do.", "Kalan iki iş de bitti.",
+        "Kalan iki madde de düzeltildi.", "Sıradaki iş de yapıldı, her şey yayında.", "Remaining work: none at all.", "Remaining tasks: all done.", "Kalan işler:\n- Yok", "")],
+])
+def test_the_open_work_a_reply_names(text, work):
+    assert sn.open_work(text) == work
+
+
+def test_a_long_text_without_spaces_is_cut_all_the_same():
+    assert sn.shorten("请 " + "把备份移动到新磁盘" * 30, 160) == ("请 " + "把备份移动到新磁盘" * 30)[:160] + " …"
+    assert sn.shorten("two words\nin one line", 160) == "two words in one line"
+
+
+def test_reading_stays_quick_on_odd_text():
+    start = time.monotonic()
+    for text in ("<command-name>x" * 20000, "<command-name>x</command-name>" + "<command-args>" * 20000, "<bash-input>" * 20000,
+                 "<system-reminder>a</system-reminder>" * 9000, "<pasted_content" * 20000):
+        sn.typed_text(user(text))
+    for text in ("We kept it because it works. " * 9000, "1. " * 60000, "- a:\n" * 20000, "## b\n" * 20000, "why? " * 20000, "**" * 60000, "Next step: go on. " * 9000):
+        sn.opening(text), sn.closing_question(text), sn.open_work(text)
+    assert time.monotonic() - start < 15   # 1.5 s on a laptop, and hours when one of them is quadratic

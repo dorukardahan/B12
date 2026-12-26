@@ -969,18 +969,16 @@ def compute_content_hash(content: str) -> str:
 
 def _normalize_tags(tags) -> str:
     if tags is None: return ""
-    if isinstance(tags, str) and tags.lstrip().startswith("["):
-        # The JSON text of a list, which a former tag hook joined with more tags: '["a", "b"],proj:x'
-        text = tags.lstrip()
-        try:
-            listed, end = json.JSONDecoder().raw_decode(text)
-        except (ValueError, RecursionError):
-            return tags
-        if text[end:].strip()[:1] not in ("", ","):   # "[1] note" is text
-            return tags
-        tags = listed + text[end:].split(",")
-    if isinstance(tags, list): return ",".join(dict.fromkeys(t for t in (str(t).strip() for t in tags if t is not None) if t))
-    return str(tags)
+    join = lambda tags: ",".join(dict.fromkeys(t for t in (str(t).strip() for t in tags if t is not None) if t))
+    text = join(tags) if isinstance(tags, list) else str(tags)
+    if not text.lstrip().startswith("["): return text
+    # The JSON text of a list, whole, cut at its commas, or joined with more tags: '["a", "b"],proj:x'
+    try:
+        listed, end = json.JSONDecoder().raw_decode(text.lstrip())
+    except (ValueError, RecursionError):
+        return text
+    rest = text.lstrip()[end:]
+    return join(listed + rest.split(",")) if rest.strip()[:1] in ("", ",") else text   # "[1] note" is text
 
 
 def _now():

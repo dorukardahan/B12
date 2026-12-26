@@ -1,0 +1,243 @@
+"""What a session leaves for the next one, read from the lines of its transcript.
+
+typed_text() and reply_blocks() tell the words of the user and of the agent from what the host writes
+into the same file. opening(), closing_question() and open_work() take the lines of the handoff note
+from the last reply. They quote a list with its heading and its check marks, because a piece out of its
+place says something else: without "Not done:" a list of open work reads like a report.
+"""
+from __future__ import annotations
+
+import re
+
+from shared_patterns import (_CLOSERS, _EMOJI_RE, _HEADING_RE, _LIST_ITEM_RE, _NOT_PROSE_RE, _OPENERS,
+                             _is_whole, _sentences)
+
+# What the host puts in front of the typed text, or writes in its place
+_HOST_TAG = r'(?:local-command|bash-|system-reminder|task-notification|teammate-message|artifact-content|ide_)[\w-]*'
+_HOST_BLOCK_RE = re.compile(rf'\s*<({_HOST_TAG})\b[^>]*>.*?</\1>', re.DOTALL)
+_NOT_TYPED_RE = re.compile(rf'\s*(?:<{_HOST_TAG}|\[Request interrupted|Another Claude session sent a message)')
+_SETTING_RE = re.compile(r'/(?:model|effort|fast|compact|config)\b')   # a slash command that asks for nothing
+
+
+def typed_text(entry: dict) -> str:
+    """What the user typed in one line of a transcript, '' for every other line.
+
+    Claude Code also writes tool results, notifications, loaded skills, messages of other agents and the
+    summary of a compaction as lines of the type `user`. What is typed while the agent works comes as an
+    `attachment`. The adapters of the other tools write `human`. Scrub the result before you cut it: a key
+    without its last line looks like no key any more.
+    """
+    queued = entry.get('attachment')
+    if entry.get('type') == 'attachment' and isinstance(queued, dict) and queued.get('type') == 'queued_command':
+        if queued.get('commandMode', 'prompt') != 'prompt':
+            return ''
+        entry = {'type': 'user', 'isMeta': queued.get('isMeta'), 'origin': queued.get('origin'), 'message': {'content': queued.get('prompt')}}
+    origin, message = entry.get('origin'), entry.get('message')
+    if (entry.get('type') not in ('user', 'human') or any(entry.get(k) for k in ('isMeta', 'isSidechain', 'isCompactSummary'))
+            or (isinstance(origin, dict) and origin.get('kind', 'human') != 'human') or not isinstance(message, dict)):
+        return ''
+    parts = message.get('content')
+    if isinstance(parts, list):
+        parts = [b.get('text') for b in parts if isinstance(b, dict) and b.get('type') == 'text']
+    typed = []
+    for part in parts if isinstance(parts, list) else [parts]:
+        part, start = part if isinstance(part, str) else '', 0
+        block = _HOST_BLOCK_RE.match(part)
+        while block:
+            start = block.end()
+            block = _HOST_BLOCK_RE.match(part, start)
+        if not _NOT_TYPED_RE.match(part, start):
+            typed.append(part[start:])
+    text = '\n'.join(typed)
+    if re.match(r'\s*<command-(?:name|message)>', text):   # a slash command is a request when something stands behind it
+        name, args = re.search(r'<command-name>\s*([^\s<]+)', text), text.partition('<command-args>')[2].partition('</command-args>')[0]
+        text = f'{name[1]} {args}' if name and args.strip() and not _SETTING_RE.match(name[1]) else ''
+    return re.sub(r'</?pasted_content[^<>]*>|\[Image #\d+\]|\A\s*❯', '', text).strip()
+
+
+def reply_blocks(entry: dict) -> list:
+    """The blocks of one reply of the agent, [] for every other line.
+
+    Claude Code writes its own messages (a limit is reached, an API error, "No response requested.") as
+    replies of the model `<synthetic>`.
+    """
+    message = entry.get('message')
+    if (entry.get('type') != 'assistant' or entry.get('isSidechain') or entry.get('isApiErrorMessage')
+            or not isinstance(message, dict) or message.get('model') == '<synthetic>'):
+        return []
+    blocks = message.get('content')
+    return [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+
+
+def shorten(text: str, limit: int) -> str:
+    """One line of about `limit` characters, cut between two words where there are some."""
+    text = ' '.join(text.split())
+    if len(text) <= limit:
+        return text
+    space = text.rfind(' ', limit - 40, limit)
+    return text[:space if space > 0 else limit] + ' …'
+
+
+# ── The parts of a reply ────────────────────────────────────
+
+def _outline(text):
+    """The parts of a reply in their order: (kind, level, sentences, begins, ends).
+
+    A kind is 'heading', 'text', 'item' or 'gap': code, a table or a quote, which is not read. The level of a
+    heading is the number of its '#', or 7 for a line in bold; the level of an item is its indentation.
+    `begins` and `ends` are False where a gap cuts a part off.
+    """
+    parts, in_code, is_open, after_gap = [], False, False, False
+    for raw in (text or '').split('\n'):
+        line = raw.strip()
+        fence = line.startswith(('```', '~~~'))
+        if fence or in_code or line.startswith(('>', '|')):
+            if fence and line.count(line[:3]) == 1:   # ```cmd``` on one line opens nothing
+                in_code = not in_code
+            if is_open:
+                parts[-1][4] = False
+            if not parts or parts[-1][0] != 'gap':
+                parts.append(['gap', 0, [], True, True])
+            is_open, after_gap = False, True
+            continue
+        heading = _HEADING_RE.match(raw)
+        title = (heading.group(1) or heading.group(2) or '').strip(' :*') if heading else ''
+        if title and not title.endswith('?'):   # a question in bold is a question
+            parts.append(['heading', len(line) - len(line.lstrip('#')) or 7, [title + ':'], True, True])
+        elif line and (title or not _NOT_PROSE_RE.match(raw)):
+            item = _LIST_ITEM_RE.match(raw)
+            if item and is_open and parts[-1][0] == 'text' and item.group(1) not in (None, '1'):
+                item = None   # "25. Kasım" at the start of a wrapped line
+            if item:
+                box = re.search(r'\[[ xX]\] ', item.group(0))
+                parts.append(['item', len(raw) - len(raw.lstrip()), [(box[0] if box else '') + raw[item.end():]], True, True])
+            elif is_open:
+                parts[-1][2].append(line)
+            else:
+                parts.append(['text', 0, [title or line], not after_gap, True])
+            is_open, after_gap = True, False
+            continue
+        is_open = after_gap = False
+    for part in parts:
+        if part[0] in ('text', 'item'):
+            words = re.sub(r'`?[─━═]{3,}`?', '', ' '.join(part[2])).replace('**', '')
+            part[2] = _sentences(' '.join(words.split()))
+    return parts
+
+
+def _plain(sentence):
+    """Without check marks and emoji."""
+    return re.sub(r'^\[[ xX]\]\s*', '', _EMOJI_RE.sub('', sentence).strip())
+
+
+def _asks(sentence):
+    """A question, but not one the sentence only quotes: The dialog asks "Delete all?" """
+    sentence = _plain(sentence)
+    bare = sentence.rstrip(_CLOSERS)
+    return bare.endswith('?') and (sentence[:1] in _OPENERS or not re.search('["”’»]', sentence[len(bare):]))
+
+
+def _ended(text):
+    return text if not text or text.rstrip(_CLOSERS)[-1:] in tuple('.!?…:') else text + '.'
+
+
+# ── The lines of the note ───────────────────────────────────
+
+def opening(text: str, max_len: int = 300) -> str:
+    """How a reply opens: its first whole sentences, as many as fit, up to a question. They say how things stand."""
+    out, labels, in_list = '', [], False   # labels: (rank, words) of headings and lines above a list, not quoted yet
+
+    def finish():
+        # "All done, I checked every step:" says something without its list, "Summary:" does not
+        if labels and labels[-1][0] >= 8 and len(labels[-1][1].split()) > 3:
+            said = ' '.join([_ended(out), *(words for _, words in labels)]).strip()
+            if len(said) < max_len:
+                return said[:-1] + '.'
+        return out
+
+    for kind, level, sentences, begins, ends in _outline(text):
+        if kind == 'gap':
+            if out and labels and labels[-1][0] < 8:
+                return out   # what stands under this heading is not read
+            continue
+        rank = level if kind == 'heading' else 8 if kind == 'text' else 9 + level
+        while labels and labels[-1][0] >= rank:   # nothing more comes under this label
+            said = finish()
+            out, labels = (out, labels[:-1]) if said == out else (said, [])
+        for i, sentence in enumerate(sentences):
+            if _plain(sentence).endswith(':'):
+                labels.append((rank, sentence))
+            elif _asks(sentence):
+                if out:
+                    return finish()
+                labels.append((7.5, sentence))   # the reply repeats the question it answers
+            elif _is_whole(_plain(sentence), begins and not i, ends and i == len(sentences) - 1):
+                words = ' '.join(w for _, w in labels)
+                before = out.rstrip('.;,') + ';' if kind == 'item' and in_list and not labels and not i else _ended(out)
+                room = max_len - len(before) - len(words) - 2
+                if len(sentence) >= room and len(out) > 60:
+                    return finish()
+                out = ' '.join(filter(None, (before, words, shorten(sentence, max(room, 60)))))
+                labels, in_list = [], kind == 'item'
+                if len(out) >= max_len - 60:
+                    return out
+    return finish()
+
+
+_TO_USER_RE = re.compile(
+    r'(?i)\b(?:shall|should|may|can) (?:i|we)\b|\b(?:do|would|could|can|will|are|did|have) you\b|\byou (?:want|like|prefer|think)\b'
+    r'|\w[ae][yl][ıi]m\b|m[ıiuü]s[ıiuü]n(?:[ıiuü]z)?\b|\bolur mu\b|\bister\b')
+
+
+def closing_question(text: str, max_len: int = 240) -> str:
+    """The question to the user in the last three paragraphs of a reply, with the sentences before it that fit.
+
+    Its options may follow as a list. A question the paragraph goes on to answer ("Why did it fail? Because ...")
+    counts only when it speaks to the user ("Shall I publish it? I would.").
+    """
+    paragraphs = 0
+    for kind, _, sentences, *_ in reversed(_outline(text)):
+        for last in reversed(range(len(sentences))):
+            if _asks(sentences[last]) and (last == len(sentences) - 1 or _TO_USER_RE.search(sentences[last])):
+                first = last
+                while first and len(' '.join(sentences[first - 1:last + 1])) <= max_len:
+                    first -= 1
+                return ' '.join(sentences[first:last + 1])
+        paragraphs += kind == 'text'
+        if paragraphs == 3:
+            break
+    return ''
+
+
+# A bare "remaining", "kalan" or "sonra" says nothing about open work
+_OPEN_WORK_RE = re.compile(
+    r'(?i)(?:^(?:next steps?|(?:still )?(?:open|remaining)(?: (?:work|tasks?|steps?|items?|points?))?|açık kalan(?:lar)?)\s*:'
+    r'|\bto-?do\s*:|\b(?:the|my|your|our) next step (?:is|will be)\b|\bleft to do\b|\byapılacak(?: iş)?(?:lar)?\s*:'
+    r'|\b(?:sıradaki|sonraki|(?:açık )?kalan(?: \w+){0,2}?) (?:iş|adım|madde|konu)(?:ler|lar)?\b)')
+_DONE_WORD = r'(?:done|finished|completed|bitti|tamam(?:landı)?|yapıldı|düzeltildi|bitirildi|çözüldü|kalmadı|yok)'
+_DONE_ENTRY_RE = re.compile(rf'(?i)^\s*(?:\[x\]|[✅☑✔✓]|~~)|^\W*(?:nothing|none)\b|\b{_DONE_WORD}\W*$')
+_NOTHING_OPEN_RE = re.compile(rf'(?i)\b(?:nothing|none|{_DONE_WORD})\b|\bno\b.{{0,30}}\bleft to do\b')
+
+
+def open_work(text: str, limit: int = 3) -> list:
+    """What a reply names as open: "Next steps:" or "Kalan işler:" with the entries under it, and single sentences."""
+    found, label = [], None   # (words, entries); entries is None for a single sentence
+    for kind, _, sentences, *_ in _outline(text):
+        if label and (kind == 'item' or (kind == 'text' and not label[1] and label[2])):
+            entry = ' '.join(sentences)
+            if not _DONE_ENTRY_RE.search(entry):
+                label[1].append(entry.rstrip('.;, '))
+            if kind == 'item':
+                continue
+        label = None
+        for sentence in sentences:
+            plain = _plain(sentence)
+            named = _OPEN_WORK_RE.search(plain)
+            if named and plain.endswith(':'):
+                label = (sentence, [], kind == 'heading')
+                found.append(label)
+            elif named and len(plain.split()) > 2 and not (
+                    _DONE_ENTRY_RE.search(plain[named.end():]) if named[0].endswith(':') else _NOTHING_OPEN_RE.search(plain)):
+                found.append((sentence, None, False))
+    return [shorten(f"{words} {'; '.join(entries or [])}".strip(), 400)
+            for words, entries, _ in found if entries is None or entries][:limit]

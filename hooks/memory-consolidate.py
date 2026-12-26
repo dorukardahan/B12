@@ -93,7 +93,7 @@ def get_project_tag(mem):
 
 
 # Tags that say what kind of row it is or where it comes from, not what it is about
-_NO_TOPIC_RE = re.compile(r'.*:.*|\d[\d.-]*|checkpoint|precompact-save|session[-_]summary|critical|universal')
+_NO_TOPIC_RE = re.compile(r'.*:.*|\d[\d.-]*|checkpoint|precompact-save|session[-_](?:summary|end)|critical|universal')
 
 
 def build_cross_project_index(memories):

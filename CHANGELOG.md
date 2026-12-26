@@ -9,19 +9,19 @@ All notable changes to B12 are documented in this file.
 - The cross-project line of the start text shows topics this project shares with others, the most frequent first. It used to show the first eight topics of the alphabet.
 
 ### Fixed
-- In Claude Code the session summary, the handoff and the notes for a compaction contain what the user typed. The hooks looked for transcript lines of the type `human`, but Claude Code writes `user`, so every summary said "0 user messages". Tool results, notifications, loaded skills and messages of other agents, which have the same type, are left out, and so are the messages Claude Code writes in the name of the model, such as a reached limit.
+- In Claude Code the session summary, the handoff and the notes for a compaction contain what the user typed, also while the agent was working. The hooks looked for transcript lines of the type `human`, but Claude Code writes `user`, so every summary said "0 user messages". Tool results, notifications, loaded skills and messages of other agents, which have the same type, are left out, and so are the messages Claude Code writes in the name of the model, such as a reached limit.
 - A key the user pasted leaves no piece in the summary files. The text was cut to one line before it was scrubbed, and half a key was not recognised as one (Antigravity, Gemini).
 - The hooks that extract statements run with the Python 3.9 of macOS. Without a newer `python3` in the PATH they stopped at the import and stored nothing, without a message.
 - After a compaction a session gets its own notes. With two sessions at work it could get those of the other one.
 - Searches are logged with their real number of results. The hook read a field Claude Code does not send, so every search counted as empty and each session began with the alarm "100% of searches return no results". Entries of the former version count as unknown.
-- The summary Claude Code writes for a compaction is no longer stored in pieces as the words of an unknown subagent.
 - The start text shows no alarm and no topic of files that a former version left behind.
+- The summary Claude Code writes for a compaction is no longer stored in pieces as the words of an unknown subagent.
 - Tags given as the JSON text of a list are stored as tags. The server repairs older rows of this kind when it starts; no search for one of their tags found them.
 
 ### Removed
 - "Completed" and "Blockers" in the handoff: they showed the first decisions and errors of the session, not its end. None of the 11 blockers in 117 real sessions was one.
 - Two alarms that were wrong by design: missing project tags, which a hook adds by itself, and "refined" searches, which counted every second search of a session.
-- The extraction of corrections from the messages of the user at the end of a session. It never ran in Claude Code, and on 9,000 real messages all four matches were wrong.
+- The extraction of preferences and corrections from the messages of the user at the end of a session. It never ran in Claude Code; on 9,000 real messages it found eight sentences, and seven of them were neither.
 
 ## [v11.86.2] — 2026-12-26
 

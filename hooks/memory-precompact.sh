@@ -37,7 +37,8 @@ import sys, json, os, re
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-                             summary_filter, clip, extract_statements, leading_sentences, reply_blocks, typed_text)
+                             summary_filter, clip, extract_statements, leading_sentences)
+from session_note import reply_blocks, typed_text
 try:
     from b12_pii_scrubber import scrub as _pii_scrub
 except ImportError:

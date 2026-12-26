@@ -406,17 +406,6 @@ INFRA_RE = re.compile(
     r')'
 )
 
-# Work a reply names as open. A bare "remaining", "kalan" or "sonra" says nothing about it.
-_OPEN_WORK_RE = re.compile(
-    r'(?i)(?:'
-    r'\bto-?do\s*:|(?:\A|(?<=[.!?…] ))(?:next steps?|(?:still )?(?:open|remaining)(?: (?:work|tasks?|steps?|items?|points?))?)\s*:'
-    r'|\b(?:the|my|your|our) next step (?:is|will be)\b|\bleft to do\b'
-    r'|\byapılacak(?: iş)?(?:lar)?\s*:|(?:\A|(?<=[.!?…] ))açık kalan(?:lar)?\s*:'
-    r'|\b(?:sıradaki|sonraki|(?:açık )?kalan(?: \w+){0,2}?) (?:iş|adım|madde|konu)(?:ler|lar)?\b'
-    r')'
-)
-_NOTHING_OPEN_RE = re.compile(r'(?i)\b(?:nothing|none|no longer|yok|kalmadı|bitti|tamam(?:landı)?)\b')
-
 CONTENT_RE = re.compile(
     r'(?i)(?:'
     r'(?:(?:blog|article)\s+.{0,30}(?:published|approved|rejected|hazır|onaylandı))'
@@ -457,58 +446,6 @@ def summary_filter(text: str) -> bool:
     if not text:
         return False
     return sum(1 for m in _SUMMARY_MARKERS if m in text) >= 2
-
-
-# ── Lines of a transcript ───────────────────────────────────
-# What the host puts in front of the typed text, or writes in its place
-_HOST_TAG = r'(?:local-command|bash-|system-reminder|task-notification|teammate-message|artifact-content|ide_)[\w-]*'
-_HOST_BLOCK_RE = re.compile(rf'\s*<({_HOST_TAG})\b[^>]*>.*?</\1>', re.DOTALL)
-_NOT_TYPED_RE = re.compile(rf'\s*(?:<{_HOST_TAG}|\[Request interrupted|Another Claude session sent a message)')
-
-
-def typed_text(entry: dict) -> str:
-    """What the user typed in one line of a transcript, '' for every other line.
-
-    Claude Code also writes tool results, notifications, loaded skills, messages of other
-    agents and the summary of a compaction as lines of the type `user`. The adapters of the
-    other tools write `human`. Scrub the result before you cut it: a key without its last
-    line looks like no key any more.
-    """
-    origin, message = entry.get('origin'), entry.get('message')
-    if (entry.get('type') not in ('user', 'human') or any(entry.get(k) for k in ('isMeta', 'isSidechain', 'isCompactSummary'))
-            or (isinstance(origin, dict) and origin.get('kind', 'human') != 'human') or not isinstance(message, dict)):
-        return ''
-    parts = message.get('content')
-    if isinstance(parts, list):
-        parts = [b.get('text') for b in parts if isinstance(b, dict) and b.get('type') == 'text']
-    typed = []
-    for part in parts if isinstance(parts, list) else [parts]:
-        part, start = part if isinstance(part, str) else '', 0
-        block = _HOST_BLOCK_RE.match(part)
-        while block:
-            start = block.end()
-            block = _HOST_BLOCK_RE.match(part, start)
-        if not _NOT_TYPED_RE.match(part, start):
-            typed.append(part[start:])
-    text = '\n'.join(typed)
-    if re.match(r'\s*<command-(?:name|message)>', text):   # a slash command is a request when something stands behind it
-        name, args = re.search(r'<command-name>\s*([^\s<]+)', text), re.search(r'<command-args>(.*?)</command-args>', text, re.DOTALL)
-        text = f'{name[1]} {args[1]}' if name and args and args[1].strip() else ''
-    return re.sub(r'</?pasted_content[^<>]*>|\[Image #\d+\]|\A\s*❯', '', text).strip()
-
-
-def reply_blocks(entry: dict) -> list:
-    """The blocks of one reply of the agent, [] for every other line.
-
-    Claude Code writes its own messages (a limit is reached, an API error, "No response
-    requested.") as replies of the model `<synthetic>`.
-    """
-    message = entry.get('message')
-    if (entry.get('type') != 'assistant' or entry.get('isSidechain') or entry.get('isApiErrorMessage')
-            or not isinstance(message, dict) or message.get('model') == '<synthetic>'):
-        return []
-    blocks = message.get('content')
-    return [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
 
 
 # ── Whole statements ────────────────────────────────────────
@@ -586,14 +523,13 @@ def _sentences(block):
 
 @lru_cache(maxsize=8)
 def _prose_blocks(text):
-    """Paragraphs, list items and headings as (sentences, begins, ends, intro, kind). Code, tables,
+    """Paragraphs and list items as (sentences, begins, ends, intro). Code, tables,
     quoted lines and markup are left out; the lines of a paragraph are joined.
 
     `begins` and `ends`: the block really starts and stops there, so a product name may
     open it in lower case and a list item needs no period. Code, a table or a quote is no
     such edge. A heading or a line that ends in a colon takes the items under it when all
-    of them fit; `intro` is its length. A heading without one (kind 'heading', no `intro`) is
-    no statement.
+    of them fit; `intro` is its length. Other headings are left out.
     """
     blocks, in_code, is_open, edge = [], False, False, True
     for raw in re.sub(r'\A---\n.*?\n---\n', '', text, flags=re.DOTALL).split('\n'):   # no front matter
@@ -635,7 +571,8 @@ def _prose_blocks(text):
             intro = len(sentences[-1])
             sentences[-1] += ' ' + under
         items = (items + [block])[:9] if kind == 'item' else []
-        out.append((sentences, begins, ends, intro, kind))
+        if intro or kind != 'heading':
+            out.append((sentences, begins, ends, intro))
     return out[::-1]
 
 
@@ -667,9 +604,7 @@ def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, lates
     with it, and dropped when nothing stands before it.
     """
     found = {}
-    for n, (sentences, begins, ends, intro, kind) in enumerate(_prose_blocks(text or '')):
-        if kind == 'heading' and not intro:
-            continue
+    for n, (sentences, begins, ends, intro) in enumerate(_prose_blocks(text or '')):
         block = ' '.join(sentences)
         live = [(rank, p[0]) for rank, p in enumerate(patterns) if p[0].search(block)]
         for i, sentence in enumerate(sentences if live else ()):
@@ -698,84 +633,12 @@ def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, lates
 
 def leading_sentences(text, max_len=300):
     """The whole sentences `text` opens with, as many as fit; '' when there are none."""
-    out, (sentences, begins, ends, *_) = '', next(
-        (b for b in _prose_blocks(text or '') if b[3] or b[4] != 'heading'), ((), False, False))
+    out, (sentences, begins, ends, _) = '', next(iter(_prose_blocks(text or '')), ((), False, False, 0))
     for i, sentence in enumerate(sentences):
         if not _is_whole(sentence, begins and not i, ends and i == len(sentences) - 1) or len(out) + len(sentence) >= max_len:
             break
         out = f'{out} {sentence}'.strip()
     return out if len(out.split()) > 3 else ''
-
-
-def shorten(text, limit):
-    """One line of at most about `limit` characters, cut between two words."""
-    text = ' '.join(text.split())
-    return text if len(text) <= limit else text[:limit].rsplit(' ', 1)[0] + ' …'
-
-
-def _asks(sentence):
-    return sentence.rstrip(_CLOSERS).endswith('?')
-
-
-def opening(text, max_len=300):
-    """How a reply opens: its first whole sentences, as many as fit, up to a question. They say how things stand.
-
-    A heading and the line above a list are quoted with what stands under them. Without
-    "Not done:" the list would say the opposite.
-    """
-    out = title = line = ''
-
-    def with_line():   # "All done, I checked every step:" says something without its list, "Summary:" does not
-        said = ' '.join(filter(None, (out, title, line[:-1] + '.')))
-        return said if len(line.split()) > 3 and len(said) < max_len else out
-
-    for sentences, begins, ends, intro, kind in _prose_blocks(text or ''):
-        if kind == 'heading' and not intro:
-            out, title, line = with_line(), sentences[0], ''
-            continue
-        if line and kind != 'item':
-            out, title, line = with_line(), '', ''
-        for i, sentence in enumerate(sentences):
-            final = i == len(sentences) - 1
-            room = max_len - len(' '.join((out, title, line)))
-            if intro and final and len(sentence) >= room:
-                sentence = sentence[:intro]
-            if _asks(sentence):
-                return with_line()
-            if sentence.endswith(':'):
-                line = sentence
-            elif sentence.rstrip('.;,') not in out and _is_whole(sentence, begins and not i, ends and final):
-                if len(sentence) >= room and len(out) > 60:
-                    return with_line()
-                out, title, line = ' '.join(filter(None, (out, title, line, shorten(sentence, max(room, 60))))), '', ''
-                if len(out) >= max_len - 60:
-                    return out
-    return with_line()
-
-
-def closing_question(text, max_len=240):
-    """The question in the last three paragraphs of a reply, with the sentences before it that fit; '' without one.
-
-    The options of the question may follow as a list. "Why did it fail? Because ..." is no question to the user.
-    """
-    paragraphs = 0
-    for sentences, *_, kind in reversed(_prose_blocks(text or '')):
-        last = max((i for i, s in enumerate(sentences) if _asks(s)), default=None)
-        if last is not None and (last == len(sentences) - 1 or not re.match(r'(?i)(?:why|how come|neden|niye|niçin)\b', sentences[last])):
-            first = last
-            while first and len(' '.join(sentences[first - 1:last + 1])) <= max_len:
-                first -= 1
-            return ' '.join(sentences[first:last + 1])
-        paragraphs += not kind
-        if paragraphs == 3:
-            break
-    return ''
-
-
-def open_work(text, limit=3):
-    """The statements of a reply that name open work. "Nothing is left to do" names none."""
-    return [s for s, *_ in extract_statements(text, [(_OPEN_WORK_RE, 'next_step', 0)], limit=limit, min_words=3)
-            if not _NOTHING_OPEN_RE.search(s)]
 
 
 def _extract(pattern, text, min_words=4):

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shared_patterns import typed_text  # noqa: E402
+from session_note import typed_text  # noqa: E402
 
 
 @dataclass
@@ -184,10 +184,9 @@ def _parse_claude(path: str, tail_lines: int = 0) -> tuple:
         if msg_type in ('summary', 'system', 'progress', 'file-history-snapshot'):
             continue
 
-        if msg_type in ('human', 'user'):
-            text = typed_text(obj)
-            if text:
-                messages.append(Message(role="user", timestamp=obj.get('timestamp', ''), content=text))
+        text = typed_text(obj)
+        if text:
+            messages.append(Message(role="user", timestamp=obj.get('timestamp', ''), content=text))
 
         elif msg_type == 'assistant':
             msg = Message(role="assistant", timestamp=obj.get('timestamp', ''))
