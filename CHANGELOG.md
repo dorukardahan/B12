@@ -9,7 +9,7 @@ All notable changes to B12 are documented in this file.
 
 ### Fixed
 - `./install.sh --codex` no longer deletes a skill behind a link when it removes old copies from `~/.codex/skills`.
-- A linked launchd job no longer stops the installer, and `--antigravity` with `B12_FOLLOW_LINKS=1` keeps the link of its config file.
+- A linked launchd job no longer stops the installer (the linked job of the MCP daemon is restarted, but not rewritten), and `--antigravity` with `B12_FOLLOW_LINKS=1` keeps the link of its config file.
 
 ## [v11.85.1] — 2026-12-17
 

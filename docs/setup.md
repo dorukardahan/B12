@@ -640,7 +640,7 @@ Each platform-specific flag performs the same minimal contract:
 4. **Leave links alone.** A target that is a link, or lies behind one in your home
    folder, is not written: an instruction file or a skill that several tools
    share, or a config from a dotfiles repository. The installer names each one and
-   counts it in its last line. Make the change there yourself, or run the
+   counts it as a warning at the end. Make the change there yourself, or run the
    installer with `B12_FOLLOW_LINKS=1` to let it write through links.
 
 ### What gets automated vs. manual per platform

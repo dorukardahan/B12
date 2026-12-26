@@ -3728,7 +3728,6 @@ install_mcp_daemon() {
 
   local LAUNCH_DIR="$HOME/Library/LaunchAgents"
   local PLIST_DEST="$LAUNCH_DIR/com.b12.mcp.daemon.plist"
-  b12_is_link "$PLIST_DEST" && return 0
   local DAEMON_PY="$SCRIPT_DEST/b12_mcp_daemon.py"
   local DATA_DIR="${B12_DATA_DIR:-$HOME/.B12}"
 
@@ -3744,22 +3743,25 @@ install_mcp_daemon() {
     launchctl unload "$PLIST_DEST" 2>/dev/null || true
   fi
 
-  # Render the plist with absolute paths substituted in
-  sed \
-    -e "s|B12_HOME_PYTHON|$VENV_PYTHON|g" \
-    -e "s|B12_HOME_DAEMON|$DAEMON_PY|g" \
-    -e "s|B12_HOME_DATA_DIR|$DATA_DIR|g" \
-    "$TEMPLATE" > "$PLIST_DEST"
+  # A linked job is restarted with the new code, but not rewritten
+  if ! b12_is_link "$PLIST_DEST"; then
+    # Render the plist with absolute paths substituted in
+    sed \
+      -e "s|B12_HOME_PYTHON|$VENV_PYTHON|g" \
+      -e "s|B12_HOME_DAEMON|$DAEMON_PY|g" \
+      -e "s|B12_HOME_DATA_DIR|$DATA_DIR|g" \
+      "$TEMPLATE" > "$PLIST_DEST"
 
-  # Carry custom runtime paths into the job, so the daemon binds the socket
-  # this function waits for below. Default installs need nothing here.
-  local _var _val
-  for _var in B12_MCP_DAEMON_SOCK B12_EMBED_RUNTIME_DIR; do
-    _val="${!_var:-}"
-    [ -n "$_val" ] || continue
-    /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:$_var string $_val" "$PLIST_DEST" 2>/dev/null \
-      || /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:$_var $_val" "$PLIST_DEST"
-  done
+    # Carry custom runtime paths into the job, so the daemon binds the socket
+    # this function waits for below. Default installs need nothing here.
+    local _var _val
+    for _var in B12_MCP_DAEMON_SOCK B12_EMBED_RUNTIME_DIR; do
+      _val="${!_var:-}"
+      [ -n "$_val" ] || continue
+      /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:$_var string $_val" "$PLIST_DEST" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:$_var $_val" "$PLIST_DEST"
+    done
+  fi
 
   launchctl load "$PLIST_DEST"
 

@@ -73,17 +73,24 @@ def _function(name: str) -> str:
     raise AssertionError(f"{name} not found")
 
 
-def _run(home: Path, call: str, strict: bool = False, **env: str) -> str:
+def _run(home: Path, call: str, first: str = "", **env: str) -> str:
     helpers = [n for n in ("b12_is_link", "inject_b12_section", "b12_sha256", "b12_file_is_shipped", "b12_skill_is_installer_owned",
                            "is_claude_setup_dir") if f"\n{n}() {{\n" in SOURCE]
     script = "\n".join([
         'info() { echo "OK $1"; }; warn() { echo "WARN $1"; }; error() { echo "ERR $1"; exit 1; }; launchctl() { :; }; B12_LINKS_LEFT=0',
         f'SCRIPT_DIR="${{CHECKOUT:-{ROOT}}}"; SCRIPT_SOURCE="{ROOT}/scripts"; SCRIPT_DEST="$SCRIPT_SOURCE"; HOOK_SOURCE="{ROOT}/hooks"',
         f'HOOK_DEST="$HOME/.B12/hooks"; VENV_PYTHON="{sys.executable}"; mkdir -p "$HOOK_DEST"',
-        *map(_function, [*helpers, call.split()[0]]), "set -e" if strict else "", call, 'echo "links left alone: $B12_LINKS_LEFT"'])
+        *map(_function, [*helpers, call.split()[0]]), first, call, 'echo "links left alone: $B12_LINKS_LEFT"'])
     path = os.pathsep.join([str(home / "bin"), os.path.dirname(sys.executable), "/usr/bin", "/bin"])
     r = subprocess.run(["bash", "-c", script], env={"HOME": str(home), "PATH": path, **env}, capture_output=True, text=True, timeout=60)
     return r.stdout + r.stderr
+
+
+def _tools(home: Path, **bodies: str) -> None:
+    (home / "bin").mkdir()
+    for name, body in bodies.items():
+        (home / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+        (home / "bin" / name).chmod(0o755)
 
 
 def _files(folder: Path) -> dict[str, str]:
@@ -92,7 +99,7 @@ def _files(folder: Path) -> dict[str, str]:
 
 def _home(tmp_path: Path, target: str) -> Path:
     home = tmp_path / "home"
-    (home / target).parent.mkdir(parents=True)
+    (home / target).parent.mkdir(parents=True, exist_ok=True)
     built = tmp_path / "checkout" / "plugins" / "opencode" / "dist"   # the OpenCode plugin has to be built first
     built.mkdir(parents=True)
     (built / "index.js").write_text("built\n")
@@ -103,8 +110,11 @@ def _home(tmp_path: Path, target: str) -> Path:
     return home
 
 
-def _checkout(call: str, tmp_path: Path) -> dict[str, str]:
-    return {"CHECKOUT": str(tmp_path / "checkout")} if call == "deploy_opencode_plugin" else {}
+def _linked(tmp_path: Path, link: str, content: str) -> tuple[Path, Path]:
+    home, shared = _home(tmp_path, link), tmp_path / "shared"
+    shared.write_text(content)
+    (home / link).symlink_to(shared)
+    return home, shared
 
 
 @pytest.mark.parametrize("call, link", LINKS)
@@ -116,7 +126,7 @@ def test_what_lies_behind_a_link_stays_as_it_is(call, link, tmp_path):
     (home / link).rename(shared / "it")
     (home / link).symlink_to(shared / "it")
     before = _files(shared)
-    out = _run(home, call, **_checkout(call, tmp_path))
+    out = _run(home, call, CHECKOUT=str(tmp_path / "checkout") if call == "deploy_opencode_plugin" else "")
     assert _files(shared) == before, out
     assert (home / link).is_symlink()
     assert f"{home / link} is a link to {shared / 'it'}" in out
@@ -128,7 +138,7 @@ def test_a_real_file_is_still_written(call, tmp_path):
     target, content = FILES[call]
     home = _home(tmp_path, target)
     (home / target).write_text(content)
-    out = _run(home, call, **_checkout(call, tmp_path))
+    out = _run(home, call, CHECKOUT=str(tmp_path / "checkout") if call == "deploy_opencode_plugin" else "")
     assert not (home / target).exists() or (home / target).read_text() != content, out
     assert "links left alone: 0" in out
 
@@ -145,9 +155,7 @@ def test_the_cleanup_of_old_codex_skills_does_not_delete_through_a_link(tmp_path
 
 
 def test_writing_through_a_link_can_be_asked_for(tmp_path):
-    home, shared = _home(tmp_path, ".codex/AGENTS.md"), tmp_path / "shared"
-    shared.write_text(RULES)
-    (home / ".codex/AGENTS.md").symlink_to(shared)
+    home, shared = _linked(tmp_path, ".codex/AGENTS.md", RULES)
     assert "is a link to" not in _run(home, "inject_codex_agents", B12_FOLLOW_LINKS="1")
     assert "my own policy" not in shared.read_text()
 
@@ -155,26 +163,20 @@ def test_writing_through_a_link_can_be_asked_for(tmp_path):
 def test_a_skill_link_to_the_checkout_does_not_stop_the_installer(tmp_path):
     home = _home(tmp_path, ".claude/skills/x")
     (home / ".claude/skills/b12-memory").symlink_to(ROOT / "skills" / "b12-memory")
-    out = _run(home, "install_claude_skill", strict=True, B12_FOLLOW_LINKS="1")
+    out = _run(home, "install_claude_skill", first="set -e", B12_FOLLOW_LINKS="1")
     assert "links left alone: 0" in out, out
 
 
 def test_a_linked_launchd_job_is_left_alone(tmp_path):
-    home, shared = _home(tmp_path, "Library/LaunchAgents/x"), tmp_path / "shared"
-    shared.write_text(f"<key>Label</key>\n<string>com.b12.backup</string>\n<string>{home}/.claude/hooks/x.sh</string>\n")
-    (home / "Library/LaunchAgents/com.b12.backup.plist").symlink_to(shared)
-    before = shared.read_text()
-    (home / "bin").mkdir()
-    (home / "bin" / "uname").write_text("#!/bin/sh\necho Darwin\n")
-    (home / "bin" / "uname").chmod(0o755)
-    out = _run(home, "update_launchd_plists", strict=True)
+    before = f"<key>Label</key>\n<string>com.b12.backup</string>\n<string>{tmp_path / 'home'}/.claude/hooks/x.sh</string>\n"
+    home, shared = _linked(tmp_path, "Library/LaunchAgents/com.b12.backup.plist", before)
+    _tools(home, uname="echo Darwin")
+    out = _run(home, "update_launchd_plists", first="set -e")
     assert shared.read_text() == before and "links left alone: 1" in out, out
 
 
 def test_a_linked_codex_config_with_the_old_adapter_gets_a_hint(tmp_path):
-    home, shared = _home(tmp_path, ".codex/config.toml"), tmp_path / "shared"
-    shared.write_text('notify = ["/x/b12-codex-notify.sh"]\n')
-    (home / ".codex/config.toml").symlink_to(shared)
+    home, _ = _linked(tmp_path, ".codex/config.toml", 'notify = ["/x/b12-codex-notify.sh"]\n')
     assert "Remove b12-codex-notify.sh from notify" in _run(home, "retire_codex_legacy_notify")
 
 
@@ -197,8 +199,14 @@ def test_the_repair_of_the_embedding_model_follows_the_same_rule(follow, tmp_pat
 def test_a_followed_antigravity_config_stays_a_link(tmp_path):
     sys.path.insert(0, str(ROOT / "scripts"))
     from antigravity_install import write_json
-    (tmp_path / "shared").mkdir()
-    (tmp_path / "shared" / "mcp.json").write_text("{}")
-    (tmp_path / "link.json").symlink_to(tmp_path / "shared" / "mcp.json")
-    write_json(tmp_path / "link.json", {"mcpServers": {"B12": {}}})
-    assert (tmp_path / "link.json").is_symlink() and "B12" in (tmp_path / "shared" / "mcp.json").read_text()
+    home, shared = _linked(tmp_path, "mcp.json", "{}")
+    write_json(home / "mcp.json", {"mcpServers": {"B12": {}}})
+    assert (home / "mcp.json").is_symlink() and "B12" in shared.read_text()
+
+
+def test_a_linked_daemon_job_is_restarted_but_not_rewritten(tmp_path):
+    home, shared = _linked(tmp_path, "Library/LaunchAgents/com.b12.mcp.daemon.plist", "mine\n")
+    _tools(home, uname="echo Darwin", sleep=":", launchctl='echo "$*" >> "$HOME/calls"; echo com.b12.mcp.daemon')
+    out = _run(home, "install_mcp_daemon", first="unset -f launchctl", B12_MCP_DAEMON_SOCK=str(tmp_path / "none.sock"))
+    assert shared.read_text() == "mine\n" and "links left alone: 1" in out, out
+    assert [line.split()[0] for line in (home / "calls").read_text().splitlines()] == ["list", "unload", "load"]
