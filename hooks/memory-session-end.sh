@@ -12,6 +12,7 @@
 # - B12_DATA_DIR support for multi-setup
 
 set -o pipefail 2>/dev/null || true
+export PYTHONUTF8=1   # the notes hold letters that not every locale can write
 
 # ── Self-timeout watchdog ─────────────────────────────────────
 # Kills this script if it exceeds max runtime. Prevents orphan processes.
@@ -165,7 +166,7 @@ from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
                              INFRA_RE, CONTENT_RE,
                              summary_filter, clip, extract_statements)
-from session_note import closing_question, open_work, opening, reply_blocks, shorten, typed_text
+from session_note import closing_question, last_requests, open_work, opening, reply_blocks, shorten, typed_text
 try:
     from b12_pii_scrubber import scrub as _pii_scrub
 except ImportError:
@@ -192,7 +193,7 @@ if not setup_context or setup_context.strip() == '':
 user_messages = []
 assistant_messages = []
 last_reply = ''
-answered = True   # has the agent said anything since the last message of the user?
+waiting = 0   # messages of the user since the agent last said something
 tasks = {}   # the agent's own task list: id -> [subject, state, time of the last change]
 stamp = ''
 tools_used = set()
@@ -218,7 +219,7 @@ BUCKETS = [(decisions, DECISION_RE), (errors_fixes, ERROR_RE), (preferences, PRE
 host_version = ''
 
 try:
-    with open(transcript_path, 'r') as f:
+    with open(transcript_path, 'r', errors='replace') as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -240,8 +241,8 @@ try:
 
                 typed = scrub(typed_text(obj))
                 if typed:
-                    answered = False
-                    user_messages.append(' '.join(typed.split())[:300])
+                    waiting += 1
+                    user_messages.append(' '.join(typed.split())[:1000])
 
                 stamp = obj.get('timestamp') or stamp
                 result = obj.get('toolUseResult')
@@ -263,7 +264,7 @@ try:
                         # Pattern matching on the assistant text (the first 4000 chars)
                         scan_text = clip(text, 4000)
                         assistant_messages.append(scan_text)
-                        last_reply, answered = text, True
+                        last_reply, waiting = text, 0
 
                         # Layer 0: Skip session summary recitations (v12.2)
                         if summary_filter(scan_text):
@@ -557,13 +558,10 @@ handoff_lines = []
 handoff_lines.append(f"## Sprint Handoff: {project_name}")
 handoff_lines.append(f"**Date**: {now}")
 
-# What the user asked for last, without a single "yes" or "ok" on the way
-asked = [m for m in dict.fromkeys(reversed(user_messages)) if len(m.split()) > 1 or len(m) > 8 or m == user_messages[-1]][2::-1]
+asked = last_requests(user_messages, waiting, 3, 160)
 if asked:
     handoff_lines.append("**Asked last**:")
-    handoff_lines += [f"  - {shorten(m, 160)}" for m in asked]
-    if not answered:
-        handoff_lines[-1] += " (no reply yet)"
+    handoff_lines += [f"  - {m}" for m in reversed(asked)]
 
 # The last reply says how things stand. What an earlier one planned may be done by now.
 last_reply = scrub(last_reply)

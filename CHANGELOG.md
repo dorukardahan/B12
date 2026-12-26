@@ -2,6 +2,20 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- After a compaction a session gets notes that still hold: the last ten requests of the user, how the last reply opens, the work it names as open, and its question. The openings of earlier replies and the extracted statements are gone from the text. Read after 40 real compactions, one in five and one in six of them were out of date ("the tests are running").
+- A compaction still stores five statements, now the latest ones instead of the oldest.
+- In these notes and in the handoff the latest request gets more room, every message without a reply is marked, and the long end of a link is left out.
+
+### Fixed
+- The notes are shown. They were longer than the limit of the start text most of the time, and then the whole section came out empty: in 196 of 221 real compactions. They are shorter now, and when there is no room, lines are cut at their end.
+- After a long run the notes hold the request that started it. Only the last 3000 lines of a transcript were read, and the request could lie before them.
+- A list of questions the agent asks itself is not shown as a question to the user.
+- A marker of the start text or a `\n` inside the notes no longer damages the start text. A damaged line in the transcript costs only itself, and the notes are written in every locale.
+- `/compact` typed as a message is not listed as a request.
+
 ## [v11.86.3] — 2026-12-26
 
 A new session is told what the user asked last, how the last session ended and what is really open.

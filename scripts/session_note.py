@@ -1,8 +1,8 @@
 """What a session leaves for the next one, read from the lines of its transcript.
 
 typed_text() and reply_blocks() tell the words of the user and of the agent from what the host writes
-into the same file. opening(), closing_question() and open_work() take the lines of the handoff note
-from the last reply. They quote a list with its heading and its check marks, because a piece out of its
+into the same file. last_requests(), opening(), closing_question() and open_work() give the lines of the
+handoff note and of the notes for a compaction, the last three from the last reply. They quote a list with its heading and its check marks, because a piece out of its
 place says something else: without "Not done:" a list of open work reads like a report.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from shared_patterns import _CLOSERS, _HEADING_RE, _LIST_ITEM_RE, _NOT_PROSE_RE,
 _HOST_TAG = r'(?:local-command|bash-|system-reminder|task-notification|teammate-message|artifact-content|ide_)[\w-]*'
 _HOST_BLOCK_RE = re.compile(rf'\s*<({_HOST_TAG})\b[^>]*>.*?</\1>', re.DOTALL)
 _NOT_TYPED_RE = re.compile(rf'\s*(?:<{_HOST_TAG}|\[Request interrupted|Another Claude session sent a message)')
-_SETTING_RE = re.compile(r'/(?:model|effort|fast|compact|config)\b')   # a slash command that asks for nothing
+_SETTING_RE = re.compile(r'/(?:model|effort|fast|compact|config)(?!\S)')   # a slash command that asks for nothing
 
 
 def typed_text(entry: dict) -> str:
@@ -50,8 +50,9 @@ def typed_text(entry: dict) -> str:
     text = '\n'.join(typed)
     if re.match(r'\s*<command-(?:name|message)>', text):   # a slash command is a request when something stands behind it
         name, args = re.search(r'<command-name>\s*([^\s<]+)', text), text.partition('<command-args>')[2].partition('</command-args>')[0]
-        text = f'{name[1]} {args}' if name and args.strip() and not _SETTING_RE.match(name[1]) else ''
-    return re.sub(r'</?pasted_content[^<>]*>|\[Image #\d+\]|\A\s*❯', '', text).strip()
+        text = f'{name[1]} {args}' if name and args.strip() else ''
+    text = re.sub(r'</?pasted_content[^<>]*>|\[Image #\d+\]|\A\s*❯', '', text).strip()
+    return '' if _SETTING_RE.match(text) else text
 
 
 def reply_blocks(entry: dict) -> list:
@@ -75,6 +76,28 @@ def shorten(text: str, limit: int) -> str:
         return text
     space = text.rfind(' ', limit - 40, limit)
     return text[:space if space > 0 else limit] + ' …'
+
+
+_LONG_QUERY_RE = re.compile(r'(https?://[^\s?]+\?)[!-~]{30,}')
+_NO_SPACES_RE = re.compile('[\u3040-\u9fff\uac00-\ud7af]')   # Japanese, Chinese, Korean
+
+
+def last_requests(typed: list, waiting: int, count: int, limit: int) -> list:
+    """What the user asked for last, the latest first and with more room. The last `waiting` messages have no reply yet.
+
+    A single "yes" or "ok" on the way asks for nothing. One without a reply answers the question that looks open.
+    """
+    asked = {}
+    for n, text in enumerate(reversed(typed)):
+        if n >= max(waiting, 1) and len(text.split()) == 1 and len(text) <= (3 if _NO_SPACES_RE.search(text) else 8):
+            continue
+        text = _LONG_QUERY_RE.sub(r'\1…', text)
+        line = shorten(text, limit)
+        if line not in asked:
+            asked[line] = (line if asked else shorten(text, 400)) + (' (no reply yet)' if n < waiting else '')
+        if len(asked) == count:
+            break
+    return list(asked.values())
 
 
 # ── The parts of a reply ────────────────────────────────────
@@ -195,37 +218,45 @@ _TO_USER_RE = re.compile(
     r'(?i)\b(?:shall|should|may|can) (?:i|we)\b|\b(?:do|would|could|can|will|are|did|have) you\b|\byou (?:want|like|prefer|think)\b'
     r'|\w[ae][yl][ıi]m\b|m[ıiuü]s[ıiuü]n(?:[ıiuü]z)?\b|\bolur mu\b|\bister\b')
 _ANSWER_RE = re.compile(r'(?i)\W*(?:yes|no|nothing|evet|hayır|yok)\b')
+_FOR_USER_RE = re.compile(   # the line above a list: "I need from you:", "Two things to decide:", "Sorular:"
+    r'(?i)\byour?\b|\bdeci(?:de|sions?)\b|\bquestions?\b|\banswers?\b|\bneed to know\b|\b(?:shall|should) (?:i|we)\b'
+    r'|\bsen(?:in|den|ce)?\b|\bsana\b|\bkarar|\bsoru(?!n)|\bcevap|\bcevab|\bonay')
 
 
 def closing_question(text: str, max_len: int = 240) -> str:
     """The question to the user in the last three paragraphs of a reply, with the sentences before it that fit.
 
-    Its options may follow as a list, and several questions may form one. A question the reply goes on to answer
-    ("Why did it fail? Because ...") counts only when it speaks to the user ("Shall I publish it? I would.").
+    Its options may follow as a list. A list of questions counts when one of them, or the line above, speaks to
+    the user, or when the reply ends with it. A question the reply goes on to answer counts only when it speaks to
+    the user: "Shall I publish it? I would." does, "Why did it fail? Because ..." does not.
     """
     parts, paragraphs, below = _outline(text), 0, ''   # below: the first sentence under this part
-    for n in reversed(range(len(parts))):
+    asks = lambda n: n >= 0 and parts[n][0] == 'item' and parts[n][2] and _asks(parts[n][2][-1])
+    n = len(parts) - 1
+    while n >= 0 and paragraphs < 3:
         kind, level, sentences, *_ = parts[n]
+        if asks(n):
+            questions, at_the_end = [], n == len(parts) - 1
+            while asks(n):
+                questions[:0] = parts[n][2]
+                n -= 1
+            label = parts[n][2][-1] if n >= 0 and parts[n][0] != 'item' and parts[n][2] and parts[n][2][-1].endswith(':') else ''
+            if _FOR_USER_RE.search(label) or any(_TO_USER_RE.search(q) for q in questions) or (at_the_end and not label):
+                return ' '.join(filter(None, (label, *questions)))
+            continue
         for last in reversed(range(len(sentences))):
             if not _asks(sentences[last]):
                 continue
             answer = sentences[last + 1] if last + 1 < len(sentences) else below if kind == 'text' and level else ''
             if answer and (_ANSWER_RE.match(answer) or not _TO_USER_RE.search(sentences[last])):
                 continue
-            first = n
-            while kind == 'item' and first and parts[first - 1][2] and (
-                    _asks(parts[first - 1][2][-1]) if parts[first - 1][0] == 'item' else parts[first][0] == 'item' and parts[first - 1][2][-1].endswith(':')):
-                first -= 1
-            if first < n:   # a list of questions, with the line above it
-                return ' '.join(s for part in parts[first:n + 1] for s in part[2])
             first = last
             while first and len(' '.join(sentences[first - 1:last + 1])) <= max_len:
                 first -= 1
             return ' '.join(sentences[first:last + 1])
         if kind == 'text':
-            paragraphs, below = paragraphs + 1, sentences[0]
-        if paragraphs == 3:
-            break
+            paragraphs, below = paragraphs + 1, sentences[0] if sentences else ''
+        n -= 1
     return ''
 
 
