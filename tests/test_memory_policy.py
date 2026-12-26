@@ -37,7 +37,7 @@ ORDER = re.compile(
 FOR_AGENTS = sorted(str(p.relative_to(ROOT)) for pattern in (
     "hooks/*.sh", "hooks/gemini/*.sh", "config/*-hooks/*", "commands/*.md", ".grok/**/*.md", ".grok/**/*.json", "plugins/antigravity/**/*.md",
     "plugins/opencode/src/**/*.ts", "docs/grok-integration.md", "AGENTS.md", "install.sh", "scripts/b12_mcp_server.py")
-    for p in ROOT.glob(pattern) if p.is_file() and p.name != "memory-retrieval.sh")   # its own test checks what it prints
+    for p in ROOT.glob(pattern) if p.is_file())
 
 
 def _flat(text: str) -> str:
