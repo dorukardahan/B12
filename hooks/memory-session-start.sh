@@ -23,10 +23,12 @@
 set -o pipefail 2>/dev/null || true
 
 # ── Orphan hook cleanup ──────────────────────────────────────
-# Kill memory hook processes orphaned from previous sessions (PPID=1)
+# Kill memory hook processes that hang from previous sessions (PPID=1). A hook that works in the background
+# has no parent either, and killing it loses what its session wants to store. None of them runs ten minutes.
 for _pid in $(pgrep -f "memory-.*\.sh" 2>/dev/null); do
   [ "$_pid" = "$$" ] && continue
-  [ "$(ps -p "$_pid" -o ppid= 2>/dev/null | tr -d ' ')" = "1" ] && kill "$_pid" 2>/dev/null
+  read -r _ppid _age <<< "$(ps -p "$_pid" -o ppid=,etime= 2>/dev/null)"   # etime: [[dd-]hh:]mm:ss
+  case "$_ppid $_age" in "1 "*:*:*|"1 "[1-9][0-9]:*) kill "$_pid" 2>/dev/null ;; esac
 done
 
 # ── Start embedding daemon (Phase 1 — latency reduction) ─────

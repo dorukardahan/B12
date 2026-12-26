@@ -7,6 +7,9 @@ All notable changes to B12 are documented in this file.
 ### Added
 - B12 runs with version 2 of the MCP Python SDK as well as with version 1, on its own and through the shared daemon. CI starts both.
 
+### Fixed
+- A session start no longer kills the work of other sessions. It cleared away every memory hook without a parent process, and a hook that works in the background looks just like that: in a test, 18 of 60 log entries were lost. Now only hooks that hang for ten minutes or more are ended.
+
 ## [v11.86.4] — 2026-12-26
 
 After a compaction a session gets its own notes back, and they hold what still holds then.
