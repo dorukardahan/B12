@@ -821,8 +821,12 @@ elif [ "$SOURCE" = "compact" ]; then
   # Full behavioral instructions — critical for proper B12 tool usage after compaction
   CONTEXT="${CONTEXT}\n\n${BEHAVIORAL_INSTR}"
 
-  # Pre-compaction summary (what the LLM was working on)
+  # Pre-compaction summary (what the LLM was working on). Most of the time it is longer than the limit:
+  # keep the whole lines that fit beside the instructions and the working memory. The first ones matter most.
+  MAX_CONTEXT_CHARS=6000
   if [ -n "$STAGED_CONTEXT" ]; then
+    _room=$((MAX_CONTEXT_CHARS - ${#CONTEXT} - ${#WORKING_MEM} - 120))
+    STAGED_CONTEXT=$(printf '%s\n' "$STAGED_CONTEXT" | awk -v room="$_room" '{ n += length($0) + 1; if (n > room) { print "  …"; exit } print }')
     CONTEXT="${CONTEXT}\n\n--- PRE-COMPACTION SUMMARY ---\n${STAGED_CONTEXT}\n--- END PRE-COMPACTION ---"
   fi
 
@@ -844,7 +848,6 @@ elif [ "$SOURCE" = "compact" ]; then
   # ── Context hard cap — progressive trimming (compact path) ──
   # Priority: behavioral instructions > staged summary > working memory > pre-fetch > cross-project
   CONTEXT="${CONTEXT//\\n/$_NL}"
-  MAX_CONTEXT_CHARS=6000
   _ctx_len=${#CONTEXT}
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 1: Remove cross-project hints
@@ -857,16 +860,7 @@ elif [ "$SOURCE" = "compact" ]; then
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 3: Remove staged summary entirely (behavioral instructions take priority)
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- PRE-COMPACTION SUMMARY ---/,/--- END PRE-COMPACTION ---/{
-      /--- PRE-COMPACTION SUMMARY ---/b
-      /--- END PRE-COMPACTION ---/b
-      d
-    }')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 4: Hard truncate
+    # Tier 3: Hard truncate
     CONTEXT=$(echo "$CONTEXT" | head -c "$MAX_CONTEXT_CHARS")
   fi
 

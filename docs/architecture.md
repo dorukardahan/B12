@@ -128,7 +128,7 @@ On `startup` or `resume`:
 On `compact`:
 1. Checks `memory-staging/` for the pre-compaction summary of this session
 2. Loads Working Memory (active/modified files, search patterns)
-3. If staged context found: injects summary + Working Memory
+3. If staged context found: injects summary + Working Memory. The summary is longer than the 6000-char cap most of the time, so only the lines that fit are shown: first the requests of the user, then decisions, errors and learnings, the latest first
 4. If not: falls back to user profile + last session + scope reminder
 
 **Performance**: Uses `jq` for JSON (no Python startup), `printf '%b'` for POSIX portability, direct SQLite queries for pre-fetch (no embedding model needed).

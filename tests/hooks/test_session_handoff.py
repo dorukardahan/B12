@@ -217,6 +217,19 @@ def test_the_notes_for_a_compaction_hold_the_requests(hooks_dir, hook_env, tmp_p
     assert "User messages: 1\n" in notes and f"USER REQUESTS:\n  - {TYPED[0][1]}\n\n" in notes
 
 
+def test_the_latest_work_comes_first_in_the_notes(hooks_dir, hook_env, tmp_path):
+    """What does not fit is cut at the end, and that was the latest work."""
+    texts = [f"Step {n} is done and the parser reads all files of the old disk without an error now. The next step is a look at the log." for n in range(3)]
+    texts[1:1] = ["We decided to use SQLite, because one machine needs no server."]
+    texts.append("We decided to keep the backup on the new disk, because the old one is full.")
+    (tmp_path / "t.jsonl").write_text("".join(json.dumps(reply(t)) + "\n" for t in texts))
+    subprocess.run(["bash", str(hooks_dir / "memory-precompact.sh")], env=hook_env, check=True, capture_output=True, text=True, timeout=60,
+                   input=json.dumps({"session_id": "order-1", "cwd": str(tmp_path), "transcript_path": str(tmp_path / "t.jsonl")}))
+    notes = (Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "precompact-order-1.txt").read_text()
+    assert [line.split("] ")[1][:21] for line in notes.split("\n") if line.startswith("  [")] == [
+        "We decided to keep th", "We decided to use SQL", "Step 2 is done and th", "Step 1 is done and th", "Step 0 is done and th"]
+
+
 def test_a_compaction_gets_the_notes_of_its_own_session(hooks_dir, hook_env, tmp_path):
     staging = Path(hook_env["B12_DATA_DIR"]) / "memory-staging"
     (staging / "precompact-aaa-other.txt").write_text("Project: other\nUSER REQUESTS:\n  - Delete the old bucket.\n")
@@ -226,6 +239,23 @@ def test_a_compaction_gets_the_notes_of_its_own_session(hooks_dir, hook_env, tmp
     text = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "Test the parser." in text and "Delete the old bucket." not in text
     assert [f.name for f in staging.glob("*.txt")] == ["precompact-aaa-other.txt"]   # the other session still needs its own
+
+
+def test_long_notes_are_cut_to_what_fits(hooks_dir, hook_env, tmp_path):
+    """Most notes are longer than the limit of the start text, and then the whole section came out empty."""
+    base = Path(hook_env["B12_DATA_DIR"])
+    requests = [f"  - İstek {n}: yedeği yeni diske taşı ve " + "günlüğü kontrol et " * 8 for n in range(10)]
+    work = [f"  [decision] Karar {n}: we keep the backup on the new disk, " + "because the old one is full " * 3 for n in range(60)]
+    (base / "memory-staging" / "precompact-long.txt").write_text("\n".join(["Project: demo", "", "USER REQUESTS:", *requests, "", "RECENT WORK:", *work, "", "FILES MODIFIED:", "  - a.py"]))
+    (base / "memory-staging" / "working-memory.json").write_text(json.dumps({"modified_files": ["a.py", "b.py"], "active_files": ["c.py"]}))
+    (base / "memory-summaries" / "cross-project-index.json").write_text("{}")
+    r = subprocess.run(["bash", str(hooks_dir / "memory-session-start.sh")], env=hook_env, check=True, capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"session_id": "long", "source": "compact", "cwd": str(tmp_path)}))
+    text = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    notes = text.split("--- PRE-COMPACTION SUMMARY ---\n")[1].split("\n--- END PRE-COMPACTION ---")[0].split("\n")
+    assert [line for line in notes if "İstek" in line] == requests and work[0] in notes   # whole lines, the requests first
+    assert notes[-1] == "  …" and set(notes[:-1]) < {"Project: demo", "", "USER REQUESTS:", "RECENT WORK:", *requests, *work}
+    assert "Modified: a.py, b.py" in text and "MEMORY SYSTEM: Context compacted." in text and 5000 < len(text) < 6100
 
 
 # ── The lines taken from the last reply ─────────────────────
