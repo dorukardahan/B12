@@ -209,25 +209,23 @@ def test_an_odd_line_does_not_end_the_reading(hook, notes, hooks_dir, hook_env, 
         assert "Test the parser again." in (Path(hook_env["B12_DATA_DIR"]) / note).read_text()
 
 
-def test_the_notes_for_a_compaction_hold_the_requests(hooks_dir, hook_env, tmp_path):
-    (tmp_path / "t.jsonl").write_text("".join(json.dumps(x) + "\n" for x in [TYPED[0][0], *NOT_TYPED, reply("We moved it.")]))
+def test_the_notes_for_a_compaction(hooks_dir, hook_env, tmp_path):
+    """The requests, where the work stands, and the latest five statements. An older "the tests are running" would only mislead."""
+    lines = [TYPED[0][0], *NOT_TYPED, reply("We moved it."), user("yes", **HUMAN), user("/compact", **HUMAN),
+             *[reply(f"Disk {n}: we decided to keep the backup on it, because the old one is full.") for n in range(7)],
+             reply("The tests of the parser are still running on the second machine, and I am waiting for the result before the next step."),
+             user("Test the parser again.", **HUMAN), reply("The parser passes all tests.\n\n**Next steps:**\n- Tag the release\n\nShall I publish it?"), queued("Leave the docs alone.")]
+    (tmp_path / "t.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     subprocess.run(["bash", str(hooks_dir / "memory-precompact.sh")], env=hook_env, check=True, capture_output=True, text=True, timeout=60,
                    input=json.dumps({"session_id": "handoff-pc", "cwd": str(tmp_path), "transcript_path": str(tmp_path / "t.jsonl")}))
-    notes = (Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "precompact-handoff-pc.txt").read_text()
-    assert "User messages: 1\n" in notes and f"USER REQUESTS:\n  - {TYPED[0][1]}\n\n" in notes
-
-
-def test_the_latest_work_comes_first_in_the_notes(hooks_dir, hook_env, tmp_path):
-    """What does not fit is cut at the end, and that was the latest work."""
-    texts = [f"Step {n} is done and the parser reads all files of the old disk without an error now. The next step is a look at the log." for n in range(3)]
-    texts[1:1] = ["We decided to use SQLite, because one machine needs no server."]
-    texts.append("We decided to keep the backup on the new disk, because the old one is full.")
-    (tmp_path / "t.jsonl").write_text("".join(json.dumps(reply(t)) + "\n" for t in texts))
-    subprocess.run(["bash", str(hooks_dir / "memory-precompact.sh")], env=hook_env, check=True, capture_output=True, text=True, timeout=60,
-                   input=json.dumps({"session_id": "order-1", "cwd": str(tmp_path), "transcript_path": str(tmp_path / "t.jsonl")}))
-    notes = (Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "precompact-order-1.txt").read_text()
-    assert [line.split("] ")[1][:21] for line in notes.split("\n") if line.startswith("  [")] == [
-        "We decided to keep th", "We decided to use SQL", "Step 2 is done and th", "Step 1 is done and th", "Step 0 is done and th"]
+    assert (Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "precompact-handoff-pc.txt").read_text().split("\n")[2:] == [
+        "User messages: 4", "",
+        "USER REQUESTS: (latest first)", "  - Leave the docs alone. (no reply yet)", "  - Test the parser again.", f"  - {TYPED[0][1]}", "",
+        "LAST REPLY (its opening): The parser passes all tests. Next steps: Tag the release",
+        "OPEN WORK: Next steps: Tag the release",
+        "QUESTION TO THE USER: Shall I publish it?", "",
+        "RECENT WORK: (latest first, as it stood at the time)",
+        *[f"  [decision] Disk {n}: we decided to keep the backup on it, because the old one is full." for n in (6, 5, 4, 3, 2)], ""]
 
 
 def test_a_compaction_gets_the_notes_of_its_own_session(hooks_dir, hook_env, tmp_path):
@@ -241,21 +239,47 @@ def test_a_compaction_gets_the_notes_of_its_own_session(hooks_dir, hook_env, tmp
     assert [f.name for f in staging.glob("*.txt")] == ["precompact-aaa-other.txt"]   # the other session still needs its own
 
 
-def test_long_notes_are_cut_to_what_fits(hooks_dir, hook_env, tmp_path):
-    """Most notes are longer than the limit of the start text, and then the whole section came out empty."""
-    base = Path(hook_env["B12_DATA_DIR"])
-    requests = [f"  - İstek {n}: yedeği yeni diske taşı ve " + "günlüğü kontrol et " * 8 for n in range(10)]
-    work = [f"  [decision] Karar {n}: we keep the backup on the new disk, " + "because the old one is full " * 3 for n in range(60)]
-    (base / "memory-staging" / "precompact-long.txt").write_text("\n".join(["Project: demo", "", "USER REQUESTS:", *requests, "", "RECENT WORK:", *work, "", "FILES MODIFIED:", "  - a.py"]))
+def _after_compaction(hooks_dir, env, tmp_path, notes, topics="{}", **more):
+    """The start text after a compaction, and the lines of the notes in it."""
+    base = Path(env["B12_DATA_DIR"])
+    (base / "memory-staging" / "precompact-long.txt").write_text("\n".join(notes))
     (base / "memory-staging" / "working-memory.json").write_text(json.dumps({"modified_files": ["a.py", "b.py"], "active_files": ["c.py"]}))
-    (base / "memory-summaries" / "cross-project-index.json").write_text("{}")
-    r = subprocess.run(["bash", str(hooks_dir / "memory-session-start.sh")], env=hook_env, check=True, capture_output=True, text=True, timeout=60,
-                       input=json.dumps({"session_id": "long", "source": "compact", "cwd": str(tmp_path)}))
+    (base / "memory-summaries" / "cross-project-index.json").write_text(topics)
+    (tmp_path / "demo").mkdir(exist_ok=True)
+    r = subprocess.run(["bash", str(hooks_dir / "memory-session-start.sh")], env={**env, **more}, check=True, capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"session_id": "long", "source": "compact", "cwd": str(tmp_path / "demo")}))
     text = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
-    notes = text.split("--- PRE-COMPACTION SUMMARY ---\n")[1].split("\n--- END PRE-COMPACTION ---")[0].split("\n")
-    assert [line for line in notes if "İstek" in line] == requests and work[0] in notes   # whole lines, the requests first
-    assert notes[-1] == "  …" and set(notes[:-1]) < {"Project: demo", "", "USER REQUESTS:", "RECENT WORK:", *requests, *work}
-    assert "Modified: a.py, b.py" in text and "MEMORY SYSTEM: Context compacted." in text and 5000 < len(text) < 6100
+    assert "MEMORY SYSTEM: Context compacted." in text and "Modified: a.py, b.py" in text and len(text) < 6100
+    return text, text.split("--- PRE-COMPACTION SUMMARY ---\n")[1].split("\n--- END PRE-COMPACTION ---")[0].split("\n")
+
+
+REQUESTS = [f"  - İstek {n}: yedeği yeni diske taşı ve " + "günlüğü kontrol et " * 8 for n in range(10)]
+WORK = [f"  [decision] Karar {n}: we keep the backup on the new disk, " + "because the old one is full " * 3 for n in range(60)]
+
+
+def test_long_notes_are_cut_to_what_fits(hooks_dir, hook_env, tmp_path):
+    """Most notes were longer than the limit of the start text, and then the whole section came out empty."""
+    text, notes = _after_compaction(hooks_dir, hook_env, tmp_path, ["Project: demo", "", "USER REQUESTS:", *REQUESTS, "", "RECENT WORK:", *WORK, "", "FILES MODIFIED:", "  - a.py"])
+    assert notes[3:13] == REQUESTS and notes[15:-1] == WORK[:len(notes) - 16] != [] and notes[-1] == "  …"   # whole lines
+    assert len(text) > 5700
+
+
+@pytest.mark.parametrize("locale", ["C", "en_US.UTF-8", "tr_TR.UTF-8"])
+def test_notes_in_other_scripts_are_not_cut_early(locale, hooks_dir, hook_env, tmp_path):
+    """One tool counted bytes and the other characters."""
+    asked = [f"  - 依頼{n}: " + "バックアップを新しいディスクに移動してください" * 7 for n in range(10)]
+    _, notes = _after_compaction(hooks_dir, hook_env, tmp_path, ["USER REQUESTS:", *asked, "", "RECENT WORK:", "  [decision] SQLite"], LC_ALL=locale)
+    assert notes[1] == asked[0]   # the latest one, whatever the locale counts
+    if locale != "C":
+        assert notes == ["USER REQUESTS:", *asked, "", "RECENT WORK:", "  [decision] SQLite"]
+
+
+def test_the_notes_are_shown_as_they_are(hooks_dir, hook_env, tmp_path):
+    """A marker of the start text inside a request ended the notes, and a "\\n" in a path became a line break."""
+    odd = ["USER REQUESTS:", "  - Fix the --- CROSS-PROJECT --- block and the --- MEMORY PRE-FETCH --- block", r"  - Copy C:\new\notes & 100% of $HOME to `x`", *REQUESTS, "", *WORK]
+    topics = json.dumps({"projects": {"demo": {}, "shop": {}}, "topics_by_tag": {t: {"demo": 3, "shop": 3} for t in ("redis", "docker")}})
+    text, notes = _after_compaction(hooks_dir, hook_env, tmp_path, odd, topics)
+    assert notes[:13] == odd[:13] and "\n--- CROSS-PROJECT ---\n" not in text
 
 
 # ── The lines taken from the last reply ─────────────────────

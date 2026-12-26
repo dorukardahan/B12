@@ -1,8 +1,8 @@
 """What a session leaves for the next one, read from the lines of its transcript.
 
 typed_text() and reply_blocks() tell the words of the user and of the agent from what the host writes
-into the same file. opening(), closing_question() and open_work() take the lines of the handoff note
-from the last reply. They quote a list with its heading and its check marks, because a piece out of its
+into the same file. last_requests(), opening(), closing_question() and open_work() give the lines of the
+handoff note and of the notes for a compaction, the last three from the last reply. They quote a list with its heading and its check marks, because a piece out of its
 place says something else: without "Not done:" a list of open work reads like a report.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from shared_patterns import _CLOSERS, _HEADING_RE, _LIST_ITEM_RE, _NOT_PROSE_RE,
 _HOST_TAG = r'(?:local-command|bash-|system-reminder|task-notification|teammate-message|artifact-content|ide_)[\w-]*'
 _HOST_BLOCK_RE = re.compile(rf'\s*<({_HOST_TAG})\b[^>]*>.*?</\1>', re.DOTALL)
 _NOT_TYPED_RE = re.compile(rf'\s*(?:<{_HOST_TAG}|\[Request interrupted|Another Claude session sent a message)')
-_SETTING_RE = re.compile(r'/(?:model|effort|fast|compact|config)\b')   # a slash command that asks for nothing
+_SETTING_RE = re.compile(r'/(?:model|effort|fast|compact|config)(?!\S)')   # a slash command that asks for nothing
 
 
 def typed_text(entry: dict) -> str:
@@ -50,8 +50,9 @@ def typed_text(entry: dict) -> str:
     text = '\n'.join(typed)
     if re.match(r'\s*<command-(?:name|message)>', text):   # a slash command is a request when something stands behind it
         name, args = re.search(r'<command-name>\s*([^\s<]+)', text), text.partition('<command-args>')[2].partition('</command-args>')[0]
-        text = f'{name[1]} {args}' if name and args.strip() and not _SETTING_RE.match(name[1]) else ''
-    return re.sub(r'</?pasted_content[^<>]*>|\[Image #\d+\]|\A\s*❯', '', text).strip()
+        text = f'{name[1]} {args}' if name and args.strip() else ''
+    text = re.sub(r'</?pasted_content[^<>]*>|\[Image #\d+\]|\A\s*❯', '', text).strip()
+    return '' if _SETTING_RE.match(text) else text
 
 
 def reply_blocks(entry: dict) -> list:
@@ -75,6 +76,15 @@ def shorten(text: str, limit: int) -> str:
         return text
     space = text.rfind(' ', limit - 40, limit)
     return text[:space if space > 0 else limit] + ' …'
+
+
+def last_requests(typed: list, answered: bool, count: int, limit: int) -> list:
+    """What the user asked for last, the latest first. A single "yes" or "ok" on the way asks for nothing."""
+    asked = [m for m in dict.fromkeys(reversed(typed)) if len(m.split()) > 1 or len(m) > 8 or m == typed[-1]]
+    asked = [shorten(m, limit) for m in asked[:count]]
+    if asked and not answered:
+        asked[0] += ' (no reply yet)'
+    return asked
 
 
 # ── The parts of a reply ────────────────────────────────────

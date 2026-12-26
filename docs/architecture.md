@@ -128,7 +128,7 @@ On `startup` or `resume`:
 On `compact`:
 1. Checks `memory-staging/` for the pre-compaction summary of this session
 2. Loads Working Memory (active/modified files, search patterns)
-3. If staged context found: injects summary + Working Memory. The summary is longer than the 6000-char cap most of the time, so only the lines that fit are shown: first the requests of the user, then decisions, errors and learnings, the latest first
+3. If staged context found: injects summary + Working Memory. When the summary does not fit into the 6000-char cap beside the instructions, whole lines are cut at its end. Its most important lines stand first, the latest before older ones
 4. If not: falls back to user profile + last session + scope reminder
 
 **Performance**: Uses `jq` for JSON (no Python startup), `printf '%b'` for POSIX portability, direct SQLite queries for pre-fetch (no embedding model needed).
@@ -175,13 +175,13 @@ Process:
 
 Process:
 1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions) with `session_note.typed_text()` and `reply_blocks()`. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies; only what the user typed and what the agent said counts. Typed text is scrubbed before it is cut, because half a key looks like no key any more
-2. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), and ranks it by category (decisions > errors > learnings, preferences > general)
-3. Extracts within token budget (~8000 chars)
+2. Takes the last ten requests of the user, how the last reply opens, the work it names as open and the question it ends with, with the functions of the handoff note
+3. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), ranks them by category (decisions > errors > learnings, preferences) and keeps the latest five. The same five go to the store
 4. Writes structured summary to `memory-staging/precompact-{session_id}.txt`
 5. Cleans up staging files older than 2 hours
 6. Logs errors to `memory-logs/memory-errors.log`
 
-**Why priority-weighted**: v1 used simple tail/head. v2 scores each item by category and takes the highest-value content within the budget.
+**Why priority-weighted**: v1 used simple tail/head. v2 scores each item by category. The openings of earlier replies are left out: after 40 real compactions, half of these lines said nothing the session needed and a fifth were out of date ("the tests are running").
 
 ### SessionEnd hook (v5)
 

@@ -4,9 +4,14 @@ All notable changes to B12 are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- The notes a session gets back after a compaction hold the last ten requests of the user, how the last reply opens, the work it names as open, its question, and the latest five decisions, errors and learnings. The openings of earlier replies are gone: after 40 real compactions, half of these lines said nothing the session needed and a fifth were out of date ("the tests are running").
+- A compaction stores the latest five statements, not the oldest five.
+
 ### Fixed
-- After a compaction a session sees its notes. They were longer than the limit of the start text most of the time, and then the whole section came out empty: in 196 of 221 real compactions. Now the lines that fit are shown, the requests of the user first.
-- The latest work stands first in these notes, so the cut takes the oldest. The five statements a compaction stores are now the latest ones too.
+- The notes are shown. They were longer than the limit of the start text most of the time, and then the whole section came out empty: in 196 of 221 real compactions. They are shorter now, and when there is no room, lines are cut at their end.
+- A marker of the start text or a `\n` inside the notes no longer damages the start text after a compaction.
+- `/compact` typed as a message is not listed as a request.
 
 ## [v11.86.3] — 2026-12-26
 

@@ -165,7 +165,7 @@ from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
                              INFRA_RE, CONTENT_RE,
                              summary_filter, clip, extract_statements)
-from session_note import closing_question, open_work, opening, reply_blocks, shorten, typed_text
+from session_note import closing_question, last_requests, open_work, opening, reply_blocks, shorten, typed_text
 try:
     from b12_pii_scrubber import scrub as _pii_scrub
 except ImportError:
@@ -557,13 +557,10 @@ handoff_lines = []
 handoff_lines.append(f"## Sprint Handoff: {project_name}")
 handoff_lines.append(f"**Date**: {now}")
 
-# What the user asked for last, without a single "yes" or "ok" on the way
-asked = [m for m in dict.fromkeys(reversed(user_messages)) if len(m.split()) > 1 or len(m) > 8 or m == user_messages[-1]][2::-1]
+asked = last_requests(user_messages, answered, 3, 160)
 if asked:
     handoff_lines.append("**Asked last**:")
-    handoff_lines += [f"  - {shorten(m, 160)}" for m in asked]
-    if not answered:
-        handoff_lines[-1] += " (no reply yet)"
+    handoff_lines += [f"  - {m}" for m in reversed(asked)]
 
 # The last reply says how things stand. What an earlier one planned may be done by now.
 last_reply = scrub(last_reply)

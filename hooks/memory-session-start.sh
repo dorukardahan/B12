@@ -739,7 +739,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   _ctx_len=${#CONTEXT}
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 1: Remove memory pre-fetch
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- MEMORY PRE-FETCH ---/,/--- END PRE-FETCH ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- MEMORY PRE-FETCH ---$/,/^--- END PRE-FETCH ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
@@ -756,7 +756,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 2: Remove cross-project hints
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- CROSS-PROJECT ---/,/--- END CROSS-PROJECT ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- CROSS-PROJECT ---$/,/^--- END CROSS-PROJECT ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
@@ -821,42 +821,50 @@ elif [ "$SOURCE" = "compact" ]; then
   # Full behavioral instructions — critical for proper B12 tool usage after compaction
   CONTEXT="${CONTEXT}\n\n${BEHAVIORAL_INSTR}"
 
-  # Pre-compaction summary (what the LLM was working on). Most of the time it is longer than the limit:
-  # keep the whole lines that fit beside the instructions and the working memory. The first ones matter most.
+  CONTEXT="${CONTEXT//\\n/$_NL}"   # before the notes come in, where a \n is text
+
+  # Pre-compaction summary (what the LLM was working on): the whole lines that fit beside the instructions
+  # and the working memory. The latest and most important ones stand first.
   MAX_CONTEXT_CHARS=6000
   if [ -n "$STAGED_CONTEXT" ]; then
     _room=$((MAX_CONTEXT_CHARS - ${#CONTEXT} - ${#WORKING_MEM} - 120))
-    STAGED_CONTEXT=$(printf '%s\n' "$STAGED_CONTEXT" | awk -v room="$_room" '{ n += length($0) + 1; if (n > room) { print "  …"; exit } print }')
-    CONTEXT="${CONTEXT}\n\n--- PRE-COMPACTION SUMMARY ---\n${STAGED_CONTEXT}\n--- END PRE-COMPACTION ---"
+    _kept=""
+    while IFS= read -r _line; do
+      _room=$((_room - ${#_line} - 1))
+      if [ "$_room" -lt 0 ]; then _kept="${_kept}  …${_NL}"; break; fi
+      _kept="${_kept}${_line}${_NL}"
+    done <<< "$STAGED_CONTEXT"
+    CONTEXT="${CONTEXT}${_NL}${_NL}--- PRE-COMPACTION SUMMARY ---${_NL}${_kept}--- END PRE-COMPACTION ---"
   fi
 
   # Working memory (file context from the session)
+  _rest=""
   if [ -n "$WORKING_MEM" ]; then
-    CONTEXT="${CONTEXT}\n\n${WORKING_MEM}"
+    _rest="\n\n${WORKING_MEM}"
   fi
 
   # Memory pre-fetch (project-relevant + universal knowledge)
   if [ -n "$MEMORY_PREFETCH" ]; then
-    CONTEXT="${CONTEXT}\n\n--- MEMORY PRE-FETCH ---\n${MEMORY_PREFETCH}\n--- END PRE-FETCH ---"
+    _rest="${_rest}\n\n--- MEMORY PRE-FETCH ---\n${MEMORY_PREFETCH}\n--- END PRE-FETCH ---"
   fi
 
   # Cross-project hints (if available)
   if [ -n "$CROSS_PROJECT_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
+    _rest="${_rest}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
   fi
 
   # ── Context hard cap — progressive trimming (compact path) ──
   # Priority: behavioral instructions > staged summary > working memory > pre-fetch > cross-project
-  CONTEXT="${CONTEXT//\\n/$_NL}"
+  CONTEXT="${CONTEXT}${_rest//\\n/$_NL}"
   _ctx_len=${#CONTEXT}
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 1: Remove cross-project hints
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- CROSS-PROJECT ---/,/--- END CROSS-PROJECT ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- CROSS-PROJECT ---$/,/^--- END CROSS-PROJECT ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 2: Remove memory pre-fetch
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- MEMORY PRE-FETCH ---/,/--- END PRE-FETCH ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- MEMORY PRE-FETCH ---$/,/^--- END PRE-FETCH ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
