@@ -101,6 +101,18 @@ def test_only_known_b12_names_count_as_legacy_b12_hooks(tmp_path):
     assert not any(h["command"] in commands for h in legacy)
 
 
+def test_the_retired_failure_hook_is_unregistered(tmp_path):
+    # It stored the raw output of failed commands. A hook of another tool for the same event stays.
+    setup = tmp_path / ".claude"
+    setup.mkdir()
+    mine = {"type": "command", "command": "/opt/tools/on-failure"}
+    (setup / "settings.json").write_text(json.dumps({"hooks": {"PostToolUseFailure": [
+        {"hooks": [{"type": "command", "command": "~/.B12/hooks/memory-tool-failure.sh", "timeout": 8}, mine]}]}}))
+    assert _install(setup, tmp_path)["hooks"]["PostToolUseFailure"] == [{"hooks": [mine]}]
+    plugin = json.loads((REPO_ROOT / ".claude-plugin" / "hooks.json").read_text())["hooks"]
+    assert not any("memory-tool-failure" in c for c in _commands(TEMPLATE_HOOKS) + _commands(plugin))
+
+
 def test_merge_is_idempotent(tmp_path):
     setup = tmp_path / ".claude"
     setup.mkdir()

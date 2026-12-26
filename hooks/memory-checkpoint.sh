@@ -103,8 +103,10 @@ SCAN_TEXT=$(echo "$INPUT" | jq -r '
 ' 2>/dev/null)
 
 # Skip if there is nothing to scan and no batch of three in the buffer. The Stop,
-# SubagentStop, goal and tool-failure hooks fill it, and only this hook stores it.
-if [ ${#SCAN_TEXT} -lt 20 ] && [ "$(cat "$BUFFER_FILE" 2>/dev/null | wc -l)" -lt 3 ]; then
+# SubagentStop and goal hooks fill it, and only this hook stores it. Raw output of
+# failed commands, left there by an older version, does not count and is not stored.
+WAITING=$(grep -vc '"source": "tool_failure"' "$BUFFER_FILE" 2>/dev/null)
+if [ ${#SCAN_TEXT} -lt 20 ] && [ "${WAITING:-0}" -lt 3 ]; then
   echo '{}'
   exit 0
 fi
@@ -325,9 +327,11 @@ if os.path.exists(buffer_file):
             line = line.strip()
             if line:
                 try:
-                    buffer_items.append(json.loads(line))
+                    item = json.loads(line)
                 except json.JSONDecodeError:
-                    pass
+                    continue
+                if item.get("source") != "tool_failure":
+                    buffer_items.append(item)
 
 if len(buffer_items) < 3:
     sys.exit(0)

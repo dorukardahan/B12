@@ -46,17 +46,6 @@
         ]
       }
     ],
-    "PostToolUseFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.B12/hooks/memory-tool-failure.sh",
-            "timeout": 8
-          }
-        ]
-      }
-    ],
     "InstructionsLoaded": [
       {
         "hooks": [

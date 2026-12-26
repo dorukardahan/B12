@@ -76,16 +76,6 @@ CRITICAL_HOOKS: list[tuple[str, dict]] = [
             "session_id": "smoke-test-session",
         },
     ),
-    (
-        "memory-tool-failure.sh",
-        {
-            "tool_name": "Read",
-            "tool_input": {"file_path": "/nonexistent"},
-            "error": "ENOENT",
-            "cwd": "/tmp",
-            "session_id": "smoke-test-session",
-        },
-    ),
 ]
 
 
