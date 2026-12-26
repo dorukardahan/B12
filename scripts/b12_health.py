@@ -54,6 +54,7 @@ REQUIRED_HOOKS = [
 REQUIRED_PYTHON_MODULES = [
     "shared_patterns.py",
     "embed_daemon.py",
+    "prompt_recall.py",
     "write_time_merge.py",
 ]
 
@@ -275,36 +276,36 @@ def check_vector_coverage() -> CheckResult:
     )
 
 
+def _ask_embed_daemon(request: dict) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(3)
+        sock.connect(SOCK_PATH)
+        sock.sendall((json.dumps(request) + "\n").encode())
+        with sock.makefile() as answer:
+            return json.loads(answer.readline())
+
+
 def check_embed_daemon() -> CheckResult:
-    """Check if the embed daemon Unix socket is alive and responsive."""
+    """Check if the embed daemon is alive and can answer what the prompt hook asks."""
     if not os.path.exists(SOCK_PATH):
         return CheckResult(Status.WARN, "Embed daemon not running", f"Socket not found: {SOCK_PATH}")
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(3)
-        sock.connect(SOCK_PATH)
-        request = json.dumps({"op": "health"}) + "\n"
-        sock.sendall(request.encode())
-        response = b""
-        while True:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            response += chunk
-            if b"\n" in response:
-                break
-        sock.close()
-        data = json.loads(response.decode().strip())
-        if data.get("ok"):
-            uptime = data.get("uptime", 0)
-            served = data.get("requests_served", 0)
+        data = _ask_embed_daemon({"op": "health"})
+        if not data.get("ok"):
+            return CheckResult(Status.WARN, "Embed daemon responded with error", str(data))
+        recall = _ask_embed_daemon({"op": "prompt_recall", "prompt": "Where does SQLite keep the memories?", "db_path": str(DB_PATH)})
+        if not recall.get("ok") and recall.get("error") != "model_not_loaded":
             return CheckResult(
-                Status.OK,
-                "Embed daemon running",
-                f"Uptime: {int(uptime)}s, requests: {served}",
+                Status.WARN,
+                "Embed daemon cannot answer the prompt hook, so no memories are shown with a prompt",
+                str(recall.get("error")),
             )
-        return CheckResult(Status.WARN, "Embed daemon responded with error", str(data))
-    except (socket.error, json.JSONDecodeError, OSError) as e:
+        return CheckResult(
+            Status.OK,
+            "Embed daemon running",
+            f"Uptime: {int(data.get('uptime', 0))}s, requests: {data.get('requests_served', 0)}",
+        )
+    except (json.JSONDecodeError, OSError) as e:
         return CheckResult(
             Status.WARN,
             "Embed daemon socket exists but not responsive",

@@ -336,6 +336,7 @@ try:
             "type": category,
             "importance_score": imp_val,
             "source": "precompact",
+            "whole": True,
             "extraction_method": "precompact_v12"
         })
 

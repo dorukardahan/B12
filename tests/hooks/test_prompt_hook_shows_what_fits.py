@@ -95,14 +95,18 @@ def test_fitting_memories_are_shown_once_per_session(run):
     assert [e["result_count"] for e in log if e["type"] == "hook_retrieval"] == [2, 0]
 
 
-def test_a_daemon_of_an_older_version_is_asked_to_stop(run):
-    """The next prompt starts the new one; otherwise the hook would stay silent until the old one exits."""
-    assert run("why did we keep SQLite in this service?", {"ok": False, "error": "unknown_op: prompt_recall"}) == ""
+@pytest.mark.parametrize("error", ["unknown_op: prompt_recall", "Dimension mismatch for query vector. Expected 1024 dimensions but received 384."])
+def test_a_daemon_that_cannot_answer_is_asked_to_stop_once(run, error):
+    """An older version, or one that a job started with another model. The next prompt starts the right one."""
+    assert run("why did we keep SQLite in this service?", {"ok": False, "error": error}) == ""
     for _ in range(60):
         if len(run.asked) == 2:
             break
         time.sleep(0.05)
     assert run.asked[-1] == {"op": "shutdown"}
+    run("why did we keep SQLite in this service?", {"ok": False, "error": error})   # no endless restarts
+    time.sleep(0.5)
+    assert [a["op"] for a in run.asked] == ["prompt_recall", "shutdown", "prompt_recall"]
 
 
 def test_a_busy_daemon_does_not_hold_up_the_prompt(run):

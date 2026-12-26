@@ -99,7 +99,7 @@ PATTERNS = [
 # Cap of 5: a single response shouldn't flood the buffer. The latest first, since the
 # conclusion stands at the end of a reply.
 found += [s for s in extract_statements(text, PATTERNS, latest=True) if s[0] not in labelled]
-candidates = [{"content": c, "category": category, "score": score, "hash": content_hash(c), "source": "turn_end"}
+candidates = [{"content": c, "whole": True, "category": category, "score": score, "hash": content_hash(c), "source": "turn_end"}
               for c, category, score in found[:5]]
 
 if not candidates:

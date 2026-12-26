@@ -601,6 +601,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
                 "importance_score": importance,
                 "platform": "codex",
                 "extraction_method": "codex_v2",
+                "whole": True,
                 "git_branch": info.git_branch,
                 "git_repo_url": info.git_repo_url,
             })

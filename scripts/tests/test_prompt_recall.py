@@ -136,6 +136,18 @@ def test_an_ordinary_pair_of_words_is_no_name(recall):
     assert recall.ids("when does the codex-cli backup run?") == [2]
 
 
+def test_a_whole_statement_may_open_in_lower_case(recall):
+    recall.add(1, "nginx was replaced with Caddy for the backup.", meta={**HOOK, "whole": True})
+    recall.add(2, "since Caddy runs the backup.", meta=HOOK)                                               # an older capture
+    recall.add(3, "since Caddy runs the backup at two.", meta={**KEPT, "extraction_method": "plugin"})   # so is this one
+    assert recall.ids("does Caddy run the backup?") == [1]
+
+
+def test_the_first_word_of_a_merged_line_is_no_name(recall):
+    recall.add(1, "The backup is fine.\n• Rounding follows the bank.\n• [Decision] Always check the backup.")
+    assert recall.ids("is the rounding of the backup right, and did we always make a decision?") == []
+
+
 def test_one_broken_memory_does_not_hide_the_others(recall):
     recall.add(1, "The backup of Polaris runs at two in the morning.")
     recall.add(2, "Polaris keeps its backup for a week.", created_at="2026-05-01T10:00:00Z")
