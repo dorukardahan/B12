@@ -14,6 +14,7 @@ All notable changes to B12 are documented in this file.
 ### Fixed
 - The session-start text shows Turkish letters and the B12 pill instead of `\u0131` and `\ud83d`, and a backslash in the project path or in a memory no longer cuts it off.
 - The texts say where the tags of a memory go: into `metadata`. Several described them as an argument of `memory_store`, which the server drops without a word, so a search with the project tag did not find the memory. The usage log reads them from there as well.
+- The tag hook for Claude Code keeps all tags of `memory_store` in `metadata`. A list without a `user:` tag became one broken string, and tags given outside `metadata`, or added by the hook itself, were lost. The Codex hook reminds the assistant only when the project tag is missing.
 - The texts no longer suggest an importance of 0.7 for a "temporary" memory, which a search ranks above an ordinary one, say that `after` and `before` take ISO dates, and no longer promise that `memory_forget` hides a session. `/b12-status` calls `memory_quality` with an action that exists.
 
 ## [v11.85.1] — 2026-12-17

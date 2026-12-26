@@ -382,7 +382,7 @@ B12/
 │   ├── memory-codex-session-end.sh #   Codex SessionEnd — detached summary extraction
 │   ├── memory-codex-prompt-submit.sh # Codex UserPromptSubmit — /goal lifecycle tracking
 │   ├── memory-codex-stop.sh        #   Codex Stop — turn-scoped goal progress only
-│   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — auto-inject scope tags (memory_store)
+│   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — reminder when a memory has no project tag
 │   ├── memory-codex-post-tool.sh   #   Codex PostToolUse — file-modification telemetry
 │   ├── memory-codex-pre-compact.sh #   Codex PreCompact — stage transcript summary
 │   ├── memory-proactive-surface.sh #   PostToolUse — proactive memory surfacing
@@ -596,7 +596,7 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 | **B12 MCP Server** | Semantic search DB | Platform app-data `mcp-memory/sqlite_vec.db` (see note below) | Detailed learnings, decisions |
 | **Smart hooks** | Lifecycle automation | `~/.B12/hooks/` | Glue between all layers |
 | **Session summaries** | Per-project latest + history | `~/.B12/memory-summaries/` | Short-term continuity |
-| **User profile** | Persistent identity | `~/.claude/projects/*/memory/user-profile.md` | Personalization |
+| **User profile** | Persistent identity | `~/.B12/projects/*/memory/user-profile.md` | Personalization |
 | **Working Memory** | Conversation momentum | `~/.B12/memory-staging/working-memory.json` | Post-compaction recovery |
 
 > **Note:** The semantic SQLite DB is not controlled by `B12_DATA_DIR`; the MCP server uses the platform `mcp-memory/sqlite_vec.db` location (`~/Library/Application Support/mcp-memory/sqlite_vec.db` on macOS, `~/.local/share/mcp-memory/sqlite_vec.db` on Linux, `%USERPROFILE%/AppData/Local/mcp-memory/sqlite_vec.db` on Windows). `B12_DATA_DIR` controls summaries, staging, and logs.

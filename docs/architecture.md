@@ -94,7 +94,7 @@ Per-project markdown files that bridge between sessions:
 ### Layer 5: User profile (persistent identity)
 
 A markdown file in the project memory directory:
-- `~/.claude/projects/<project-hash>/memory/user-profile.md`
+- `~/.B12/projects/<project-hash>/memory/user-profile.md`
 - Contains: communication style, preferences, work context, learned patterns
 - You maintain it; a preference that Claude learns becomes a memory with the tag `user:pref`
 - Loaded by SessionStart if updated within last 7 days (lazy loading)
@@ -177,7 +177,7 @@ Process:
 1. Intercepts `mcp__B12__memory_store` calls
 2. Derives project name from CWD
 3. Detects setup context (personal/work)
-4. Injects `proj:<name>` and `user:<setup>` tags if missing
+4. Puts all tags into `metadata.tags`, the only place where the server reads them, and adds `proj:<name>` and `user:<setup>` if missing
 5. Returns modified tool input
 
 ### PreCompact hook (v2)
