@@ -174,14 +174,14 @@ Process:
 **Purpose**: Capture comprehensive context before it's lost to compaction.
 
 Process:
-1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions) with `session_note.typed_text()` and `reply_blocks()`. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies; only what the user typed and what the agent said counts. Typed text is scrubbed before it is cut, because half a key looks like no key any more
-2. Takes the last ten requests of the user, how the last reply opens, the work it names as open and the question it ends with, with the functions of the handoff note
-3. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), ranks them by category (decisions > errors > learnings, preferences) and keeps the latest five. The same five go to the store
-4. Writes structured summary to `memory-staging/precompact-{session_id}.txt`
+1. Parses the last 3000 lines of the transcript JSONL file, and from the lines before them only what the user typed (after a long run the last request lies there), with `session_note.typed_text()` and `reply_blocks()`. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies; only what the user typed and what the agent said counts. Typed text is scrubbed before it is cut, because half a key looks like no key any more
+2. Writes the notes for the time after the compaction to `memory-staging/precompact-{session_id}.txt`: the last ten requests of the user, how the last reply opens, the work it names as open and the question it ends with, with the functions of the handoff note
+3. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), ranks them by category (decisions > errors > learnings, preferences) and appends the latest five to the same file, under `RECENT WORK:`
+4. Stores these five as memories. They are not shown after the compaction: read after 40 real ones, one in six was out of date, and so was one in five of the openings of earlier replies that stood there before
 5. Cleans up staging files older than 2 hours
 6. Logs errors to `memory-logs/memory-errors.log`
 
-**Why priority-weighted**: v1 used simple tail/head. v2 scores each item by category. The openings of earlier replies are left out: after 40 real compactions, half of these lines said nothing the session needed and a fifth were out of date ("the tests are running").
+**Why priority-weighted**: v1 used simple tail/head. v2 scores each item by category and stores the best ones.
 
 ### SessionEnd hook (v5)
 

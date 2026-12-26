@@ -830,6 +830,7 @@ elif [ "$SOURCE" = "compact" ]; then
     _room=$((MAX_CONTEXT_CHARS - ${#CONTEXT} - ${#WORKING_MEM} - 120))
     _kept=""
     while IFS= read -r _line; do
+      case "$_line" in "RECENT WORK:"*) break ;; esac   # what follows is for the store
       _room=$((_room - ${#_line} - 1))
       if [ "$_room" -lt 0 ]; then _kept="${_kept}  …${_NL}"; break; fi
       _kept="${_kept}${_line}${_NL}"

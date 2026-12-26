@@ -1,6 +1,6 @@
 #!/bin/bash
 # B12 Memory System - PreCompact Hook (v2 — Priority-Weighted Extraction)
-# Extracts and scores content before compaction, keeps only high-value items
+# Writes the notes the session gets back after the compaction, and stores the best statements
 # Fires on: auto, manual
 #
 # v2 changes:
@@ -9,6 +9,7 @@
 # - Setup/scope context preserved through compaction
 
 set -o pipefail 2>/dev/null || true
+export PYTHONUTF8=1   # the notes hold letters that not every locale can write
 
 # ── Self-timeout watchdog ─────────────────────────────────────
 # Kills this script if it exceeds max runtime. Prevents orphan processes.
@@ -31,6 +32,7 @@ mkdir -p "$STAGING_DIR"
 if [ -f "$TRANSCRIPT_PATH" ]; then
   python3 - "$TRANSCRIPT_PATH" "$PROJECT_NAME" "$SESSION_ID" "$STAGING_DIR" "$CWD" << 'PYEOF'
 import sys, json, os, re
+from collections import deque
 
 # Import shared patterns (DRY — same patterns used in session-end.sh)
 # B12_HOOK_DIR controls code location; B12_DATA_DIR controls data only
@@ -72,49 +74,59 @@ PATTERNS = [(regex, category, PRIORITY_WEIGHTS[category]) for regex, category in
 scored_items = []
 user_messages = []
 last_reply = ''
-answered = True   # has the agent said anything since the last message of the user?
+waiting = 0   # messages of the user since the agent last said something
 files_modified = set()
 
-try:
-    # Optimization: only read last 3000 lines to avoid slow parse on huge transcripts
-    import subprocess
-    tail_result = subprocess.run(
-        ['tail', '-n', '3000', transcript_path],
-        capture_output=True, text=True, timeout=10
-    )
-    tail_lines = tail_result.stdout.splitlines() if tail_result.returncode == 0 else []
 
-    for line in tail_lines:
-        line = line.strip()
-        if not line:
-            continue
+def read(line, far_back=False):
+    """One line of the transcript. Far back only what the user typed matters: after a long run the last request is there."""
+    global last_reply, waiting
+    if far_back and (b'"tool_result"' in line or not (b'"user"' in line or b'"queued_command"' in line)):
+        return
+    obj = json.loads(line)
+    typed = scrub(typed_text(obj))
+    if typed:
+        waiting += 1
+        user_messages.append(' '.join(typed.split())[:1000])
+
+    for block in [] if far_back else reply_blocks(obj):
+        if block.get('type') == 'text' and block.get('text', '').strip():
+            text = block['text']
+            last_reply, waiting = text, 0
+
+            # Layer 0: Skip session summary recitations (v12.2)
+            if summary_filter(text[:2000]):
+                continue
+
+            # The strongest matching statement, for the store
+            scored_items.extend((priority, category, statement) for statement, category, priority in
+                                extract_statements(clip(text, 4000), PATTERNS, limit=1) if len(statement) > 30)
+
+        elif block.get('type') == 'tool_use':
+            inp = block.get('input', {})
+            name = block.get('name', '')
+            if name in ('Edit', 'Write') and 'file_path' in inp:
+                files_modified.add(inp['file_path'])
+
+
+def read_all(lines, far_back=False):
+    for line in lines:
         try:
-            obj = json.loads(line)
-            typed = scrub(typed_text(obj))
-            if typed:
-                answered = False
-                user_messages.append(' '.join(typed.split())[:300])
-
-            for block in reply_blocks(obj):
-                if block.get('type') == 'text' and block.get('text', '').strip():
-                    text = block['text']
-                    last_reply, answered = text, True
-
-                    # Layer 0: Skip session summary recitations (v12.2)
-                    if summary_filter(text[:2000]):
-                        continue
-
-                    # The strongest matching statement. It is read after the compaction and goes to the store.
-                    scored_items += [(priority, category, statement) for statement, category, priority in
-                                     extract_statements(clip(text, 4000), PATTERNS, limit=1) if len(statement) > 30]
-
-                elif block.get('type') == 'tool_use':
-                    inp = block.get('input', {})
-                    name = block.get('name', '')
-                    if name in ('Edit', 'Write') and 'file_path' in inp:
-                        files_modified.add(inp['file_path'])
-        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+            read(line, far_back)
+        except (ValueError, KeyError, TypeError, AttributeError):   # a damaged or odd line
             continue
+
+
+try:
+    # Only the last 3000 lines are read in full, to avoid a slow parse on huge transcripts
+    window = deque()
+    with open(transcript_path, 'rb') as f:
+        for line in f:
+            window.append(line)
+            if len(window) > 3000:
+                read_all([window.popleft()], far_back=True)
+    waiting = 0   # whether those got a reply is not known
+    read_all(window)
 except Exception as e:
     import traceback
     log_dir = os.path.join(os.environ.get('B12_DATA_DIR', os.path.expanduser('~/.B12')), 'memory-logs')
@@ -144,21 +156,16 @@ lines.append("")
 
 # User requests (highest value — captures intent). The start text cuts the end of these notes when it is full.
 lines.append("USER REQUESTS: (latest first)")
-lines += [f"  - {m}" for m in last_requests(user_messages, answered, 10, 200)]
+lines += [f"  - {m}" for m in last_requests(user_messages, waiting, 10, 200)]
 lines.append("")
 
 # Where the work stands, in the words of the last reply. What earlier replies opened with ("the tests are
 # running", "no answer yet") is out of date by now.
 last_reply = scrub(last_reply)
-stand, question = opening(last_reply), closing_question(last_reply)
+stand, question = opening(last_reply, 600), closing_question(last_reply)
 lines += [f"LAST REPLY (its opening): {stand}"] if stand else []
-lines += [f"OPEN WORK: {w}" for w in open_work(last_reply)]
+lines += [f"OPEN WORK: {w}" for w in open_work(last_reply) if w not in stand]
 lines += [f"QUESTION TO THE USER: {shorten(question, 300)}"] if question else []
-lines.append("")
-
-# The best statements. The store below takes the same ones.
-lines.append("RECENT WORK: (latest first, as it stood at the time)")
-lines += [f"  [{category}] {text}" for _, category, text in unique_items[:5]]
 lines.append("")
 
 # Files touched
@@ -166,6 +173,11 @@ if files_modified:
     lines.append("FILES MODIFIED:")
     for f in sorted(files_modified)[:20]:
         lines.append(f"  - {f}")
+
+# The best statements, for the store below. The start text ends before this line: read after 40 real
+# compactions, one in six of them was out of date.
+lines.append("RECENT WORK:")
+lines += [f"  [{category}] {text}" for _, category, text in unique_items[:5]]
 
 summary = '\n'.join(lines)
 

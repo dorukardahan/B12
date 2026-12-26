@@ -138,7 +138,10 @@ def test_an_answer_nobody_acted_on_is_shown(hooks_dir, hook_env, tmp_path):
 
 @pytest.mark.parametrize("asked, shown", [
     (["Move the backup to the new disk.", "Testleri çalıştır", "evet", "Sürümü yayınla", "ok"], ["Testleri çalıştır", "Sürümü yayınla", "ok"]),
-    (["把备份移动到新磁盘并检查日志", "是", "Fix lint"], ["把备份移动到新磁盘并检查日志", "Fix lint"]),
+    (["把备份移动到新磁盘并检查日志", "是", "修复登录页面错误", "Fix lint"], ["把备份移动到新磁盘并检查日志", "修复登录页面错误", "Fix lint"]),
+    # The long part of a link says nothing, and the latest request gets more room
+    (["Read https://example.com/a?v=1 now.", "See https://example.com/b?thread=" + "9" * 40 + " and answer it."], ["Read https://example.com/a?v=1 now.", "See https://example.com/b?… and answer it."]),
+    (["First" + " word" * 90, "Fix the login.", "Final" + " word" * 90], ["First" + " word" * 30 + " …", "Fix the login.", "Final" + " word" * 78 + " …"]),
     # A repeated request counts where it was made last
     (["Go on with this.", "Test the parser.", "Test the writer.", "Test the cache.", "Go on with this."], ["Test the writer.", "Test the cache.", "Go on with this."]),
 ])
@@ -158,7 +161,7 @@ def test_a_long_note_stays_short(hooks_dir, hook_env, tmp_path):
     lines = _end(hooks_dir, hook_env, tmp_path, *[user(f"Request {n} " + "word " * 90, **HUMAN) for n in range(9)], *[task(n, f"Task {n} " + "word " * 90) for n in range(9)],
                  reply("It works on every machine. " * 400 + "\n\n**Next steps:**\n" + "- Restart the server on the second machine before the night run\n" * 12 + "\n" + "Do you agree with that " * 40 + "?"))[0].split("\n")
     assert "**Pending** (6 of 10):" in lines and len(lines) <= 18 and max(map(len, lines)) < 420   # the start text shows 20 lines
-    assert lines[1].startswith("  - Request 6 word") and lines[1].endswith(" word …") and lines[-1].startswith("**Question to the user**: Do you agree")
+    assert lines[1].startswith("  - Request 6 word") and lines[1].endswith(" word …") and len(lines[1]) < 170 < len(lines[3]) and lines[-1].startswith("**Question to the user**: Do you agree")
 
 
 def test_messages_of_the_host_are_no_reply(hooks_dir, hook_env, tmp_path):
@@ -209,23 +212,44 @@ def test_an_odd_line_does_not_end_the_reading(hook, notes, hooks_dir, hook_env, 
         assert "Test the parser again." in (Path(hook_env["B12_DATA_DIR"]) / note).read_text()
 
 
+def _notes(hooks_dir, env, tmp_path, lines, sid="handoff-pc"):
+    (tmp_path / "t.jsonl").write_text("\n".join(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False) for x in lines) + "\n", encoding="utf-8", errors="surrogateescape")
+    r = subprocess.run(["bash", str(hooks_dir / "memory-precompact.sh")], env=env, capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"session_id": sid, "cwd": str(tmp_path), "transcript_path": str(tmp_path / "t.jsonl")}))
+    assert r.returncode == 0 and "rror" not in r.stderr, r.stderr
+    return (Path(env["B12_DATA_DIR"]) / "memory-staging" / f"precompact-{sid}.txt").read_text(encoding="utf-8").split("\n")[2:]
+
+
 def test_the_notes_for_a_compaction(hooks_dir, hook_env, tmp_path):
-    """The requests, where the work stands, and the latest five statements. An older "the tests are running" would only mislead."""
-    lines = [TYPED[0][0], *NOT_TYPED, reply("We moved it."), user("yes", **HUMAN), user("/compact", **HUMAN),
-             *[reply(f"Disk {n}: we decided to keep the backup on it, because the old one is full.") for n in range(7)],
-             reply("The tests of the parser are still running on the second machine, and I am waiting for the result before the next step."),
-             user("Test the parser again.", **HUMAN), reply("The parser passes all tests.\n\n**Next steps:**\n- Tag the release\n\nShall I publish it?"), queued("Leave the docs alone.")]
-    (tmp_path / "t.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
-    subprocess.run(["bash", str(hooks_dir / "memory-precompact.sh")], env=hook_env, check=True, capture_output=True, text=True, timeout=60,
-                   input=json.dumps({"session_id": "handoff-pc", "cwd": str(tmp_path), "transcript_path": str(tmp_path / "t.jsonl")}))
-    assert (Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "precompact-handoff-pc.txt").read_text().split("\n")[2:] == [
-        "User messages: 4", "",
-        "USER REQUESTS: (latest first)", "  - Leave the docs alone. (no reply yet)", "  - Test the parser again.", f"  - {TYPED[0][1]}", "",
+    """The requests and where the work stands. An older "the tests are running" would only mislead. The latest five statements go to the store."""
+    assert _notes(hooks_dir, hook_env, tmp_path, [
+        TYPED[0][0], *NOT_TYPED, reply("We moved it."), user("yes", **HUMAN), user("/compact", **HUMAN),
+        *[reply(f"Disk {n}: we decided to keep the backup on it, because the old one is full.") for n in range(7)],
+        reply("The tests of the parser are still running on the second machine, and I am waiting for the result before the next step."),
+        user("Test the parser again.", **HUMAN), {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "/w/a.py"}}]}},
+        reply("The parser passes all tests.\n\n**Next steps:**\n- Tag the release\n\nShall I publish it?"), queued("Leave the docs alone."), queued("And tell the team.")]) == [
+        "User messages: 5", "",
+        "USER REQUESTS: (latest first)", "  - And tell the team. (no reply yet)", "  - Leave the docs alone. (no reply yet)", "  - Test the parser again.", f"  - {TYPED[0][1]}", "",
         "LAST REPLY (its opening): The parser passes all tests. Next steps: Tag the release",
-        "OPEN WORK: Next steps: Tag the release",
         "QUESTION TO THE USER: Shall I publish it?", "",
-        "RECENT WORK: (latest first, as it stood at the time)",
-        *[f"  [decision] Disk {n}: we decided to keep the backup on it, because the old one is full." for n in (6, 5, 4, 3, 2)], ""]
+        "FILES MODIFIED:", "  - /w/a.py",
+        "RECENT WORK:", *[f"  [decision] Disk {n}: we decided to keep the backup on it, because the old one is full." for n in (6, 5, 4, 3, 2)]]
+
+
+def test_a_request_far_back_is_found(hooks_dir, hook_env, tmp_path):
+    """After a long run the only request lies thousands of lines back, and the notes said "User messages: 0"."""
+    work = [task_state(n, "completed") for n in range(3100)]
+    notes = _notes(hooks_dir, hook_env, tmp_path, [TYPED[0][0], reply("An old plan."), *work, reply("The backup is moved.")])
+    assert notes[:6] == ["User messages: 1", "", "USER REQUESTS: (latest first)", f"  - {TYPED[0][1]}", "", "LAST REPLY (its opening): The backup is moved."]
+    assert _notes(hooks_dir, hook_env, tmp_path, [TYPED[0][0], *work])[:6] == [*notes[:5], ""]   # no claim about a reply nobody read
+
+
+def test_a_damaged_or_odd_line_costs_only_itself(hooks_dir, hook_env, tmp_path):
+    """A line separator of Unicode inside a message, a byte that is no UTF-8, and a locale without "…"."""
+    lines = [user("Test the parser\u2028again, " + "and check the log " * 30, **HUMAN), '{"type": "x", "v": "\udcff"}', reply("It works\u2028now.")]
+    for env in (hook_env, {**hook_env, "LC_ALL": "en_US.ISO8859-1"}, {**hook_env, "LC_ALL": "C"}):
+        notes = _notes(hooks_dir, env, tmp_path, lines)
+        assert notes[3].startswith("  - Test the parser again, and check") and notes[3].endswith(" …") and notes[5] == "LAST REPLY (its opening): It works now."
 
 
 def test_a_compaction_gets_the_notes_of_its_own_session(hooks_dir, hook_env, tmp_path):
@@ -242,7 +266,7 @@ def test_a_compaction_gets_the_notes_of_its_own_session(hooks_dir, hook_env, tmp
 def _after_compaction(hooks_dir, env, tmp_path, notes, topics="{}", **more):
     """The start text after a compaction, and the lines of the notes in it."""
     base = Path(env["B12_DATA_DIR"])
-    (base / "memory-staging" / "precompact-long.txt").write_text("\n".join(notes))
+    (base / "memory-staging" / "precompact-long.txt").write_text("\n".join(notes), encoding="utf-8")
     (base / "memory-staging" / "working-memory.json").write_text(json.dumps({"modified_files": ["a.py", "b.py"], "active_files": ["c.py"]}))
     (base / "memory-summaries" / "cross-project-index.json").write_text(topics)
     (tmp_path / "demo").mkdir(exist_ok=True)
@@ -254,32 +278,38 @@ def _after_compaction(hooks_dir, env, tmp_path, notes, topics="{}", **more):
 
 
 REQUESTS = [f"  - İstek {n}: yedeği yeni diske taşı ve " + "günlüğü kontrol et " * 8 for n in range(10)]
-WORK = [f"  [decision] Karar {n}: we keep the backup on the new disk, " + "because the old one is full " * 3 for n in range(60)]
+FILES = [f"  - /w/demo/a/long/path/to/the/file/number/{n}.py" for n in range(90)]
 
 
 def test_long_notes_are_cut_to_what_fits(hooks_dir, hook_env, tmp_path):
     """Most notes were longer than the limit of the start text, and then the whole section came out empty."""
-    text, notes = _after_compaction(hooks_dir, hook_env, tmp_path, ["Project: demo", "", "USER REQUESTS:", *REQUESTS, "", "RECENT WORK:", *WORK, "", "FILES MODIFIED:", "  - a.py"])
-    assert notes[3:13] == REQUESTS and notes[15:-1] == WORK[:len(notes) - 16] != [] and notes[-1] == "  …"   # whole lines
+    text, notes = _after_compaction(hooks_dir, hook_env, tmp_path, ["Project: demo", "", "USER REQUESTS:", *REQUESTS, "", "FILES MODIFIED:", *FILES])
+    assert notes[3:13] == REQUESTS and notes[15:-1] == FILES[:len(notes) - 16] != [] and notes[-1] == "  …"   # whole lines
     assert len(text) > 5700
 
 
-@pytest.mark.parametrize("locale", ["C", "en_US.UTF-8", "tr_TR.UTF-8"])
+def test_the_statements_for_the_store_are_not_shown(hooks_dir, hook_env, tmp_path):
+    """After 40 real compactions one in six of them was out of date."""
+    _, notes = _after_compaction(hooks_dir, hook_env, tmp_path, ["USER REQUESTS:", "  - RECENT WORK: list it.", "", "FILES MODIFIED:", "  - a.py", "RECENT WORK:", "  [decision] The tests are running."])
+    assert notes == ["USER REQUESTS:", "  - RECENT WORK: list it.", "", "FILES MODIFIED:", "  - a.py"]
+
+
+@pytest.mark.parametrize("locale", ["C", "C.UTF-8", "en_US.UTF-8", "tr_TR.UTF-8"])
 def test_notes_in_other_scripts_are_not_cut_early(locale, hooks_dir, hook_env, tmp_path):
     """One tool counted bytes and the other characters."""
     asked = [f"  - 依頼{n}: " + "バックアップを新しいディスクに移動してください" * 7 for n in range(10)]
-    _, notes = _after_compaction(hooks_dir, hook_env, tmp_path, ["USER REQUESTS:", *asked, "", "RECENT WORK:", "  [decision] SQLite"], LC_ALL=locale)
-    assert notes[1] == asked[0]   # the latest one, whatever the locale counts
-    if locale != "C":
-        assert notes == ["USER REQUESTS:", *asked, "", "RECENT WORK:", "  [decision] SQLite"]
+    _, notes = _after_compaction(hooks_dir, hook_env, tmp_path, ["USER REQUESTS:", *asked, "", "LAST REPLY (its opening): 完了。"], LC_ALL=locale)
+    assert notes[1] == asked[0]   # the latest one, whatever bash counts
+    if subprocess.run(["bash", "-c", "x=ş; printf %s ${#x}"], env={**hook_env, "LC_ALL": locale}, capture_output=True, text=True).stdout == "1":   # the locale is installed
+        assert notes == ["USER REQUESTS:", *asked, "", "LAST REPLY (its opening): 完了。"]
 
 
 def test_the_notes_are_shown_as_they_are(hooks_dir, hook_env, tmp_path):
     """A marker of the start text inside a request ended the notes, and a "\\n" in a path became a line break."""
-    odd = ["USER REQUESTS:", "  - Fix the --- CROSS-PROJECT --- block and the --- MEMORY PRE-FETCH --- block", r"  - Copy C:\new\notes & 100% of $HOME to `x`", *REQUESTS, "", *WORK]
-    topics = json.dumps({"projects": {"demo": {}, "shop": {}}, "topics_by_tag": {t: {"demo": 3, "shop": 3} for t in ("redis", "docker")}})
+    odd = ["USER REQUESTS:", "  - Fix the --- CROSS-PROJECT --- block and the --- MEMORY PRE-FETCH --- block", r"  - Copy C:\new\notes & 100% of $HOME to `x`", *REQUESTS, "", *FILES]
+    topics = json.dumps({"projects": {"demo": {}, "shop": {}}, "topics_by_tag": {"a-topic-with-a-long-name-" * 20 + str(n): {"demo": 3, "shop": 3} for n in range(8)}})
     text, notes = _after_compaction(hooks_dir, hook_env, tmp_path, odd, topics)
-    assert notes[:13] == odd[:13] and "\n--- CROSS-PROJECT ---\n" not in text
+    assert notes[:13] == odd[:13] and "\n--- CROSS-PROJECT ---\n" not in text   # the real section had to go
 
 
 # ── The lines taken from the last reply ─────────────────────
@@ -340,6 +370,10 @@ def test_how_a_reply_opens(text, state):
     ("- **Canlıda mı?** Hayır, son sürüm daha eski.\n- **Testler:** Geçti.", ""),
     ('The delete button works again. The dialog now asks "Delete all files?"', ""),
     ("Shall I start?\n\nI started.\n\nThe first part is done.\n\nAll is done.", ""),
+    # A list of questions counts when it speaks to the user, all of them or the line above
+    ("I look into it while the tests run. The plan:\n- Which formats does the parser read?\n- Is there a second store?", ""),
+    ("The parser works. I need from you:\n- Which disk?\n- Which format?", "I need from you: Which disk? Which format?"),
+    ("Bekleyenler:\n- Eski tabloyu sileyim mi?\n- Formda ne yazacak?", "Bekleyenler: Eski tabloyu sileyim mi? Formda ne yazacak?"),
 ])
 def test_the_question_a_reply_ends_with(text, question):
     assert sn.closing_question(text) == question
@@ -382,6 +416,6 @@ def test_reading_stays_quick_on_odd_text():
     for text in ("<command-name>x" * 20000, "<command-name>x</command-name>" + "<command-args>" * 20000, "<bash-input>" * 20000,
                  "<system-reminder>a</system-reminder>" * 9000, "<pasted_content" * 20000):
         sn.typed_text(user(text))
-    for text in ("─" * 20000 + "x", "# a" + " " * 20000 + "b", "We kept it because it works. " * 9000, "1. " * 60000, "- a:\n" * 20000, "## b\n" * 20000, "why? " * 20000, "**" * 60000, "Next step: go on. " * 9000):
+    for text in ("─" * 20000 + "x", "# a" + " " * 20000 + "b", "We kept it because it works. " * 9000, "1. " * 60000, "- a:\n" * 20000, "## b\n" * 20000, "why? " * 20000, "- why?\n" * 20000, "**" * 60000, "Next step: go on. " * 9000):
         sn.opening(text), sn.closing_question(text), sn.open_work(text)
     assert time.monotonic() - start < 15   # 1.5 s on a laptop, and hours when one of them is quadratic
