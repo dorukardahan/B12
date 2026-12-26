@@ -138,17 +138,6 @@ def test_the_checkpoint_hook_reads_prose_files_only(hooks_dir, hook_env, tmp_pat
     assert _buffer(hook_env, "prose-only") == ["We chose rsync instead of scp for /w/notes.adoc, because it resumes uploads."]
 
 
-def test_handoff_lists_open_work_but_no_solved_error(hooks_dir, hook_env, tmp_path):
-    (tmp_path / "demo").mkdir()
-    _run(hooks_dir, hook_env, "memory-session-end.sh", {"session_id": "whole-ho", "cwd": str(tmp_path / "demo"), "reason": "clear", "transcript_path": str(
-        _transcript(tmp_path, [["The root cause was a lock file that the cleanup step never removed.", "The bug is fixed now."]],
-                    [["The error was caused by a missing credential, and the release is still blocked."]],
-                    [["## Remaining\n\n- Run the migration on staging\n- Update the docs"]], [["I will write the remaining tests tomorrow."]]))})
-    handoff = (Path(hook_env["B12_DATA_DIR"]) / "memory-summaries" / "demo-handoff.md").read_text()
-    assert handoff.endswith("**Pending**:\n  - Remaining: Run the migration on staging; Update the docs\n  - I will write the remaining tests tomorrow.\n"
-                            "**Blockers**:\n  - The error was caused by a missing credential, and the release is still blocked.")
-
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import shared_patterns as sp  # noqa: E402
 
@@ -232,3 +221,11 @@ def test_time_grows_with_the_text_only(text):
     start = time.monotonic()
     sp.extract_statements(text, PATTERNS)
     assert time.monotonic() - start < 5
+
+
+def test_claude_codes_own_helpers_are_not_quoted(hooks_dir, hook_env, tmp_path):
+    """The agent that writes the summary of a compaction has no type. Its text repeats the session, half of it out of context."""
+    for sentence, fields in (("We decided to keep SQLite in the second try.", {}), ("We decided to keep the old parser.", {"agent_type": "Explore"})):
+        _run(hooks_dir, hook_env, "memory-subagent-stop.sh", {"session_id": "helpers", "cwd": str(tmp_path), "last_assistant_message": _text([[sentence], FILLER, FILLER]), **fields})
+        time.sleep(0.5)   # the hook stores in the background; the second call shows that this is long enough
+    assert _buffer(hook_env, "helpers") == ["[subagent:Explore] We decided to keep the old parser."]

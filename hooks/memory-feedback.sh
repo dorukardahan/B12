@@ -7,7 +7,7 @@
 # Output: Appends to feedback.jsonl — no additionalContext
 #
 # v3 changes (2026-02-08):
-# - Search entries now include: query_text, result_count, search_seq
+# - Search entries now include: query_text, results (when known), search_seq
 # - Per-session search sequence tracking via temp files
 # - Enables retrieval relevance analysis in weekly digest
 # v2 changes:
@@ -71,16 +71,11 @@ elif [ "$TOOL_NAME" = "mcp__B12__memory_search" ]; then
   QUERY_LEN=${#QUERY}
   # Truncated query text for analysis (first 120 chars, sanitized for JSON)
   QUERY_TEXT=$(printf '%s' "$QUERY" | head -c 120 | jq -Rs '.' 2>/dev/null | sed 's/^"//;s/"$//')
-  RESULT_SNIPPET=$(echo "$INPUT" | jq -r '.tool_output // "" | tostring | .[0:300]' 2>/dev/null)
-
-  # Parse result count from MCP output: "Found N memories"
-  RESULT_COUNT=$(echo "$RESULT_SNIPPET" | grep -oE 'Found [0-9]+ memor' | grep -oE '[0-9]+' | head -1)
-  RESULT_COUNT=${RESULT_COUNT:-0}
-
-  IS_EMPTY="false"
-  if [ "$RESULT_COUNT" -eq 0 ] 2>/dev/null || echo "$RESULT_SNIPPET" | grep -qi "no results\|no memories\|\[\]"; then
-    IS_EMPTY="true"
-  fi
+  # "Found N memories" in the answer of the server. Claude Code sends it as `tool_response`, other
+  # hosts as `tool_output`. An answer without a count is logged as unknown, not as empty.
+  RESULTS=$(echo "$INPUT" | jq -c '(.tool_response // .tool_output // "") | tostring | .[0:600]
+    | if test("Found [0-9]+ memor") then (capture("Found (?<n>[0-9]+) memor").n | tonumber)
+      elif test("No memories found") then 0 else null end' 2>/dev/null)
 
   # Per-session search sequence tracking — Codex PR #24 P2: backgrounded
   # S1 fires can race the read-modify-write here. Wrap in a Python heredoc
@@ -112,9 +107,10 @@ PYSEQ
   SEARCH_SEQ=${SEARCH_SEQ:-0}
 
   jq -nc --argjson ts "$TIMESTAMP" --arg action "search" --arg project "$PROJECT_NAME" --arg session "$SESSION_ID" \
-    --argjson query_length "$QUERY_LEN" --arg query_text "$QUERY_TEXT" --argjson result_count "$RESULT_COUNT" \
-    --argjson search_seq "$SEARCH_SEQ" --argjson empty_result "$IS_EMPTY" \
-    '{ts: $ts, action: $action, project: $project, session: $session, query_length: $query_length, query_text: $query_text, result_count: $result_count, search_seq: $search_seq, empty_result: $empty_result}' >> "$FEEDBACK_FILE"
+    --argjson query_length "$QUERY_LEN" --arg query_text "$QUERY_TEXT" --argjson results "${RESULTS:-null}" \
+    --argjson search_seq "$SEARCH_SEQ" \
+    '{ts: $ts, action: $action, project: $project, session: $session, query_length: $query_length, query_text: $query_text, search_seq: $search_seq}
+     + (if $results == null then {} else {results: $results} end)' >> "$FEEDBACK_FILE"
 
 elif [ "$TOOL_NAME" = "mcp__B12__memory_quality" ]; then
   MEMORY_HASH=$(echo "$INPUT" | jq -r '.tool_input.content_hash // ""' 2>/dev/null)

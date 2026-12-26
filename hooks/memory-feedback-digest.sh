@@ -4,7 +4,7 @@
 # Designed to run weekly (via launchd or manually)
 #
 # Output: ~/.B12/memory-logs/feedback-digest.md
-# SessionStart v4 loads the "## Alerts" section from this file
+# SessionStart loads the "## Current alerts" section from this file
 #
 # Usage:
 #   ./memory-feedback-digest.sh              # Generate digest
@@ -97,16 +97,12 @@ quality_checks = [e for e in stats_entries if e.get('action') == 'quality']
 
 # Store quality
 stores_with_metadata = sum(1 for s in stores if s.get('has_metadata'))
-stores_with_tags = sum(1 for s in stores if s.get('has_tags'))
-stores_with_proj_tag = sum(1 for s in stores if s.get('has_proj_tag'))
 stores_with_scope = sum(1 for s in stores if s.get('has_scope'))
 
-# Search quality
-empty_searches = sum(1 for s in searches if s.get('empty_result'))
-
-# Search pattern analysis (v2 — retrieval feedback)
-search_result_counts = [s.get('result_count', 0) for s in searches if 'result_count' in s]
-avg_result_count = sum(search_result_counts) / len(search_result_counts) if search_result_counts else 0
+# Search quality. Entries without `results` are unknown: before v11.86.3 the hook logged every search as empty.
+known_counts = [s['results'] for s in searches if isinstance(s.get('results'), int)]
+empty_searches = known_counts.count(0)
+avg_result_count = sum(known_counts) / len(known_counts) if known_counts else 0
 
 # Search refinement: multiple searches in same session = query refinement
 session_search_counts = defaultdict(int)
@@ -158,21 +154,11 @@ if stores and len(stores) >= 3:
     if scope_rate < 50:
         alerts.append(f"Low scope compliance: {scope_rate:.0f}% of stores have scope metadata. Always include metadata.scope when storing.")
 
-# Alert: Low project tag usage
-if stores and len(stores) >= 3:
-    proj_rate = stores_with_proj_tag / len(stores) * 100
-    if proj_rate < 50:
-        alerts.append(f"Low project tagging: {proj_rate:.0f}% of stores have proj: tags. Put a proj:<name> tag into metadata.tags.")
-
 # Alert: High empty search rate
-if searches and len(searches) >= 5:
-    empty_rate = empty_searches / len(searches) * 100
+if len(known_counts) >= 5:
+    empty_rate = empty_searches / len(known_counts) * 100
     if empty_rate > 40:
         alerts.append(f"High empty search rate: {empty_rate:.0f}% searches return no results. Try broader queries or check if memories exist.")
-
-# Alert: High search refinement rate
-if len(session_search_counts) >= 5 and refinement_rate > 60:
-    alerts.append(f"High search refinement rate: {refinement_rate:.0f}% of sessions refine queries. Consider improving memory content for common searches.")
 
 # Alert: High retrieval latency
 if latencies and latency_p95 > 500:
@@ -188,8 +174,8 @@ lines.append(f"Generated: {now.strftime('%Y-%m-%d %H:%M UTC')}")
 lines.append(f"Period: last 30 days ({total} operations)")
 lines.append("")
 
-# Alerts section (SessionStart v4 reads this)
-lines.append("## Alerts")
+# Alerts section (SessionStart reads this)
+lines.append("## Current alerts")
 if alerts:
     for a in alerts:
         lines.append(f"- {a}")
@@ -200,7 +186,7 @@ lines.append("")
 # Stats
 lines.append("## Stats")
 lines.append(f"- Stores: {len(stores)}")
-lines.append(f"- Searches: {len(searches)} ({empty_searches} empty, avg {avg_result_count:.1f} results)")
+lines.append(f"- Searches: {len(searches)} ({empty_searches} of {len(known_counts)} empty, avg {avg_result_count:.1f} results)")
 lines.append(f"- Updates: {len(updates)}")
 lines.append(f"- Quality checks: {len(quality_checks)}")
 lines.append(f"- Search sessions: {len(session_search_counts)} ({len(refined_sessions)} with refinement, {refinement_rate:.0f}% rate)")
@@ -219,8 +205,6 @@ if latencies:
 if stores:
     lines.append("## Store Quality")
     lines.append(f"- With metadata: {stores_with_metadata}/{len(stores)} ({stores_with_metadata/len(stores)*100:.0f}%)")
-    lines.append(f"- With tags: {stores_with_tags}/{len(stores)} ({stores_with_tags/len(stores)*100:.0f}%)")
-    lines.append(f"- With proj: tag: {stores_with_proj_tag}/{len(stores)} ({stores_with_proj_tag/len(stores)*100:.0f}%)")
     lines.append(f"- With scope metadata: {stores_with_scope}/{len(stores)} ({stores_with_scope/len(stores)*100:.0f}%)")
     lines.append("")
 

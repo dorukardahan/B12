@@ -56,7 +56,7 @@ var PATTERNS = [
   },
   {
     label: "generic",
-    re: /(?<![A-Za-z0-9_])(api[_\-]?key|password|passwd|secret|token|parola|\u015F[i\u0130]fre|s[i\u0130]fre|g[i\u0130]zl[i\u0130][_\- ]?anahtar)\s*[=:]\s*['"]?([A-Za-z0-9_\-+=/.]{12,})['"]?/gi
+    re: /(?<![A-Za-z0-9_])(api[_\-]?key|password|passwd|secret|token|parola|\u015F[i\u0130]fre|s[i\u0130]fre|g[i\u0130]zl[i\u0130][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9_\-+=/.]{12,})['"]?/gi
   }
 ];
 var VALUE_GROUP = { aws_secret: 1, generic: 2 };

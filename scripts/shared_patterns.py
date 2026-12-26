@@ -5,6 +5,8 @@ hooks/memory-session-end.sh, hooks/memory-precompact.sh, and all scripts.
 
 English + Turkish contextual patterns (v4 format).
 """
+from __future__ import annotations   # the hooks run on the Python 3.9 of macOS too
+
 import ctypes
 import errno
 import hashlib
@@ -453,7 +455,7 @@ def summary_filter(text: str) -> bool:
 # sessions. Here a pattern only picks a sentence; the sentence is what is stored.
 
 _NOT_PROSE_RE = re.compile(
-    r'^\s*(?:</?[a-zA-Z!]|[-=*_]{3,}\s*$|`?[─━═]*[^─━═]{0,60}[─━═]{3,}`?\s*$|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
+    r'^\s*(?:</?[a-zA-Z!]|\(\s*💊|[-=*_]{3,}\s*$|`?[─━═]*[^─━═]{0,60}[─━═]{3,}`?\s*$|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
 _HEADING_RE = re.compile(r'^\s*(?:#{1,6}\s+(.*?)|\*\*([^*]*[^*.!…])\*\*)[:#\s]*$')
 _LIST_ITEM_RE = re.compile(r'^\s*(?:[-*•+]|(\d{1,2})[.)])\s+(?:\[[ xX]\]\s+)?')
 _EMOJI_RE = re.compile('^[→⇒►▶\\s]+|\\s*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')

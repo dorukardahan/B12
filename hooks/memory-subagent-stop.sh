@@ -38,8 +38,10 @@ RESPONSE=$(echo "$INPUT" | jq -r '
   | if ($a | length) > 0 then $a else $b end
 ')
 
-# Skip empty / trivial responses (canceled subagent, error path).
-if [ "${#RESPONSE}" -lt 300 ]; then
+# Skip empty / trivial responses (canceled subagent, error path), and agents without a
+# type: those are Claude Code's own helpers. The one that writes the summary of a
+# compaction repeats the session, with quotes of the user and of older summaries.
+if [ "${#RESPONSE}" -lt 300 ] || [ -z "$AGENT_TYPE" ]; then
   echo '{}'
   exit 0
 fi
@@ -75,7 +77,7 @@ if summary_filter(response_text):
 
 # Subagent type prefix lets future retrieval distinguish "Explore
 # said X" from "general-purpose said X" without re-running the agent.
-prefix = f"[subagent:{agent_type or 'unknown'}] "
+prefix = f"[subagent:{agent_type}] "
 
 # Tighter selection than turn-end — subagents emit lots of text but
 # only the decision-shaped sentences are worth a memory slot.
@@ -89,7 +91,7 @@ PATTERNS = [
 
 # The latest first: a subagent puts its findings at the end.
 candidates = [{"content": prefix + text_, "whole": True, "category": category, "score": score, "hash": content_hash(prefix + text_),
-               "source": f"subagent_stop:{agent_type or 'unknown'}"}
+               "source": f"subagent_stop:{agent_type}"}
               for text_, category, score in extract_statements(response_text, PATTERNS, limit=4, latest=True)]
 
 if not candidates:

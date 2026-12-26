@@ -428,6 +428,7 @@ B12/
 │   ├── check_readme_platforms.py   #   CI guard for README platform badge/list count drift
 │   ├── compat.json                 #   Host version compatibility database (v12)
 │   ├── shared_patterns.py          #   Shared regex patterns + content hash (EN + TR)
+│   ├── session_note.py             #   Handoff note: what the user asked, how the last reply ended
 │   ├── transcript_adapter.py       #   Unified transcript parser (Claude + Codex)
 │   ├── codex_session_end.py        #   Codex session-end memory extraction
 │   ├── hook_adapter.py             #   Codex CLI hook adapter (translates Codex events to B12)
@@ -749,7 +750,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full notes.
   subagent responses (Agent tool, `/batch`, Explore/Plan/general-purpose)
   as candidate memories before they vanish from parent context. Tags
   with `[subagent:<type>]` prefix so future retrieval can distinguish
-  who said what. Caps at 4 candidates per subagent return.
+  who said what. Caps at 4 candidates per subagent return. Claude Code's
+  own helpers, which have no type, are not stored.
 - **`Stop` hook** (`memory-turn-end.sh`) — scans the assistant's
   end-of-turn response text for decision / learning / error / preference
   / correction patterns and queues matches into the existing

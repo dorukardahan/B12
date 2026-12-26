@@ -401,6 +401,14 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
             SELECT RAISE(ABORT, 'B12: metadata must be valid JSON');
         END
     """)
+    # No search for a tag finds a row that holds the JSON text of a list. What cannot be repaired
+    # now (a busy store, an index that is still empty) must not cost the user the server.
+    try:
+        for row in db.execute("SELECT id, tags FROM memories WHERE tags LIKE '[%'").fetchall():
+            if _normalize_tags(row[1]) != row[1]:
+                db.execute("UPDATE memories SET tags = ? WHERE id = ? AND tags = ?", (_normalize_tags(row[1]), *row))
+    except sqlite3.DatabaseError:
+        pass
     db.commit()
 
 
@@ -961,8 +969,16 @@ def compute_content_hash(content: str) -> str:
 
 def _normalize_tags(tags) -> str:
     if tags is None: return ""
-    if isinstance(tags, list): return ",".join(t.strip() for t in tags if t)
-    return str(tags)
+    join = lambda tags: ",".join(dict.fromkeys(t for t in (str(t).strip() for t in tags if t is not None) if t))
+    text = join(tags) if isinstance(tags, list) else str(tags)
+    if not text.lstrip().startswith("["): return text
+    # The JSON text of a list, whole, cut at its commas, or joined with more tags: '["a", "b"],proj:x'
+    try:
+        listed, end = json.JSONDecoder().raw_decode(text.lstrip())
+    except (ValueError, RecursionError):
+        return text
+    rest = text.lstrip()[end:]
+    return join(listed + rest.split(",")) if rest.strip()[:1] in ("", ",") else text   # "[1] note" is text
 
 
 def _now():
