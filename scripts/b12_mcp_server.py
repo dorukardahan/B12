@@ -193,7 +193,8 @@ def _ensure_fts_sync_triggers(db, table, cols, names):
     _u = db.execute(
         "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (upd,)
     ).fetchone()
-    if res not in _have or not _u or "old.deleted_at IS NULL" not in (_u[0] or ""):
+    _guard = "WHEN new.deleted_at IS NULL AND old.deleted_at IS NULL"
+    if res not in _have or not _u or _guard not in " ".join((_u[0] or "").split()):
         for _t in (upd, sdl, res):
             db.execute(f"DROP TRIGGER IF EXISTS {_t}")
         db.execute(f"""
@@ -217,6 +218,11 @@ def _ensure_fts_sync_triggers(db, table, cols, names):
                 INSERT INTO {table}(rowid, {col_csv}) VALUES (new.id, {_src('new')});
             END
         """)
+        if _u and sdl in _have:
+            # The former update trigger took a hidden row off the index a second time. Its
+            # row count is too low then, and bm25() returns NULL for a frequent word.
+            db.execute(f"INSERT INTO {table}({table}) VALUES('delete-all')")
+            db.execute(f"INSERT INTO {table}(rowid, {col_csv}) SELECT id, {_src('memories')} FROM memories WHERE deleted_at IS NULL")
 
 
 def _ensure_schema(db: sqlite3.Connection) -> None:
