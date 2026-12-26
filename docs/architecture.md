@@ -294,7 +294,7 @@ The hooks do not go through the MCP server: they query the database directly, an
 
 ## Write-time semantic merge
 
-When a new memory is stored via SessionEnd:
+Off by default; `B12_WRITE_TIME_MERGE=1` turns it on. When a new memory is stored via SessionEnd:
 1. Generate embedding for the new content
 2. Query existing memories with `vec_distance_cosine`
 3. If similarity > 0.85: merge content into existing memory, update metadata, rewrite graph hashes

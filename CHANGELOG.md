@@ -15,12 +15,15 @@ All notable changes to B12 are documented in this file.
 
 ### Fixed
 - Automatic capture stores whole statements instead of the piece around a matched word. The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, the Codex session end and the Grok hooks share one extraction: a pattern picks a sentence, and only the complete sentence is stored, together with the one before it when it leans on that. On a sample of 477 real hook events the share of half sentences fell from 91% to 0. Quoted lines, code blocks, front matter and written code files are no longer captured.
+- What the `Stop`, `SubagentStop`, goal and tool-failure hooks find reaches the store in every session. Only the checkpoint hook writes their buffer, and it stopped before that whenever its own tool call held nothing to scan, so in a session that wrote only code the finds were deleted after a day.
 - The session-start text shows Turkish letters and the B12 pill instead of `\u0131` and `\ud83d`, and a backslash in the project path or in a memory no longer cuts it off.
 - The texts say where the tags of a memory go: into `metadata`. Several described them as an argument of `memory_store`, which the server drops without a word, so a search with the project tag did not find the memory. The usage log reads them from there as well.
 - The tag hook for Claude Code keeps all tags of `memory_store` in `metadata`. A list without a `user:` tag became one broken string, and tags given outside `metadata`, or added by the hook itself, were lost. The Codex hook reminds the assistant only when the project tag is missing.
 - The texts no longer suggest an importance of 0.7 for a "temporary" memory, which a search ranks above an ordinary one, say that `after` and `before` take ISO dates, and no longer promise that `memory_forget` hides a session. `/b12-status` calls `memory_quality` with an action that exists.
 - `./install.sh --codex` no longer deletes a skill behind a link when it removes old copies from `~/.codex/skills`.
 - A linked launchd job no longer stops the installer (the linked job of the MCP daemon is restarted, but not rewritten), and `--antigravity` with `B12_FOLLOW_LINKS=1` keeps the link of its config file.
+- An embed daemon that cannot answer the prompt hook no longer silences it until it exits: one of an older version, or one that an old launchd job started with another embedding model. The hook asks it to stop, `./install.sh --health` warns about it, and the installer corrects the model in such jobs.
+- An upgrade replaces each hook file in one step, and the scripts before the hooks. A hook that ran at that moment went on in the middle of the new text and stopped with a syntax error, so a session that ended during an upgrade was not saved.
 
 ## [v11.85.1] — 2026-12-17
 

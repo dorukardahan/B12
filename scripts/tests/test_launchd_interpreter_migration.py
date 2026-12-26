@@ -92,7 +92,7 @@ def _setup(tmp_path: Path, *, loaded: list[str], venv: bool = True,
 def _run(env_paths: dict[str, Path]) -> None:
     script = (
         'info() { echo "$*"; }\n'
-        f'VENV_PYTHON="{env_paths["venv"]}"\n'
+        f'VENV_PYTHON="{env_paths["venv"]}"; SCRIPT_SOURCE="{REPO_ROOT / "scripts"}"\n'
         f"{_function_body()}\n"
         "update_launchd_plists\n"
     )
@@ -199,6 +199,20 @@ def test_venv_python_job_is_started_through_sh(tmp_path, loaded):
     assert _program(job) == WRAP + args
     expected = [f"unload {job}", f"load {job}"] if loaded else []
     assert [c for c in _reload_calls(paths) if "graph-enrich" in c] == expected
+
+
+def test_job_with_an_outdated_embedding_model_gets_the_current_one(tmp_path):
+    # The job starts the embed daemon with its own environment. With a model of
+    # another size the daemon can answer nothing until it exits.
+    paths = _setup(tmp_path, loaded=["com.b12.graph-enrich"])
+    job = paths["consolidate"].parent / "com.b12.graph-enrich.plist"
+    args = [*WRAP, str(paths["venv"]), f'{paths["home"]}/.B12/hooks/scripts/graph_enrich.py']
+    env = {"HOME": str(paths["home"]), "MCP_EMBEDDING_MODEL": "all-MiniLM-L6-v2"}
+    job.write_bytes(plistlib.dumps({"Label": job.stem, "ProgramArguments": args, "EnvironmentVariables": env}))
+    _run(paths)
+    data = plistlib.loads(job.read_bytes())
+    assert data["EnvironmentVariables"] == {**env, "MCP_EMBEDDING_MODEL": "BAAI/bge-m3"} and data["ProgramArguments"] == args
+    assert f"load {job}" in _reload_calls(paths)
 
 
 def test_daemon_plist_is_left_to_its_renderer(tmp_path):
