@@ -609,6 +609,13 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.86.0 (2026-12-26)
+
+- The prompt hook shows only memories that belong to the prompt, and nothing when none does. It needs the embed daemon now.
+- Automatic capture stores whole statements instead of the piece around a matched word.
+- One memory policy in every tool: search only for history that is not at hand, store what is settled and recorded nowhere else.
+- The installer leaves linked files alone (`B12_FOLLOW_LINKS=1` writes through links) and no longer breaks hooks that run during an upgrade. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.85.1 (2026-12-17)
 
 - Antigravity CLI installs a single global `B12` MCP server while the `b12` plugin provides hooks and `trigger: always_on` rules, avoiding duplicate `B12` / `b12_B12` servers; health checks and `install.sh` now validate hooks-only plugins and `agy plugin list --json`. See [CHANGELOG.md](CHANGELOG.md) for full details.
