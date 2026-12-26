@@ -1,12 +1,8 @@
 #!/bin/bash
-# B12 Memory System - PreCompact Hook (v2 — Priority-Weighted Extraction)
-# Writes the notes the session gets back after the compaction, and stores the best statements
-# Fires on: auto, manual
-#
-# v2 changes:
-# - Priority-weighted scoring (decisions > learnings > errors > files > general)
-# - Token budget: keeps only top items within ~2000 tokens
-# - Setup/scope context preserved through compaction
+# B12 Memory System - PreCompact Hook (v3)
+# Stores the best statements of the session: decisions, then errors, learnings and preferences.
+# Fires on: auto, manual. Claude Code may prepare a compaction half an hour before it happens, so the
+# notes the session gets back are made at that moment, by the SessionStart hook (scripts/session_note.py).
 
 set -o pipefail 2>/dev/null || true
 export PYTHONUTF8=1   # the notes hold letters that not every locale can write
@@ -29,10 +25,14 @@ PROJECT_NAME=$(basename "$CWD" 2>/dev/null || echo "unknown")
 STAGING_DIR="$B12_BASE/memory-staging"
 mkdir -p "$STAGING_DIR"
 
+# What a subagent finds is stored when it ends (memory-subagent-stop.sh)
+if [ -n "$(echo "$INPUT" | jq -r '.agent_id // ""')" ]; then
+  exit 0
+fi
+
 if [ -f "$TRANSCRIPT_PATH" ]; then
-  python3 - "$TRANSCRIPT_PATH" "$PROJECT_NAME" "$SESSION_ID" "$STAGING_DIR" "$CWD" << 'PYEOF'
-import sys, json, os, re
-from collections import deque
+  python3 - "$TRANSCRIPT_PATH" "$STAGING_DIR/precompact-${SESSION_ID}.txt" << 'PYEOF'
+import sys, os
 
 # Import shared patterns (DRY — same patterns used in session-end.sh)
 # B12_HOOK_DIR controls code location; B12_DATA_DIR controls data only
@@ -40,93 +40,20 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              summary_filter, clip, extract_statements)
-from session_note import closing_question, last_requests, open_work, opening, reply_blocks, shorten, typed_text
+from session_note import read_transcript, reply_blocks, scrub
+
+transcript_path, staging_file = sys.argv[1:3]
+
+PATTERNS = [(DECISION_RE, 'decision', 10), (ERROR_RE, 'error_fix', 9), (LEARNING_RE, 'learning', 8), (PREFERENCE_RE, 'preference', 8)]
+found = []   # (priority, category, statement), the strongest one of each reply
 try:
-    from b12_pii_scrubber import scrub as _pii_scrub
-except ImportError:
-    def _pii_scrub(text):
-        return text
-
-
-def scrub(text):
-    """Without secrets, and without half an emoji that no file can hold."""
-    return _pii_scrub(text.encode('utf-8', 'replace').decode('utf-8'))
-
-
-transcript_path = sys.argv[1]
-project_name = sys.argv[2]
-session_id = sys.argv[3]
-staging_dir = sys.argv[4]
-cwd = sys.argv[5]
-
-# Priority weights for content scoring
-PRIORITY_WEIGHTS = {
-    'decision': 10,
-    'error_fix': 9,
-    'learning': 8,
-    'preference': 8,
-}
-
-PATTERNS = [(regex, category, PRIORITY_WEIGHTS[category]) for regex, category in (
-    (DECISION_RE, 'decision'), (ERROR_RE, 'error_fix'), (LEARNING_RE, 'learning'), (PREFERENCE_RE, 'preference'))]
-
-# Scored items: [(priority, category, text)]
-scored_items = []
-user_messages = []
-last_reply = ''
-waiting = 0   # messages of the user since the agent last said something
-files_modified = set()
-
-
-def read(line, far_back=False):
-    """One line of the transcript. Far back only what the user typed matters: after a long run the last request is there."""
-    global last_reply, waiting
-    if far_back and (b'"tool_result"' in line or not (b'"user"' in line or b'"queued_command"' in line)):
-        return
-    obj = json.loads(line)
-    typed = scrub(typed_text(obj))
-    if typed:
-        waiting += 1
-        user_messages.append(' '.join(typed.split())[:1000])
-
-    for block in [] if far_back else reply_blocks(obj):
-        if block.get('type') == 'text' and block.get('text', '').strip():
-            text = block['text']
-            last_reply, waiting = text, 0
-
+    for entry, recent in read_transcript(transcript_path):
+        for block in reply_blocks(entry) if recent else ():
+            text = block.get('text')
             # Layer 0: Skip session summary recitations (v12.2)
-            if summary_filter(text[:2000]):
-                continue
-
-            # The strongest matching statement, for the store
-            scored_items.extend((priority, category, statement) for statement, category, priority in
-                                extract_statements(clip(text, 4000), PATTERNS, limit=1) if len(statement) > 30)
-
-        elif block.get('type') == 'tool_use':
-            inp = block.get('input', {})
-            name = block.get('name', '')
-            if name in ('Edit', 'Write') and 'file_path' in inp:
-                files_modified.add(inp['file_path'])
-
-
-def read_all(lines, far_back=False):
-    for line in lines:
-        try:
-            read(line, far_back)
-        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):   # a damaged or odd line
-            continue
-
-
-try:
-    # Only the last 3000 lines are read in full, to avoid a slow parse on huge transcripts
-    window = deque()
-    with open(transcript_path, 'rb') as f:
-        for line in f:
-            window.append(line)
-            if len(window) > 3000:
-                read_all([window.popleft()], far_back=True)
-    waiting = 0   # whether those got a reply is not known
-    read_all(window)
+            if block.get('type') == 'text' and isinstance(text, str) and not summary_filter(text[:2000]):
+                found += [(priority, category, statement) for statement, category, priority in
+                          extract_statements(clip(text, 4000), PATTERNS, limit=1) if len(statement) > 30]
 except Exception as e:
     import traceback
     log_dir = os.path.join(os.environ.get('B12_DATA_DIR', os.path.expanduser('~/.B12')), 'memory-logs')
@@ -135,68 +62,19 @@ except Exception as e:
         ef.write(f"[{__import__('datetime').datetime.now().isoformat()}] PreCompact error: {e}\n")
         ef.write(traceback.format_exc() + "\n")
 
-# Sort by priority (highest first, the latest first among equals), dedup
-scored_items.reverse()
-scored_items.sort(key=lambda x: -x[0])
-
-# Dedup by first 80 chars
-seen = set()
-unique_items = []
-for priority, category, text in scored_items:
-    key = text[:80]
-    if key not in seen:
-        unique_items.append((priority, category, text))
-        seen.add(key)
-
-lines = []
-lines.append(f"Project: {project_name}")
-lines.append(f"Session: {session_id[:12]}")
-lines.append(f"User messages: {len(user_messages)}")
-lines.append("")
-
-# User requests (highest value — captures intent). The start text cuts the end of these notes when it is full.
-lines.append("USER REQUESTS: (latest first)")
-lines += [f"  - {m}" for m in last_requests(user_messages, waiting, 10, 200)]
-lines.append("")
-
-# Where the work stands, in the words of the last reply. What earlier replies opened with ("the tests are
-# running", "no answer yet") is out of date by now.
-last_reply = scrub(last_reply)
-stand, question = opening(last_reply, 600), closing_question(last_reply)
-lines += [f"LAST REPLY (its opening): {stand}"] if stand else []
-lines += [f"OPEN WORK: {w}" for w in open_work(last_reply) if w not in stand]
-lines += [f"QUESTION TO THE USER: {shorten(question, 300)}"] if question else []
-lines.append("")
-
-# Files touched
-if files_modified:
-    lines.append("FILES MODIFIED:")
-    for f in sorted(files_modified)[:20]:
-        lines.append(f"  - {f}")
-
-# The best statements, for the store below. The start text ends before this line: read after 40 real
-# compactions, one in six of them was out of date.
-lines.append("RECENT WORK:")
-lines += [f"  [{category}] {text}" for _, category, text in unique_items[:5]]
-
-summary = '\n'.join(lines)
-
-# Scrub secrets BEFORE the staging file persists them — precompact-*.txt is
-# re-injected on the next SessionStart(compact), so a raw pasted secret here
-# would otherwise resurface in context. (scripts/ already on sys.path above.)
-summary = scrub(summary)
-
-# Write staging file
-stage_file = os.path.join(staging_dir, f"precompact-{session_id}.txt")
-with open(stage_file, 'w') as f:
-    f.write(summary)
+# The best five, the latest first among equals, each once. Scrubbed before a file holds them.
+best = {}
+for _, category, text in sorted(reversed(found), key=lambda x: -x[0]):
+    best.setdefault(text[:80], f"  [{category}] {scrub(text)}")
+with open(staging_file, 'w') as f:
+    f.write('\n'.join(["RECENT WORK:", *list(best.values())[:5]]))
 
 PYEOF
 fi
 
 # ═══════════════════════════════════════════════════════════════
 # DIRECT SQLITE STORE — high-value items survive compaction (v12)
-# Only stores items with priority >= 8 (decision, error_fix, learning, preference)
+# Stores the statements found above
 # Uses embed daemon for embeddings; gracefully skips if unavailable.
 # ═══════════════════════════════════════════════════════════════
 
@@ -368,7 +246,8 @@ except Exception:
 PCPYEOF
 fi
 
-# Clean up old staging files (older than 2 hours)
+rm -f "$STAGING_DIR/precompact-${SESSION_ID}.txt"
+# Clean up what a stopped hook left behind (older than 2 hours)
 find "$STAGING_DIR" -name "precompact-*.txt" -mmin +120 -delete 2>/dev/null
 
 exit 0

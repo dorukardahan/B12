@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from session_note import typed_text  # noqa: E402
+from session_note import reply_blocks, typed_text  # noqa: E402
 
 
 @dataclass
@@ -270,6 +270,14 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
                 info.model = payload['model']
             continue
 
+        if entry_type == 'event_msg':   # newer versions name the changed files here
+            changed = [b['input']['file_path'] for b in reply_blocks(obj)]
+            if changed:
+                if not messages or messages[-1].role != 'assistant':
+                    messages.append(Message(role="assistant"))
+                messages[-1].files_modified += changed
+            continue
+
         if entry_type != 'response_item':
             continue
 
@@ -278,25 +286,9 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
 
         # User messages
         if item_type == 'message' and role == 'user':
-            msg = Message(role="user", timestamp=timestamp)
-            content = payload.get('content', [])
-            if isinstance(content, list):
-                texts = []
-                for block in content:
-                    if isinstance(block, dict) and block.get('type') == 'input_text':
-                        text = block.get('text', '')
-                        # Skip system injections (AGENTS.md, permissions, etc.)
-                        if text.startswith('<permissions') or text.startswith('<app-context'):
-                            continue
-                        if text.startswith('# AGENTS.md instructions'):
-                            continue
-                        if text.startswith('<environment_context'):
-                            continue
-                        texts.append(text)
-                msg.content = '\n'.join(texts)
-            # Only add if there's actual user content
-            if msg.content.strip():
-                messages.append(msg)
+            text = typed_text(obj)   # without what Codex adds: AGENTS.md, the environment, loaded skills
+            if text:
+                messages.append(Message(role="user", timestamp=timestamp, content=text))
 
         # Assistant messages
         elif item_type == 'message' and role == 'assistant':
@@ -561,11 +553,11 @@ def extract_files_modified(messages: list) -> set:
 
 
 def extract_user_messages(messages: list, max_count: int = 20) -> list:
-    """Extract user message texts, limited to max_count."""
+    """Extract user message texts, limited to max_count. In full: scrub them before you cut them."""
     user_msgs = []
     for msg in messages:
         if msg.role == 'user' and msg.content.strip():
-            user_msgs.append(msg.content[:300])
+            user_msgs.append(msg.content)
     return user_msgs[-max_count:]
 
 

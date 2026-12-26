@@ -2,10 +2,10 @@
 # B12 Codex CLI — PreCompact hook (Plan §2 CX2).
 #
 # Mirrors memory-precompact.sh unchanged. Codex's PreCompactCommandInput
-# (codex-rs/hooks/src/schema.rs:299) uses the same three fields the
+# (codex-rs/hooks/src/schema.rs:299) uses the same fields the
 # Claude Code PreCompact hook reads — session_id, transcript_path, cwd
-# — and the underlying memory-precompact.sh extraction logic is
-# format-agnostic (transcript_adapter.py auto-detects JSONL shape).
+# and, for a subagent, agent_id — and scripts/session_note.py reads the
+# transcripts of both tools.
 #
 # We delegate rather than copy so the priority-weighted extraction
 # logic stays single-sourced and any future memory-precompact.sh fix

@@ -1,7 +1,8 @@
 #!/bin/bash
 # B12 Codex CLI — SessionStart hook (Plan §2 CX1).
 #
-# Fires when Codex opens a session (`source` ∈ startup|resume|clear).
+# Fires when Codex opens a session (`source` ∈ startup|resume|clear|fork) and
+# after it compacted one (`source` = compact).
 # Emits B12 context as JSON `{hookSpecificOutput: {hookEventName,
 # additionalContext}}` per codex-rs/hooks/src/schema.rs:336.
 #
@@ -43,6 +44,7 @@
   SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
   CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
   SOURCE=$(printf '%s' "$INPUT" | jq -r '.source // "startup"' 2>/dev/null)
+  TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
   [ -z "$SID" ] && SID="unknown"
 
   PROJECT=$(basename "${CWD:-$PWD}")
@@ -50,6 +52,8 @@
 
   # Compose body. Sections (in priority order):
   #   1. Active /goal (if any) — first because it shapes everything else.
+  #   1b. After a compaction: the notes of this session, made from its
+  #      transcript as in Claude Code (scripts/session_note.py).
   #   2. Top-K recent memories for this project (FTS query via the
   #      shared MCP daemon would be heavier; we use a fast SQLite
   #      grep for the session-start emission and let the model pull
@@ -61,6 +65,15 @@
     GOAL_BODY=$(cat "$ACTIVE_GOAL_FILE" 2>/dev/null)
     BODY="${BODY}🎯 Active /goal (Codex session $SID):
 ${GOAL_BODY}
+
+---
+"
+  fi
+
+  if [ "$SOURCE" = "compact" ] && [ -f "$TRANSCRIPT" ]; then
+    NOTES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/session_note.py" "$TRANSCRIPT" 2>/dev/null)
+    [ -n "$NOTES" ] && BODY="${BODY}🗒 Where this session stood before the compaction:
+${NOTES}
 
 ---
 "

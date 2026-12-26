@@ -92,11 +92,8 @@ def _transcript(tmp_path, *replies):
 
 
 @pytest.mark.parametrize("paragraphs", [EN, TR], ids=["en", "tr"])
-def test_compaction_notes_are_whole_sentences(paragraphs, hooks_dir, hook_env, tmp_path):
-    _run(hooks_dir, hook_env, "memory-precompact.sh", {
-        "session_id": "whole-pc", "cwd": str(tmp_path), "transcript_path": str(_transcript(tmp_path, paragraphs))})
-    notes = (Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "precompact-whole-pc.txt").read_text()
-    work = [_bare(line.strip()) for line in notes.splitlines() if line.startswith("  [")]
+def test_what_a_compaction_stores_are_whole_sentences(paragraphs, stored, tmp_path):
+    work = [_bare(line.strip()) for line in stored(_transcript(tmp_path, paragraphs))]
     assert work and not [w for w in work if w not in _runs(paragraphs)], work
 
 

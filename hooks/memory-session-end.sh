@@ -166,18 +166,7 @@ from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
                              INFRA_RE, CONTENT_RE,
                              summary_filter, clip, extract_statements)
-from session_note import closing_question, last_requests, open_work, opening, reply_blocks, shorten, typed_text
-try:
-    from b12_pii_scrubber import scrub as _pii_scrub
-except ImportError:
-    def _pii_scrub(text):
-        return text
-
-
-def scrub(text):
-    """Without secrets, and without half an emoji that no file can hold."""
-    return _pii_scrub(text.encode('utf-8', 'replace').decode('utf-8'))
-
+from session_note import closing_question, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]

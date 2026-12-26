@@ -789,11 +789,11 @@ elif [ "$SOURCE" = "compact" ]; then
   STAGING_DIR="$B12_BASE/memory-staging"
   STAGED_CONTEXT=""
 
-  # Only the notes of this session: another one may be compacting at the same time
-  _STAGED="$STAGING_DIR/precompact-$(printf '%s' "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null).txt"
-  if [ -f "$_STAGED" ]; then
-    STAGED_CONTEXT=$(cat "$_STAGED" 2>/dev/null)
-    rm -f "$_STAGED" 2>/dev/null
+  # The notes come from the transcript as it is now, not from the PreCompact hook: Claude Code may prepare
+  # a compaction half an hour before it happens.
+  _TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // ""' 2>/dev/null)
+  if [ -f "$_TRANSCRIPT" ]; then
+    STAGED_CONTEXT=$(PYTHONUTF8=1 python3 "$B12_SCRIPTS/session_note.py" "$_TRANSCRIPT" 2>/dev/null)
   fi
 
   # Load working memory (active files, modified files, search patterns)
@@ -830,7 +830,6 @@ elif [ "$SOURCE" = "compact" ]; then
     _room=$((MAX_CONTEXT_CHARS - ${#CONTEXT} - ${#WORKING_MEM} - 120))
     _kept=""
     while IFS= read -r _line; do
-      case "$_line" in "RECENT WORK:"*) break ;; esac   # what follows is for the store
       _room=$((_room - ${#_line} - 1))
       if [ "$_room" -lt 0 ]; then _kept="${_kept}  …${_NL}"; break; fi
       _kept="${_kept}${_line}${_NL}"

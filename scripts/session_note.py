@@ -4,12 +4,98 @@ typed_text() and reply_blocks() tell the words of the user and of the agent from
 into the same file. last_requests(), opening(), closing_question() and open_work() give the lines of the
 handoff note and of the notes for a compaction, the last three from the last reply. They quote a list with its heading and its check marks, because a piece out of its
 place says something else: without "Not done:" a list of open work reads like a report.
+
+Run with the path of a transcript, this module prints the notes a session gets back after a compaction.
 """
 from __future__ import annotations
 
+import json
 import re
+import sys
+from collections import deque
 
 from shared_patterns import _CLOSERS, _HEADING_RE, _LIST_ITEM_RE, _NOT_PROSE_RE, _OPENERS, _is_whole, _sentences
+
+try:
+    from b12_pii_scrubber import scrub as _without_secrets
+except ImportError:
+    def _without_secrets(text):
+        return text
+
+
+def scrub(text: str) -> str:
+    """Without secrets, and without half an emoji that no file can hold."""
+    return _without_secrets(text.encode('utf-8', 'replace').decode('utf-8'))
+
+
+# ── The lines of a transcript ───────────────────────────────
+
+# What Codex writes in the name of the user. Newer versions name the kind of each part, the typed one "user.text".
+_CODEX_ADDS_RE = re.compile(r'\s*(?:# AGENTS\.md instructions|<(?:environment_context|user_instructions|permissions|app-context|skill|turn_aborted|subagent_notification)\b)')
+_CODEX_FILES_RE = re.compile(r'\A\s*# Files (?:mentioned|pasted) by the user:.*?^## My request[^\n]*:\s*', re.DOTALL | re.MULTILINE)
+
+
+def _answers(text: str) -> str:
+    """What the user answered to questions of the agent. The answers stand first: a long question would push them out of the line."""
+    try:
+        asked = json.loads(text[text.index('>') + 1:text.rindex('<')])
+        return f"{'; '.join(str(a['answer']) for a in asked)} (asked: {' / '.join(str(a['question']) for a in asked)})"
+    except (ValueError, KeyError, TypeError):
+        return text
+
+
+def _from_codex(entry: dict) -> dict:
+    """A line of a Codex transcript in the form of Claude Code: a typed message, a reply or changed files."""
+    item = entry.get('payload')
+    if not isinstance(item, dict):
+        return {}
+    done = item.get('item') if item.get('type') == 'item_completed' else None
+    if isinstance(done, dict) and done.get('type') == 'FileChange' and done.get('status') == 'completed' and isinstance(done.get('changes'), dict):
+        return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Edit', 'input': {'file_path': path}} for path in done['changes']]}}
+    if item.get('type') != 'message' or item.get('role') not in ('user', 'assistant') or not isinstance(item.get('content'), list):
+        return {}
+    meta = item.get('internal_chat_message_metadata_passthrough')
+    kinds = meta.get('content_item_kinds') if isinstance(meta, dict) else None
+    parts = []
+    for n, part in enumerate(item['content']):
+        text = part.get('text') if isinstance(part, dict) else None
+        if not isinstance(text, str):
+            continue
+        if item['role'] == 'user':
+            if (kinds[n] != 'user.text') if isinstance(kinds, list) and n < len(kinds) else _CODEX_ADDS_RE.match(text):
+                continue
+            text = _CODEX_FILES_RE.sub('', re.sub(r'<image\b[^>]*>\s*(?:</image>)?', '', text))
+            if text.lstrip().startswith('<send_user_message_question_reply>'):
+                text = _answers(text)
+        parts.append({'type': 'text', 'text': text})
+    return {'type': item['role'], 'message': {'content': parts}}
+
+
+def read_transcript(path: str, window: int = 3000):
+    """The entries of a transcript in their order, as (entry, recent).
+
+    Only the last `window` lines are read in full, to avoid a slow parse of a huge file. From the lines before
+    them come those that may hold typed text: after a long run the last request of the user lies there. A
+    damaged line costs only itself.
+    """
+    def parsed(line, recent):
+        if recent or (b'"tool_result"' not in line and (b'"user"' in line or b'"queued_command"' in line)):
+            try:
+                entry = json.loads(line)
+            except (ValueError, RecursionError):
+                return
+            if isinstance(entry, dict):
+                yield entry, recent
+
+    last = deque()
+    with open(path, 'rb') as f:
+        for line in f:
+            last.append(line)
+            if len(last) > window:
+                yield from parsed(last.popleft(), False)
+    for line in last:
+        yield from parsed(line, True)
+
 
 # What the host puts in front of the typed text, or writes in its place
 _HOST_TAG = r'(?:local-command|bash-|system-reminder|task-notification|teammate-message|artifact-content|ide_)[\w-]*'
@@ -26,6 +112,8 @@ def typed_text(entry: dict) -> str:
     `attachment`. The adapters of the other tools write `human`. Scrub the result before you cut it: a key
     without its last line looks like no key any more.
     """
+    if entry.get('type') == 'response_item':
+        entry = _from_codex(entry)
     queued = entry.get('attachment')
     if entry.get('type') == 'attachment' and isinstance(queued, dict) and queued.get('type') == 'queued_command':
         if queued.get('commandMode', 'prompt') != 'prompt':
@@ -61,6 +149,8 @@ def reply_blocks(entry: dict) -> list:
     Claude Code writes its own messages (a limit is reached, an API error) as replies of the model
     `<synthetic>`. "No response requested." answers a notification.
     """
+    if entry.get('type') in ('response_item', 'event_msg'):
+        entry = _from_codex(entry)
     message = entry.get('message')
     if (entry.get('type') != 'assistant' or entry.get('isSidechain') or entry.get('isApiErrorMessage')
             or not isinstance(message, dict) or message.get('model') == '<synthetic>'):
@@ -297,3 +387,41 @@ def open_work(text: str, limit: int = 3) -> list:
                 found.append((0, sentence, None))
     return [shorten(f"{words} {'; '.join(entries or [])}".strip(), 400)
             for _, words, entries in found if entries is None or entries][:limit]
+
+
+def notes(path: str) -> str:
+    """What a session gets back after a compaction, read from its transcript at that moment.
+
+    The last requests of the user and, in the words of the last reply, where the work stands. What earlier replies
+    say ("the tests are running", "no answer yet") is out of date by then: read after 40 real compactions, one in
+    five of their openings and one in six of the extracted decisions misled the reader.
+    """
+    typed, waiting, last_reply, files = [], 0, '', set()
+    for entry, recent in read_transcript(path):
+        try:
+            text = ' '.join(scrub(typed_text(entry)).split())[:1000]
+            if text:
+                typed.append(text)
+                waiting += recent   # whether an earlier one got a reply is not known
+            for block in reply_blocks(entry) if recent else ():
+                if block.get('type') == 'text' and block['text'].strip():
+                    last_reply, waiting = block['text'], 0
+                elif block.get('type') == 'tool_use' and block.get('name') in ('Edit', 'Write'):
+                    files.add(str(block['input']['file_path']))
+        except (KeyError, TypeError, AttributeError, ValueError):   # an odd line
+            continue
+    last_reply = scrub(last_reply)
+    stand, question = opening(last_reply, 600), closing_question(last_reply)
+    lines = []
+    if typed:
+        lines += ['USER REQUESTS: (latest first)', *(f'  - {t}' for t in last_requests(typed, waiting, 10, 200)), '']
+    lines += [f'LAST REPLY (its opening): {stand}'] if stand else []
+    lines += [f'OPEN WORK: {work}' for work in open_work(last_reply) if work not in stand]
+    lines += [f'QUESTION TO THE USER: {shorten(question, 300)}'] if question else []
+    if files:
+        lines += ['', 'FILES MODIFIED:', *(f'  - {f}' for f in sorted(files)[:20])]
+    return scrub('\n'.join(lines)).strip('\n')
+
+
+if __name__ == '__main__':
+    print(notes(sys.argv[1]))
