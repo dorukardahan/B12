@@ -566,7 +566,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
     # them from regex-extracted candidates.
     macro_count = 0
     for mv in macro_verbs[:20]:
-        mv_content = _scrub_text(mv["content"])
+        mv_content = _scrub_text(mv["content"])[:400]
         mv_tags = (f"proj:{project_name},user:codex,{mv['type']},"
                    f"platform:codex,extraction:macro_verbs{tag_suffix}")
         mv_meta = json.dumps({

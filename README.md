@@ -79,11 +79,11 @@ Claude Code Session (full hook automation)
     ├── PostToolUse ───────────> Track memory usage patterns (feedback)
     │                             + Track active/modified files (Working Memory)
     │
-    ├── PreCompact ────────────> Stage comprehensive transcript summary
-    │                             (priority-weighted, token-budgeted)
-    │                             + direct SQLite store for high-value items
+    ├── PreCompact ────────────> Store the best statements of the session
+    │                             (decisions, errors, learnings, preferences)
     │
-    ├── SessionStart(compact) ─> Recover staged context + Working Memory
+    ├── SessionStart(compact) ─> Notes of this session (last requests, state of
+    │                             the work) + Working Memory
     │
     └── SessionEnd ────────────> Extract session summary (latest + rolling)
                                   + micro-memory extraction via write-time merge
@@ -135,7 +135,7 @@ the runner that produced it is [`benchmarks/locomo/run_full_matrix.sh`](benchmar
 
 B12's MCP server works with any tool that supports MCP stdio. The installer handles config for all of these:
 
-**Capture** = how memories are captured: **Automatic** platforms run B12 lifecycle hooks (session-end extraction, pre-compact staging, working-memory tracking — no model action needed); **MCP-only** platforms capture memory just when the model proactively calls `memory_store` (the host has no lifecycle-hook API). All platforms share the same DB, so memories captured anywhere are searchable everywhere.
+**Capture** = how memories are captured: **Automatic** platforms run B12 lifecycle hooks (session-end and pre-compact extraction, working-memory tracking — no model action needed); **MCP-only** platforms capture memory just when the model proactively calls `memory_store` (the host has no lifecycle-hook API). All platforms share the same DB, so memories captured anywhere are searchable everywhere.
 
 | Platform | Flag | Capture | MCP Config Location | Instructions File |
 |----------|------|---------|--------------------|--------------------|
@@ -341,7 +341,7 @@ B12 works with any MCP-compatible coding assistant. The same MCP server and SQLi
 
 Each flag configures the platform's MCP config and injects B12 memory instructions into the platform's instruction file. Restart the platform and check its MCP status to verify. A target that is a link or lies behind one in your home folder (a rule file or a skill that several tools share, a config from a dotfiles repository) is left unchanged, and the installer says which one; `B12_FOLLOW_LINKS=1 ./install.sh ...` writes through links.
 
-**Codex CLI specifics:** Codex's `SessionEnd` event owns summary extraction after the rollout is flushed; the adapter detaches immediately to stay inside Codex's teardown timeout. The other six registered hooks split the remaining lifecycle: `SessionStart` injects context (spillover-safe), `UserPromptSubmit` tracks `/goal` state, `Stop` captures turn-scoped progress, and `PreToolUse`/`PostToolUse`/`PreCompact` mirror their Claude Code counterparts. Re-running `./install.sh --codex` removes B12's legacy notify adapter while preserving any other notify argv, then reports B12 hooks that Codex's `/hooks` trust screen has explicitly disabled. Because the hooks own the session lifecycle, the B12 block in `~/.codex/AGENTS.md` and the Codex-specific B12 skill (installed to `~/.agents/skills/b12-memory`, the user skill root that both Codex CLI and the ChatGPT desktop app read; a `b12-memory` skill there that B12 did not write, or a B12 copy you edited, is left unchanged with a warning, so move it aside and re-run to install B12's) keep the model out of that lifecycle and state the same policy as every other tool (see [How Memory Works](#how-memory-works)): search only for missing cross-session context, store what is settled.
+**Codex CLI specifics:** Codex's `SessionEnd` event owns summary extraction after the rollout is flushed; the adapter detaches immediately to stay inside Codex's teardown timeout. The other six registered hooks split the remaining lifecycle: `SessionStart` injects context (spillover-safe) and, after a compaction, the notes of the session, `UserPromptSubmit` tracks `/goal` state, `Stop` captures turn-scoped progress, and `PreToolUse`/`PostToolUse`/`PreCompact` mirror their Claude Code counterparts. Re-running `./install.sh --codex` removes B12's legacy notify adapter while preserving any other notify argv, then reports B12 hooks that Codex's `/hooks` trust screen has explicitly disabled. Because the hooks own the session lifecycle, the B12 block in `~/.codex/AGENTS.md` and the Codex-specific B12 skill (installed to `~/.agents/skills/b12-memory`, the user skill root that both Codex CLI and the ChatGPT desktop app read; a `b12-memory` skill there that B12 did not write, or a B12 copy you edited, is left unchanged with a warning, so move it aside and re-run to install B12's) keep the model out of that lifecycle and state the same policy as every other tool (see [How Memory Works](#how-memory-works)): search only for missing cross-session context, store what is settled.
 
 ### 4. Optional — Automated tasks
 
@@ -376,7 +376,7 @@ B12/
 │   ├── memory-tag-enforce.sh       #   PreToolUse — auto-inject scope tags
 │   ├── memory-feedback.sh          #   PostToolUse — track memory usage
 │   ├── memory-working-context.sh   #   PostToolUse — track active files
-│   ├── memory-precompact.sh        #   PreCompact — stage transcript summary
+│   ├── memory-precompact.sh        #   PreCompact — store the best statements
 │   ├── memory-session-end.sh       #   SessionEnd — extract & persist memories
 │   ├── memory-codex-session-start.sh # Codex SessionStart — inject context (spillover-safe)
 │   ├── memory-codex-session-end.sh #   Codex SessionEnd — detached summary extraction
@@ -384,7 +384,7 @@ B12/
 │   ├── memory-codex-stop.sh        #   Codex Stop — turn-scoped goal progress only
 │   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — reminder when a memory has no project tag
 │   ├── memory-codex-post-tool.sh   #   Codex PostToolUse — file-modification telemetry
-│   ├── memory-codex-pre-compact.sh #   Codex PreCompact — stage transcript summary
+│   ├── memory-codex-pre-compact.sh #   Codex PreCompact — store the best statements
 │   ├── memory-proactive-surface.sh #   PostToolUse — proactive memory surfacing
 │   ├── memory-checkpoint.sh        #   PostToolUse — mid-session memory capture (rate-limited)
 │   ├── memory-instructions-loaded.sh # InstructionsLoaded — CLAUDE.md / rules load telemetry
@@ -428,7 +428,7 @@ B12/
 │   ├── check_readme_platforms.py   #   CI guard for README platform badge/list count drift
 │   ├── compat.json                 #   Host version compatibility database (v12)
 │   ├── shared_patterns.py          #   Shared regex patterns + content hash (EN + TR)
-│   ├── session_note.py             #   Handoff note: what the user asked, how the last reply ended
+│   ├── session_note.py             #   Handoff note and notes after a compaction, from the transcript (Claude + Codex)
 │   ├── transcript_adapter.py       #   Unified transcript parser (Claude + Codex)
 │   ├── codex_session_end.py        #   Codex session-end memory extraction
 │   ├── hook_adapter.py             #   Codex CLI hook adapter (translates Codex events to B12)

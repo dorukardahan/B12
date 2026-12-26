@@ -36,6 +36,7 @@
   LOG_DIR="$B12_BASE/memory-logs"
   ERR_LOG="$LOG_DIR/codex-hook-errors.log"
   mkdir -p "$LOG_DIR" 2>/dev/null || true
+  exec 2>>"$ERR_LOG"
 
   INPUT=""
   if [ ! -t 0 ]; then
@@ -70,5 +71,5 @@ print(json.dumps({
 }))
 PYEOF
 
-} 2>>"${ERR_LOG:-/dev/null}" || true
+} 2>/dev/null || true
 exit 0

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from session_note import typed_text  # noqa: E402
+from session_note import reply_blocks, typed_text  # noqa: E402
 
 
 @dataclass
@@ -242,9 +242,11 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
         except json.JSONDecodeError:
             continue
 
+        payload = obj.get('payload') if isinstance(obj, dict) else None
+        if not isinstance(payload, dict):   # an odd line costs only itself
+            continue
         entry_type = obj.get('type', '')
         timestamp = obj.get('timestamp', '')
-        payload = obj.get('payload', {})
 
         if entry_type == 'session_meta':
             info.session_id = payload.get('id', '')
@@ -260,7 +262,7 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
             git = obj.get('git') or payload.get('git') or {}
             if isinstance(git, dict):
                 info.git_branch = str(git.get('branch') or '')
-                info.git_repo_url = str(git.get('repository_url') or '')
+                info.git_repo_url = re.sub(r'^(https?://)[^/@]*@', r'\1', str(git.get('repository_url') or ''))   # no password
                 info.git_commit = str(git.get('commit_hash') or '')
             continue
 
@@ -268,6 +270,14 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
             # Extract model info from turn context
             if payload.get('model'):
                 info.model = payload['model']
+            continue
+
+        if entry_type == 'event_msg':   # newer versions name the changed files here
+            changed = [b['input']['file_path'] for b in reply_blocks(obj)]
+            if changed:
+                if not messages or messages[-1].role != 'assistant':
+                    messages.append(Message(role="assistant"))
+                messages[-1].files_modified += changed
             continue
 
         if entry_type != 'response_item':
@@ -278,25 +288,9 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
 
         # User messages
         if item_type == 'message' and role == 'user':
-            msg = Message(role="user", timestamp=timestamp)
-            content = payload.get('content', [])
-            if isinstance(content, list):
-                texts = []
-                for block in content:
-                    if isinstance(block, dict) and block.get('type') == 'input_text':
-                        text = block.get('text', '')
-                        # Skip system injections (AGENTS.md, permissions, etc.)
-                        if text.startswith('<permissions') or text.startswith('<app-context'):
-                            continue
-                        if text.startswith('# AGENTS.md instructions'):
-                            continue
-                        if text.startswith('<environment_context'):
-                            continue
-                        texts.append(text)
-                msg.content = '\n'.join(texts)
-            # Only add if there's actual user content
-            if msg.content.strip():
-                messages.append(msg)
+            text = typed_text(obj)   # without what Codex adds: AGENTS.md, the environment, loaded skills
+            if text:
+                messages.append(Message(role="user", timestamp=timestamp, content=text))
 
         # Assistant messages
         elif item_type == 'message' and role == 'assistant':
@@ -306,7 +300,7 @@ def _parse_codex(path: str, tail_lines: int = 0) -> tuple:
                 texts = []
                 for block in content:
                     if isinstance(block, dict) and block.get('type') == 'output_text':
-                        texts.append(block.get('text', ''))
+                        texts.append(block.get('text') or '')
                 msg.content = '\n'.join(texts)
             if msg.content.strip():
                 messages.append(msg)
@@ -561,11 +555,11 @@ def extract_files_modified(messages: list) -> set:
 
 
 def extract_user_messages(messages: list, max_count: int = 20) -> list:
-    """Extract user message texts, limited to max_count."""
+    """Extract user message texts, limited to max_count. In full: scrub them before you cut them."""
     user_msgs = []
     for msg in messages:
         if msg.role == 'user' and msg.content.strip():
-            user_msgs.append(msg.content[:300])
+            user_msgs.append(msg.content)
     return user_msgs[-max_count:]
 
 
@@ -592,7 +586,7 @@ def extract_assistant_texts(messages: list) -> list:
 _MACRO_VERB_RE = re.compile(
     r"(?m)^[ \t>]*"
     r"\[M#(?P<type>[a-zA-Z_][a-zA-Z0-9_-]{0,31})"
-    r"(?::(?P<importance>[123]))?\]\s+(?P<content>[^\n]{4,400})",
+    r"(?::(?P<importance>[123]))?\]\s+(?P<content>[^\n]{4,})",
 )
 _MACRO_TYPE_ALIASES = {
     "dec": "decision", "err": "gotcha", "err_fix": "gotcha", "fix": "gotcha",
@@ -608,7 +602,7 @@ _MACRO_IMPORTANCE = {"1": 1.0, "2": 1.5, "3": 2.0}
 
 
 def extract_macro_verbs(messages: list, max_count: int = 20) -> list:
-    """Scan both sides of the transcript for `[M#<type>] <content>` lines.
+    """Scan both sides of the transcript for `[M#<type>] <content>` lines. In full: scrub them before you cut them.
 
     Returns list of {type, importance, content, source}. Dedupes within a
     session by (type, content[:120]).

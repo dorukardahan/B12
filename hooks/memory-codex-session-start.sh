@@ -1,7 +1,8 @@
 #!/bin/bash
 # B12 Codex CLI — SessionStart hook (Plan §2 CX1).
 #
-# Fires when Codex opens a session (`source` ∈ startup|resume|clear).
+# Fires when Codex opens a session (`source` ∈ startup|resume|clear|fork) and
+# after it compacted one (`source` = compact).
 # Emits B12 context as JSON `{hookSpecificOutput: {hookEventName,
 # additionalContext}}` per codex-rs/hooks/src/schema.rs:336.
 #
@@ -27,6 +28,7 @@
   LOG_DIR="$B12_BASE/memory-logs"
   ERR_LOG="$LOG_DIR/codex-hook-errors.log"
   mkdir -p "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
+  exec 2>>"$ERR_LOG"
 
   # Source spillover helper.
   SPILL="$B12_HOOK_DIR_LOCAL/_b12_codex_spillover.sh"
@@ -43,19 +45,32 @@
   SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
   CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
   SOURCE=$(printf '%s' "$INPUT" | jq -r '.source // "startup"' 2>/dev/null)
+  TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
   [ -z "$SID" ] && SID="unknown"
 
   PROJECT=$(basename "${CWD:-$PWD}")
   ACTIVE_GOAL_FILE="$STATE_DIR/active-codex-goal-${SID}.txt"
 
   # Compose body. Sections (in priority order):
-  #   1. Active /goal (if any) — first because it shapes everything else.
+  #   0. After a compaction: the notes of this session, made from its
+  #      transcript as in Claude Code (scripts/session_note.py). They stand
+  #      before the goal, because a long goal would push them over the cap.
+  #   1. Active /goal (if any) — early because it shapes everything else.
   #   2. Top-K recent memories for this project (FTS query via the
   #      shared MCP daemon would be heavier; we use a fast SQLite
   #      grep for the session-start emission and let the model pull
   #      richer context via memory_search MCP tool if needed).
   #   3. Cross-project highlights (latest 3 decisions / learnings).
   BODY=""
+
+  if [ "$SOURCE" = "compact" ] && [ -f "$TRANSCRIPT" ]; then
+    NOTES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/session_note.py" "$TRANSCRIPT")
+    [ -n "$NOTES" ] && BODY="${BODY}🗒 Where this session stood before the compaction:
+${NOTES}
+
+---
+"
+  fi
 
   if [ -f "$ACTIVE_GOAL_FILE" ]; then
     GOAL_BODY=$(cat "$ACTIVE_GOAL_FILE" 2>/dev/null)
@@ -203,5 +218,5 @@ print(json.dumps({
 }))
 PYEOF
 
-} 2>>"${ERR_LOG:-/dev/null}" || true
+} 2>/dev/null || true
 exit 0

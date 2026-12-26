@@ -6,7 +6,7 @@
 2. **Zero manual effort**: The user never needs to say "save this" or "search memory."
 3. **Low overhead**: Hooks are fast shell scripts. Memory search adds minimal latency.
 4. **Cross-project**: A single database serves all projects. Tags enable filtering.
-5. **Recoverable**: PreCompact hook preserves context before it's lost to compaction.
+5. **Recoverable**: After a compaction the session gets its last requests and the state of the work back.
 6. **Session-aware**: Each session's summary carries forward to the next one.
 7. **Self-improving**: Unused memories decay, frequently accessed ones strengthen.
 8. **Secure**: User inputs in hook SQL queries are sanitized (keyword stripping, hex-only hashes, alphanumeric project names). The MCP server uses parameterized queries.
@@ -66,11 +66,10 @@ Session lifecycle:
 [PostToolUse] ─── memory tools ───────> Log usage patterns (feedback)
        |       ─── file tools ────────> Track active/modified files
        v                                 (Working Memory)
-[PreCompact] ──── auto/manual ────────> Priority-weighted extraction
-       |                                 Token-budgeted (~8000 chars)
-       |                                 Stages to memory-staging/
+[PreCompact] ──── auto/manual ────────> Store the best statements
+       |                                 (decisions, errors, learnings)
        v
-[SessionStart] ─── compact ───────────> Recover staged summary
+[SessionStart] ─── compact ───────────> Notes from the transcript
        |                                 + Working Memory (files, patterns)
        v
 [SessionEnd] ──── any reason ─────────> Structured extraction:
@@ -126,12 +125,14 @@ On `startup` or `resume`:
 8. Outputs as `additionalContext` JSON
 
 On `compact`:
-1. Checks `memory-staging/` for the pre-compaction summary of this session
+1. Makes the notes of this session from its transcript (`scripts/session_note.py`): the last ten requests of the user, how the last reply opens, the work it names as open, the question it ends with, and the changed files that still exist. The latest three requests get most room (800, 500 and 400 characters), because a condition or the next step often stands at the end; older ones get 200, and all together 2,200. The middle of a request is never cut out: two halves read like one sentence the user never said, and two blind readers of 24 pairs found that form worse. This happens here and not in the PreCompact hook, because Claude Code may prepare a compaction long before it happens: in 10 of 222 real ones it did, up to 44 minutes, and 9 of these notes held an old reply
 2. Loads Working Memory (active/modified files, search patterns)
-3. If staged context found: injects summary + Working Memory. When the summary does not fit into the 6000-char cap beside the instructions, whole lines are cut at its end. Its most important lines stand first, the latest before older ones
-4. If not: falls back to user profile + last session + scope reminder
+3. If there are notes: injects them + Working Memory. When they do not fit into the 6000-char cap beside the instructions, whole lines are cut at their end. The most important lines stand first, the latest before older ones
+4. If not: only the policy, Working Memory and the pre-fetched memories
 
-**Performance**: Uses `jq` for JSON (no Python startup), `printf '%b'` for POSIX portability, direct SQLite queries for pre-fetch (no embedding model needed).
+`memory-codex-session-start.sh` puts the same notes first when Codex has compacted a session, before a goal and the recent memories, because Codex takes only about 9,000 bytes. When the notes cannot be made, the reason is in `memory-errors.log` or `codex-hook-errors.log`.
+
+**Performance**: Uses `jq` for JSON (no Python startup), `printf '%b'` for POSIX portability, direct SQLite queries for pre-fetch (no embedding model needed). The notes of a transcript of 173 MB take 0.4 seconds.
 
 **Vector safety net**: a memory without a vector is found by keyword search only. That happens when a writer stores it while the embed daemon is down, or on a path that cannot embed: the checkpoint hook's `python3` has no sqlite-vec, so its flush hands the rows it inserted to the venv (`embedding_backfill.py --hashes`). SessionStart also starts `embedding_backfill.py --if-due 3600 --limit 200 --wait-daemon 120 --quiet` detached, with all stdio closed and in its own session. The run:
 - skips if `$B12_DATA_DIR/.embedding-backfill.last` is less than an hour old, and never runs twice at once (non-blocking `flock` on `.embedding-backfill.last.lock`)
@@ -169,26 +170,25 @@ Process:
 4. Puts all tags into `metadata.tags`, the only place where the server reads them, and adds `proj:<name>` and `user:<setup>` if missing. A list, a comma-separated text and the JSON text of a list all work; the server repairs older rows that hold such JSON text when it starts
 5. Returns modified tool input
 
-### PreCompact hook (v2)
+### PreCompact hook (v3)
 
-**Purpose**: Capture comprehensive context before it's lost to compaction.
+**Purpose**: Store what the session settled before its details are lost to compaction.
 
 Process:
-1. Parses the last 3000 lines of the transcript JSONL file, and from the lines before them only what the user typed (after a long run the last request lies there), with `session_note.typed_text()` and `reply_blocks()`. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies; only what the user typed and what the agent said counts. Typed text is scrubbed before it is cut, because half a key looks like no key any more
-2. Writes the notes for the time after the compaction to `memory-staging/precompact-{session_id}.txt`: the last ten requests of the user, how the last reply opens, the work it names as open and the question it ends with, with the functions of the handoff note
-3. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), ranks them by category (decisions > errors > learnings, preferences) and appends the latest five to the same file, under `RECENT WORK:`
-4. Stores these five as memories. They are not shown after the compaction: read after 40 real ones, one in six was out of date, and so was one in five of the openings of earlier replies that stood there before
-5. Cleans up staging files older than 2 hours
-6. Logs errors to `memory-logs/memory-errors.log`
+1. Reads the replies in the last 3000 lines of the transcript
+2. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), and ranks them by category (decisions > errors > learnings, preferences)
+3. Stores the latest five as memories. They are not shown after the compaction: read after 40 real ones, one in six was out of date, and so was one in five of the openings of earlier replies that stood there before
+4. Skips a subagent. Claude Code has the `SubagentStop` hook for it; in Codex only what the main session takes over into its replies is stored
+5. Logs errors to `memory-logs/memory-errors.log`
 
-**Why priority-weighted**: v1 used simple tail/head. v2 scores each item by category and stores the best ones.
+**Reading a transcript** (`scripts/session_note.py`): `read_transcript()` gives the last 3000 lines in full, and from the lines before them only what the user typed (after a long run the last request lies there). `typed_text()` and `reply_blocks()` tell the words of the user and of the agent from everything else. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies. Codex writes `AGENTS.md`, the environment and loaded skills as messages of the user and names the kind of each part beside it, puts an answer to a question of the agent into JSON, and with a model of another provider writes the summary of a compaction like a reply. Typed text is scrubbed before it is cut, because half a key looks like no key any more. The PreCompact and SessionEnd hooks, the notes and `transcript_adapter.py` all use these functions.
 
 ### SessionEnd hook (v5)
 
 **Purpose**: Extract a comprehensive session summary and persist micro-memories.
 
 Process:
-1. Parses the transcript JSONL file, with the same two functions as the PreCompact hook
+1. Parses the transcript JSONL file (see "Reading a transcript" above)
 2. Extracts structured categories in whole sentences: decisions, errors/fixes, learnings, preferences
 3. Scores items by category-specific heuristics
 4. Writes to `{project}-latest.md` (overwritten each session) and `{project}-handoff.md`, the note the next session starts with

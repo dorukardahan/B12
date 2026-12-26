@@ -6,8 +6,7 @@
 #
 # The file at .preCompact.contextRawPath is ephemeral — Cline deletes it
 # after the hook returns. So the only safe pattern is: copy it to B12
-# staging BEFORE we echo our response. memory-precompact.sh then picks
-# it up on the next cron / session-start sweep.
+# staging BEFORE we echo our response. Nothing reads the copies yet.
 #
 # Earlier passive-placeholder logic (PR #47) is replaced; see
 # the release-plan notes Phase 2 PR6.

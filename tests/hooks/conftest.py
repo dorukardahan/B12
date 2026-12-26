@@ -11,6 +11,7 @@ references to missing env vars, hooks that crash on a fresh install.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -74,3 +75,23 @@ def run_hook(
         env=env,
         timeout=timeout,
     )
+
+
+@pytest.fixture
+def stored(hooks_dir, hook_env):
+    """Run the PreCompact hook on a transcript; returns the statements it hands to its store step."""
+    home = Path(hook_env["HOME"])
+    python = home / ".local" / "b12-venv" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\ncat "$2" > "$HOME/statements.txt"\n')
+    python.chmod(0o755)
+
+    def run(transcript, hook="memory-precompact.sh", **payload):
+        (home / "statements.txt").unlink(missing_ok=True)
+        r = subprocess.run(["bash", str(hooks_dir / hook)], env=hook_env, capture_output=True, text=True, timeout=60,
+                           input=json.dumps({"session_id": "stored-1", "cwd": str(home), "transcript_path": str(transcript), **payload}))
+        assert r.returncode == 0 and "rror" not in r.stderr, r.stderr
+        assert not list((Path(hook_env["B12_DATA_DIR"]) / "memory-staging").glob("precompact-*"))   # nothing stays behind
+        return (home / "statements.txt").read_text(encoding="utf-8").split("\n")[1:] if (home / "statements.txt").exists() else None
+
+    return run
