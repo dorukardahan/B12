@@ -102,9 +102,9 @@ SCAN_TEXT=$(echo "$INPUT" | jq -r '
   ] | map(select(. != null and . != "")) | join("\n") | tostring | .[:20000]
 ' 2>/dev/null)
 
-# Skip if there is nothing to scan and nothing that the Stop, SubagentStop, goal and
-# tool-failure hooks left in the buffer: only this hook writes it to the store.
-if [ ${#SCAN_TEXT} -lt 20 ] && [ ! -s "$BUFFER_FILE" ]; then
+# Skip if there is nothing to scan and no batch of three in the buffer. The Stop,
+# SubagentStop, goal and tool-failure hooks fill it, and only this hook stores it.
+if [ ${#SCAN_TEXT} -lt 20 ] && [ "$(cat "$BUFFER_FILE" 2>/dev/null | wc -l)" -lt 3 ]; then
   echo '{}'
   exit 0
 fi
