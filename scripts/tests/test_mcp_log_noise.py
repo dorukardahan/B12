@@ -72,6 +72,8 @@ def test_real_failures_stay_visible(root_capture):
 
 def _sdk_request_dump(payload: dict) -> str:
     types = pytest.importorskip("mcp.types")
+    if not hasattr(types.ClientRequest, "model_validate"):
+        pytest.skip("SDK v2 answers this request and logs nothing")
     try:
         types.ClientRequest.model_validate(payload)
     except Exception as exc:  # pydantic ValidationError, as the SDK logs it

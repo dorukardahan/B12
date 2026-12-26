@@ -1,7 +1,7 @@
 """Keep known MCP SDK protocol noise out of the B12 server/daemon stderr.
 
 Claude Code speaks MCP protocol 2026-07-28 and opens every connection with a
-`server/discover` request; the pinned mcp<2 SDK does not know that method and
+`server/discover` request; version 1 of the SDK does not know that method and
 logs a ~30-error pydantic dump (about 130 lines under Rich) before the client
 falls back to `initialize`. A `notifications/roots/list_changed` that arrives
 before initialization is logged the same way. The SDK also logs one INFO line
