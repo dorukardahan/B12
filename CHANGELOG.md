@@ -9,7 +9,7 @@ All notable changes to B12 are documented in this file.
 - Codex sessions get their notes back after a compaction too: your last requests, how the last reply opens, open work and its question. The start hook of Codex never looked for them, and the PreCompact hook could not read Codex transcripts, so it stored nothing from them either.
 
 ### Changed
-- In the notes after a compaction and in the handoff a long request keeps its beginning and its end. The next step or a condition often stands at the end, and it was cut off.
+- In the notes after a compaction your latest three requests get more room. A condition or the next step often stands at the end of a request, and it was cut off: in a month of real compactions the latest one was cut in 19% of them, now in 10%.
 - The notes say that older requests may be done, and they leave out files that were deleted again.
 
 ### Fixed

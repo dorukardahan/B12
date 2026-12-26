@@ -46,7 +46,10 @@ def _answers(text: str) -> str:
                 continue
             question = str(each['question'])
             asking = [s for s in _sentences(question) if s.rstrip().endswith('?')]
-            said.append(f"{each['answer']} (asked: {both_ends(asking[-1] if asking else question, 100)})")
+            question = ' '.join((asking[-1] if asking else question).split())
+            if len(question) > 100:   # in Turkish the verb stands at the end
+                question = shorten(question, 60) + question[question.rfind(' ', 0, -30):]
+            said.append(f"{each['answer']} (asked: {question})")
         return '; '.join(said)
     except (ValueError, KeyError, TypeError):
         return text
@@ -193,35 +196,32 @@ def shorten(text: str, limit: int) -> str:
     return text[:space if space > 0 else limit] + ' …'
 
 
-def both_ends(text: str, limit: int) -> str:
-    """Like shorten(), but the end stays too: the next step or a condition often stands there."""
-    text = ' '.join(text.split())
-    if len(text) <= limit:
-        return text
-    end = len(text) - limit // 3
-    space = text.find(' ', end, end + 40)
-    return shorten(text, limit * 2 // 3) + ' ' + text[space + 1 if space > 0 else end:]
-
-
 _LONG_QUERY_RE = re.compile(r'(https?://[^\s?]+\?)[!-~]{30,}')
 _NO_SPACES_RE = re.compile('[\u3040-\u9fff\uac00-\ud7af]')   # Japanese, Chinese, Korean
 
 
-def last_requests(typed: list, waiting: int, count: int, limit: int) -> list:
-    """What the user asked for last, the latest first and with more room. The last `waiting` messages have no reply yet.
+def last_requests(typed: list, waiting: int, rooms: tuple, budget: int = 10 ** 6) -> list:
+    """What the user asked for last, the latest first. The last `waiting` messages have no reply yet.
 
+    `rooms` holds the greatest length of each line, `budget` the one of all lines together. The latest ones get
+    more room: a condition or the next step often stands at the end. Do not cut out the middle instead. Two halves
+    read like one sentence the user never said, and blind readers found that form worse.
     A single "yes" or "ok" on the way asks for nothing. One without a reply answers the question that looks open.
     """
     asked = {}
     for n, text in enumerate(reversed(typed)):
+        if len(asked) == len(rooms):
+            break
         if n >= max(waiting, 1) and len(text.split()) == 1 and len(text) <= (3 if _NO_SPACES_RE.search(text) else 8):
             continue
         text = _LONG_QUERY_RE.sub(r'\1…', text)
-        line = both_ends(text, limit)
-        if line not in asked:
-            asked[line] = (line if asked else both_ends(text, 400)) + (' (no reply yet)' if n < waiting else '')
-        if len(asked) == count:
+        key, line = shorten(text, min(rooms)), shorten(text, rooms[len(asked)])
+        if key in asked:
+            continue
+        budget -= len(line)
+        if budget < 0:
             break
+        asked[key] = line + (' (no reply yet)' if n < waiting else '')
     return list(asked.values())
 
 
@@ -434,7 +434,7 @@ def notes(path: str) -> str:
     typed, waiting, last_reply, files = [], 0, '', set()
     for entry, recent in read_transcript(path):
         try:
-            text = both_ends(scrub(typed_text(entry)), 1000)
+            text = ' '.join(scrub(typed_text(entry)).split())[:1000]
             if text:
                 typed.append(text)
                 waiting += recent   # whether an earlier one got a reply is not known
@@ -449,7 +449,7 @@ def notes(path: str) -> str:
     stand, question = opening(last_reply, 600), closing_question(last_reply)
     lines = []
     if typed:
-        lines += ['USER REQUESTS: (latest first, the older ones may be done)', *(f'  - {t}' for t in last_requests(typed, waiting, 10, 200)), '']
+        lines += ['USER REQUESTS: (latest first, the older ones may be done)', *(f'  - {t}' for t in last_requests(typed, waiting, (800, 500, 400) + (200,) * 7, 2200)), '']
     lines += [f'LAST REPLY (its opening): {stand}'] if stand else []
     lines += [f'OPEN WORK: {work}' for work in open_work(last_reply) if work not in stand]
     lines += [f'QUESTION TO THE USER: {shorten(question, 300)}'] if question else []

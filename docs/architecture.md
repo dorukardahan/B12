@@ -125,7 +125,7 @@ On `startup` or `resume`:
 8. Outputs as `additionalContext` JSON
 
 On `compact`:
-1. Makes the notes of this session from its transcript (`scripts/session_note.py`): the last ten requests of the user, how the last reply opens, the work it names as open, the question it ends with, and the changed files that still exist. A long request keeps its beginning and its end, where the next step or a condition often stands. This happens here and not in the PreCompact hook, because Claude Code may prepare a compaction long before it happens: in 10 of 222 real ones it did, up to 44 minutes, and 9 of these notes held an old reply
+1. Makes the notes of this session from its transcript (`scripts/session_note.py`): the last ten requests of the user, how the last reply opens, the work it names as open, the question it ends with, and the changed files that still exist. The latest three requests get most room (800, 500 and 400 characters), because a condition or the next step often stands at the end; older ones get 200, and all together 2,200. The middle of a request is never cut out: two halves read like one sentence the user never said, and two blind readers of 24 pairs found that form worse. This happens here and not in the PreCompact hook, because Claude Code may prepare a compaction long before it happens: in 10 of 222 real ones it did, up to 44 minutes, and 9 of these notes held an old reply
 2. Loads Working Memory (active/modified files, search patterns)
 3. If there are notes: injects them + Working Memory. When they do not fit into the 6000-char cap beside the instructions, whole lines are cut at their end. The most important lines stand first, the latest before older ones
 4. If not: only the policy, Working Memory and the pre-fetched memories

@@ -147,9 +147,7 @@ def test_a_short_answer_nobody_acted_on_is_shown_too(hooks_dir, hook_env, tmp_pa
     (["把备份移动到新磁盘并检查日志", "是", "修复登录页面错误", "Fix lint"], ["把备份移动到新磁盘并检查日志", "修复登录页面错误", "Fix lint"]),
     # The long part of a link says nothing, and the latest request gets more room
     (["Read https://example.com/a?v=1 now.", "See https://example.com/b?thread=" + "9" * 40 + " and answer it."], ["Read https://example.com/a?v=1 now.", "See https://example.com/b?… and answer it."]),
-    # A long one keeps its end too: the next step or a condition often stands there
-    (["First" + " word" * 90 + " but not today.", "Fix the login.", "Final" + " word" * 90 + " and tell me."],
-     ["First" + " word" * 20 + " …" + " word" * 7 + " but not today.", "Fix the login.", "Final" + " word" * 52 + " …" + " word" * 24 + " and tell me."]),
+    (["First" + " word" * 90, "Fix the login.", "Final" + " word" * 90], ["First" + " word" * 30 + " …", "Fix the login.", "Final" + " word" * 78 + " …"]),
     (["看看https://example.com/issues?id=5这个页面为什么打不开，请修复并且加上测试，然后提交一个新的拉取请求，谢谢你", "Fix lint"], ["看看https://example.com/issues?id=5这个页面为什么打不开，请修复并且加上测试，然后提交一个新的拉取请求，谢谢你", "Fix lint"]),
     # A repeated request counts where it was made last
     (["Go on with this.", "Test the parser.", "Test the writer.", "Test the cache.", "Go on with this."], ["Test the writer.", "Test the cache.", "Go on with this."]),
@@ -170,7 +168,7 @@ def test_a_long_note_stays_short(hooks_dir, hook_env, tmp_path):
     lines = _end(hooks_dir, hook_env, tmp_path, *[user(f"Request {n} " + "word " * 90, **HUMAN) for n in range(9)], *[task(n, f"Task {n} " + "word " * 90) for n in range(9)],
                  reply("It works on every machine. " * 400 + "\n\n**Next steps:**\n" + "- Restart the server on the second machine before the night run\n" * 12 + "\n" + "Do you agree with that " * 40 + "?"))[0].split("\n")
     assert "**Pending** (6 of 10):" in lines and len(lines) <= 18 and max(map(len, lines)) < 420   # the start text shows 20 lines
-    assert lines[1].startswith("  - Request 6 word") and " word … word" in lines[1] and len(lines[1]) < 170 < len(lines[3]) and lines[-1].startswith("**Question to the user**: Do you agree")
+    assert lines[1].startswith("  - Request 6 word") and lines[1].endswith(" word …") and len(lines[1]) < 170 < len(lines[3]) and lines[-1].startswith("**Question to the user**: Do you agree")
 
 
 def test_messages_of_the_host_are_no_reply(hooks_dir, hook_env, tmp_path):
@@ -299,6 +297,17 @@ def test_a_token_in_the_name_of_a_file_is_not_shown(hooks_dir, hook_env, tmp_pat
     assert "a1B2c3" not in _after_compaction(hooks_dir, hook_env, tmp_path, [user("Test the parser.", **HUMAN), edit_file(str(tmp_path / f"{TOKEN}.txt")), reply("It works.")])[0]
 
 
+def test_the_latest_requests_get_most_room(tmp_path):
+    """The condition or the next step often stands at the end of a request. Older ones give way, they are done most of the time."""
+    def lengths(*asked):
+        lines = sn.notes(str(_write(tmp_path, [user(f"{n:02} " + "word " * (size // 5), **HUMAN) for n, size in enumerate(asked)]))).split("\n")[1:]
+        assert lines == sorted(lines, reverse=True)   # the latest first
+        return [len(line.removesuffix(" (no reply yet)")) - 4 for line in lines]
+    assert lengths(*[100] * 12) == [102] * 10
+    assert [round(n, -2) for n in lengths(*[2000] * 12)] == [800, 500, 400, 200, 200]   # about 2,200 letters in all
+    assert [round(n, -2) for n in lengths(*[100] * 11, 2000)] == [800] + [100] * 9
+
+
 def test_a_subagent_does_not_get_the_notes_of_the_main_session(hooks_dir, hook_env, tmp_path):
     assert "Test the parser again." in _compact(hooks_dir, hook_env, tmp_path, SESSION)
     assert "Test the parser again." not in _compact(hooks_dir, hook_env, tmp_path, SESSION, agent_id="a1")
@@ -335,9 +344,9 @@ def test_a_request_far_back_is_found(hooks_dir, hook_env, tmp_path):
 @pytest.mark.parametrize("locale", ["C", "en_US.ISO8859-1", "en_US.UTF-8"])
 def test_a_damaged_or_odd_line_costs_only_itself(locale, hooks_dir, hook_env, tmp_path):
     """A line separator of Unicode inside a message, a byte that is no UTF-8, and a locale without "…"."""
-    lines = [user("Test the parser\u2028again, " + "and check the log " * 30, **HUMAN), '{"type": "x", "v": "\udcff"}', "[" * 200000, reply("It works\u2028now.")]
+    lines = [user("Test the parser\u2028again, " + "and check the log " * 50, **HUMAN), '{"type": "x", "v": "\udcff"}', "[" * 200000, reply("It works\u2028now.")]
     notes = _after_compaction(hooks_dir, hook_env, tmp_path, lines, LC_ALL=locale)[1]
-    assert notes[1].startswith("  - Test the parser again, and check") and " … " in notes[1] and notes[3] == "LAST REPLY (its opening): It works now."
+    assert notes[1].startswith("  - Test the parser again, and check") and notes[1].endswith(" …") and notes[3] == "LAST REPLY (its opening): It works now."
 
 
 LONG = [user(f"İstek {n}: yedeği yeni diske taşı ve " + "günlüğü kontrol et " * 12, **HUMAN) for n in range(10)]

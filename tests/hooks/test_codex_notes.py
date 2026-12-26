@@ -47,7 +47,7 @@ SKILL = "<skill>\n<name>review</name>\nRead the diff first.\n</skill>"
     # Answers to questions of the agent: each stands before its question, a long one would push it out of the line
     (typed(ASKED % '[{"questionItemId": "1", "question": "The old disk is full. Which disk do you want? Do not send a key.", "answer": "The new one"}]'), "The new one (asked: Which disk do you want?)"),
     (typed(ASKED % '[{"question": "Which disk?", "answer": "The new one"}, {"question": "Name the day.", "answer": "Now"}]'), "The new one (asked: Which disk?); Now (asked: Name the day.)"),
-    (typed(ASKED % ('[{"question": "Is it' + " right" * 90 + '?", "answer": "Yes"}]')), "Yes (asked: Is it" + " right" * 10 + " …" + " right" * 5 + "?)"),
+    (typed(ASKED % ('[{"question": "Is it' + " right" * 90 + '?", "answer": "Yes"}]')), "Yes (asked: Is it" + " right" * 9 + " …" + " right" * 5 + "?)"),
     (typed(ASKED % '[{"question": "Which disk?"'), (ASKED % '[{"question": "Which disk?"').strip()),
     (typed(ASKED % '[{"question": "Which disk?", "answer": null}, {"question": "Now?", "answer": "Yes"}]'), "Yes (asked: Now?)"),
     # Only the kind counts where there is one
