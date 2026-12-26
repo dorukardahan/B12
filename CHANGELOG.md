@@ -2,10 +2,12 @@
 
 All notable changes to B12 are documented in this file.
 
-## [Unreleased]
+## [v11.86.2] — 2026-12-26
+
+`memory_search` keeps its full results after many memories were hidden.
 
 ### Fixed
-- Hiding memories no longer breaks the ranking of the trigram index. Every run of the installer replaced one of the server's triggers by an older form, and each hidden row was then taken off the index twice. Its row count fell too low, and `memory_search` lost the results of that index for frequent words, without a message; with very many hidden rows the change failed with "database disk image is malformed". The installer keeps the right trigger now, and the server repairs a store that has the old one.
+- Hiding memories no longer breaks the ranking of the trigram index. Every run of the installer replaced one of the server's triggers by an older form, and each hidden row was then taken off the index twice. Its row count fell too low, and `memory_search` lost the results of that index for frequent words, without a message; with very many hidden rows the change failed with "database disk image is malformed". The installer keeps the right trigger now, and the server repairs a store that has the old one on its next start, which takes about two seconds once.
 
 ## [v11.86.1] — 2026-12-26
 
