@@ -608,6 +608,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.86.2 (2026-12-26)
+
+- `memory_search` keeps its full results after many memories were hidden. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.86.1 (2026-12-26)
 
 - The raw output of failed commands is no longer stored as a memory. The first sentence under a drawn title line is captured. See [CHANGELOG.md](CHANGELOG.md) for details.
