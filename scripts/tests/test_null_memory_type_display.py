@@ -63,59 +63,6 @@ def test_untyped_memory_gets_a_general_display(tmp_path, op):
         assert {r["id"]: r["memory_type"] for r in response["results"]} == {1: "general", 2: "decision"}
 
 
-def test_retrieval_q4_reformat_keeps_general_for_untyped_rows(tmp_path):
-    # The retrieval hook rebuilds every final line as "[type|src:...]" from a
-    # last query; run that query as written in the hook.
-    hook = (REPO_ROOT / "hooks" / "memory-retrieval.sh").read_text()
-    sql = re.search(r'_Q4_ROWS=\$\(sqlite3 "\$DB_PATH" "(.*?)" 2>/dev/null\)', hook, re.S).group(1)
-    sql = sql.replace("\\$", "$").replace("${_FINAL_IDS}", "1").replace("${_Q4_ORDER}", " WHEN 1 THEN 0")
-    conn = sqlite3.connect(tmp_path / "mem.db")
-    conn.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, memory_type TEXT, metadata TEXT)")
-    conn.execute("INSERT INTO memories VALUES (1, 'untyped note', NULL, '{}')")
-    assert conn.execute(sql).fetchone()[1] == "general"
-    conn.close()
-
-
-def test_retrieval_graph_expansion_skips_summaries(tmp_path):
-    # Runs the hook's graph-expansion query as written: an untyped neighbour
-    # shows as [general], summaries (by type or by tag) stay out.
-    hook = (REPO_ROOT / "hooks" / "memory-retrieval.sh").read_text()
-    sql = re.search(r'GRAPH_EXPANDED=\$\(sqlite3 "\$DB_PATH" "(.*?)" 2>/dev/null\)', hook, re.S).group(1)
-    sql = sql.replace("\\$", "$").replace("${TOP_3_IDS}", "1").replace("${ALL_IDS}", "1")
-    conn = sqlite3.connect(tmp_path / "mem.db")
-    conn.executescript(
-        "CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, content_hash TEXT, memory_type TEXT,"
-        " tags TEXT, metadata TEXT, deleted_at REAL);"
-        "CREATE TABLE memory_graph (source_hash TEXT, target_hash TEXT, relationship_type TEXT, similarity REAL);"
-    )
-    rows = [(1, "seed", "h1", "decision", ""), (2, "untyped note", "h2", None, "proj:x"),
-            (3, "tagged summary", "h3", None, "proj:x,session-summary"), (4, "typed summary", "h4", "session_summary", "")]
-    for mid, content, h, mtype, tags in rows:
-        conn.execute("INSERT INTO memories VALUES (?, ?, ?, ?, ?, '{}', NULL)", (mid, content, h, mtype, tags))
-        if mid > 1:
-            conn.execute("INSERT INTO memory_graph VALUES ('h1', ?, 'related', 0.9)", (h,))
-    shown = [r[0] for r in conn.execute(sql)]
-    conn.close()
-    assert shown == ["[general|src:?|imp:0.50|proj:?] untyped note"]
-
-
-def test_resurface_hits_carry_a_general_type(tmp_path):
-    import b12_long_session
-
-    db = tmp_path / "mem.db"
-    conn = sqlite3.connect(db)
-    conn.execute(
-        "CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, content_hash TEXT, memory_type TEXT,"
-        " metadata TEXT, created_at REAL, deleted_at REAL, valid_until TEXT)"
-    )
-    meta = json.dumps({"source_session": "session-abcd", "importance_score": 0.9})
-    conn.execute("INSERT INTO memories (id, content, content_hash, memory_type, metadata) VALUES (1, 'x', 'h1', NULL, ?)", (meta,))
-    conn.commit()
-    conn.close()
-    hits = b12_long_session.pick_resurface_ids(str(db), "session-abcdef-0001")
-    assert [h["memory_type"] for h in hits] == ["general"]
-
-
 def test_surfacing_context_labels_untyped_memories():
     import surfacing_engine
 

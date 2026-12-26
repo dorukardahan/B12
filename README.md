@@ -44,7 +44,7 @@ installs the venv, configures the MCP server, and deploys lifecycle hooks
 where the platform supports them.
 For a fresh install, plain `./install.sh` auto-promotes to full setup;
 use `--minimal` only when you want the legacy hooks without the venv or
-MCP server.
+MCP server; no memories are shown with a prompt then.
 
 **Jump to:** [Supported Platforms](#supported-platforms) · [Features](#features) · [Architecture](docs/architecture.md) · [Security](SECURITY.md) · [Comparison](docs/comparison.md) · [Releases](#releases)
 
@@ -68,9 +68,8 @@ Claude Code Session (full hook automation)
     │                             + content guardrails + version compat
     │                             + setup routing warnings
     │
-    ├── UserPromptSubmit ──────> Effective-stability decay-aware memory retrieval
-    │                             (FTS5 hybrid: 0.25×decay + 0.25×importance + 0.40×relevance + 0.10×strength;
-    │                              importance & reuse slow aging via eff_stability)
+    ├── UserPromptSubmit ──────> Memories that belong to the prompt, or nothing
+    │                             (they share a name with it and mean something similar)
     │
     ├── PreToolUse ────────────> Auto-inject scope tags on memory_store
     │                             (proj:<name>, user:<setup>)
@@ -130,6 +129,7 @@ the runner that produced it is [`benchmarks/locomo/run_full_matrix.sh`](benchmar
 - **Claude Code** or any supported AI coding assistant (see table below)
 - **jq** — used by hooks for JSON processing (`brew install jq` on macOS)
 - **sqlite3** — used for memory database operations (pre-installed on macOS)
+- **nc** with Unix sockets (`nc -U`) — used for the memories shown with a prompt (pre-installed on macOS; `netcat-openbsd` on Debian and Ubuntu)
 
 ## Supported Platforms
 
@@ -210,7 +210,7 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 - **Working Memory** — tracks active files and search patterns, restored after context compaction
 - **B12 pill notifications** — visible inline indicators when memories are stored or retrieved
 - **Proactive surfacing** — automatically injects relevant past memories when you open files or hit errors
-- **Long-session re-surface** — on every Nth UserPromptSubmit turn (default 20), re-injects a small batch of THIS session's early-captured high-importance memories so they don't fade out of the model's effective working window
+- **Prompt recall that stays on the topic** — with each prompt the hook shows up to three memories that share a name with it (a project, a person, a tool) and mean something similar, and nothing when none fits
 - **Token budget guardrails** — per-turn char-based cap (~800 tokens) + cumulative session cap (~80K tokens) with skip-event logging to `~/.B12/memory-logs/token-budget-skips.jsonl`
 - **Smart consolidation + operator cleanup** — merge groups and NLI contradiction checks; the read-only session-summary identity audit classifies bound, intentionally unbound, recoverable legacy, and ambiguous legacy rows without exposing content or session IDs; legacy dedupe remains dry-run by default and soft-deletes only with explicit `--execute`
 - **Export/import** — portable `.b12` format for backup, migration, or sharing memory snapshots
@@ -416,7 +416,7 @@ B12/
 │   ├── graph_enrich.py             #   Memory graph enrichment
 │   ├── consolidation_engine.py     #   Smart consolidation (dedup, merge, contradictions)
 │   ├── surfacing_engine.py         #   Proactive memory surfacing engine
-│   ├── b12_long_session.py         #   Q2 long-session re-surface (turn-counter + early-batch picker)
+│   ├── prompt_recall.py            #   Which memories belong to a prompt (UserPromptSubmit)
 │   ├── b12_token_budget.py         #   T1/T2/T3 token budget guardrails (per-turn cap + cumulative + dedup ledger)
 │   ├── b12_embed_quant_eval.py     #   S5 BGE-M3 quantization mini-bench (FP32 / Q8_0 / Q4_K_M)
 │   ├── migrate_embed_to_bge_m3.py  #   384→1024 dim migration with .bak snapshot + WAL-safe rollback
@@ -577,7 +577,7 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 
 **Session start** — the SessionStart hook loads your user profile, last session's summary, cross-project hints, and pre-fetches relevant memories from the database using FTS5 + tag queries. All of this is injected as `additionalContext`.
 
-**During conversation** — every user message triggers the retrieval hook, which extracts keywords, runs hybrid FTS5/vector search with effective-stability decay scoring, and injects the top results. The PreToolUse hook ensures every `memory_store` call has proper scope tags.
+**During conversation** — every user message triggers the retrieval hook. It shows memories that share a name with the message and mean something similar, and nothing when none fits; for anything else the assistant can call `memory_search`. The PreToolUse hook ensures every `memory_store` call has proper scope tags.
 
 **Daemon self-heal** — long-lived daemons detect when a package-manager upgrade removes their on-disk Python executable. MCP stops accepting new work, drains active requests, exits, and is restarted by launchd; embed exits after its current request and the retrieval hook starts a replacement on demand. `b12 health` reports any running daemon pinned to a missing or version-mismatched interpreter with the exact restart command.
 
