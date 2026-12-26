@@ -11,6 +11,7 @@ All notable changes to B12 are documented in this file.
 ### Fixed
 - In Claude Code the session summary, the handoff and the notes for a compaction contain what the user typed, also while the agent was working. The hooks looked for transcript lines of the type `human`, but Claude Code writes `user`, so every summary said "0 user messages". Tool results, notifications, loaded skills and messages of other agents, which have the same type, are left out, and so are the messages Claude Code writes in the name of the model, such as a reached limit.
 - A key the user pasted leaves no piece in the summary files. The text was cut to one line before it was scrubbed, and half a key was not recognised as one (Antigravity, Gemini).
+- The scrubber finds a password that is written in Markdown or JSON, such as ``Password: `...` `` or `"password": "..."`, also in the OpenCode plugin.
 - The hooks that extract statements run with the Python 3.9 of macOS. Without a newer `python3` in the PATH they stopped at the import and stored nothing, without a message.
 - After a compaction a session gets its own notes. With two sessions at work it could get those of the other one.
 - Searches are logged with their real number of results. The hook read a field Claude Code does not send, so every search counted as empty and each session began with the alarm "100% of searches return no results". Entries of the former version count as unknown.

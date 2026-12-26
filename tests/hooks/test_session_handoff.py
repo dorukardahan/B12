@@ -162,7 +162,8 @@ def test_a_long_note_stays_short(hooks_dir, hook_env, tmp_path):
 
 
 def test_messages_of_the_host_are_no_reply(hooks_dir, hook_env, tmp_path):
-    host = [{"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": t}]}} for t in ("No response requested.", "You have hit your session limit, it resets at 3pm.")]
+    host = [{"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You have hit your session limit, it resets at 3pm."}]}},
+            reply("No response requested. The helpers were already stopped.")]
     handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser.", **HUMAN), reply("The parser passes all tests."), *host,
                    reply("The connection to the server was lost.", isApiErrorMessage=True), reply("The helper read four files.", isSidechain=True))[0]
     assert handoff.endswith("**Last reply** (its opening): The parser passes all tests.")
@@ -173,7 +174,8 @@ KEY = "-----BEGIN " + "PRIVATE KEY-----\n" + "MC4CAQAwBQYDK2VwBCIEIFakeFakeFake"
 TOKEN = "gh" + "p_" + "a1B2c3D4e5" * 4
 
 
-@pytest.mark.parametrize("secret, piece", [(KEY, "FakeFake"), ("x " * 54 + TOKEN, "a1B2c3"), ("word " * 10 + "postgres" + "://admin:Sesame77Open@db.example.com/x", "Sesame")], ids=["key", "token", "password"])
+@pytest.mark.parametrize("secret, piece", [(KEY, "FakeFake"), ("x " * 54 + TOKEN, "a1B2c3"), ("word " * 10 + "postgres" + "://admin:Sesame77Open@db.example.com/x", "Sesame"),
+                                           ("pass" + "word: `Sesame77Open99xx`", "Sesame"), ("**Şifre:** Sesame77Open99xx", "Sesame")], ids=["key", "token", "address", "code", "bold"])
 def test_a_pasted_secret_leaves_no_piece(secret, piece, hooks_dir, hook_env, tmp_path):
     """The texts are cut to a line. A key without its last line looks like no key any more."""
     lines = [user(f"Use this for the server: {secret}", **HUMAN), task(1, f"Install {secret} there"), reply(f"I will use {secret} for the server.")]
@@ -247,6 +249,14 @@ MODULE = "The parser module is published and tagged with the new version."
     ("## Not done\n\nIn short:\n\n```\nparser\n```\n\nThe parser module is published.", "Not done: The parser module is published."),
     ("I looked again.\n\n## Places with the old name\n\n| place |\n\n**Clean places:** the start page.", "I looked again."),   # the table is not read
     ("The script works. These parts are still missing:\n\n```\nparser\n```\n\nThe store is published.", "The script works. These parts are still missing. The store is published."),
+    ("✅ Published:\n- `parser`\n\n⏳ **In progress**\n- Store migration\n\nNothing else changed.", "✅ Published: `parser`. ⏳ In progress: Store migration. Nothing else changed."),
+    ("Deployed to staging.\n\n⏳ **Production is NOT deployed yet.** It waits for your OK.", "Deployed to staging. ⏳ Production is NOT deployed yet. It waits for your OK."),
+    ("The state:\n\n- ⏸️ Docs paused\n- .env untouched\n- ❌ Logo missing", "The state: ⏸️ Docs paused; .env untouched; ❌ Logo missing"),
+    # ... also without an empty line before the next label, or with a paragraph under it
+    ("The release is out.\n\nPublished:\n- `parser`\n- `writer`\nNot published:\n- `store`\n- `docs`", "The release is out. Published: `parser`; `writer`. Not published: `store`; `docs`"),
+    ("- The parser works.\nThe writer is next.\n- A long entry that\n  goes on here.", "The parser works. The writer is next. A long entry that goes on here."),
+    ("The script works.\n\nNot done yet:\n\nThe store migration to the new server.", "The script works. Not done yet: The store migration to the new server."),
+    ("I need two decisions before I go on:\n\n1. Should the old table be dropped?\n2. Do you want the new index now or later?", "I need two decisions before I go on."),
     # Up to a question, whose options are no report
     ("The backup is ready. Which disk do you want?\n1. The internal disk\n2. The external disk", "The backup is ready."),
     ("Why did it fail? Because the disk was full.", "Why did it fail? Because the disk was full."),
@@ -265,7 +275,12 @@ def test_how_a_reply_opens(text, state):
     ("Karar senin: şimdi yayınlayayım mı? Önerim evet. İki dakika sürer.", "Karar senin: şimdi yayınlayayım mı?"),
     ("The package is ready. Did the first test run?\n\nIt has two parts.\n\n**Shall I publish it now?**", "Shall I publish it now?"),
     ("The report is ready.\n\n" + "It has many lines.\n\n" * 400 + "Shall I send it to the team today?", "Shall I send it to the team today?"),
-    # Answered at once, only quoted, or long ago
+    ("I need two decisions before I go on:\n\n1. Should the old table be dropped?\n2. Do you want the new index now or later?",
+     "I need two decisions before I go on: Should the old table be dropped? Do you want the new index now or later?"),
+    ("**Which disk do you want?**\n- Internal\n- External\n\nI would take the first.", "Which disk do you want?"),
+    # Answered at once, also below a question in bold, only quoted, or long ago
+    ("Yedek düzeldi.\n\n**Neden bozuldu?**\n\nDisk dolmuştu, eski yedekleri sildim.", ""),
+    ("**Do you have to do anything?** No.", ""), ("**Senin bir şey yapman gerekiyor mu?**\n\nHayır, hepsi hazır.", ""),
     ("The backup works again. Why did it fail? Because the disk was full.", ""),
     ("Paket yayında. Linux'ta çalışıyor mu? Evet, orada da denedim.", ""),
     ("- **Canlıda mı?** Hayır, son sürüm daha eski.\n- **Testler:** Geçti.", ""),
@@ -283,6 +298,11 @@ def test_the_question_a_reply_ends_with(text, question):
     ("TODO: rename the old folder before Friday.", ["TODO: rename the old folder before Friday."]),
     ("Sıradaki adım sunucuyu yeniden başlatmak.", ["Sıradaki adım sunucuyu yeniden başlatmak."]),
     ("All tests pass. Next step: tag the release and tell the team.", ["Next step: tag the release and tell the team."]),
+    ("Next steps:\n\nTag the release and tell the team.", ["Next steps: Tag the release and tell the team"]),
+    ("## Next steps\n\n### Today\n- Publish\n\n### Tomorrow\n- Write docs\n\n## Notes\n- It rains", ["Next steps: Publish; Write docs"]),
+    ("Yapılacaklar:\n\n**Bugün**\n- Sürümü yayınla\n\n**Yarın**\n- Belgeleri yaz", ["Yapılacaklar: Sürümü yayınla; Belgeleri yaz"]),
+    ("**Next steps:**\n- Tag the release once CI is done\n- Mark the ticket as completed\n- Verify nothing is broken", ["Next steps: Tag the release once CI is done; Mark the ticket as completed; Verify nothing is broken"]),
+    ("Açık kalanlar:\n- README yok\n- Linux testi yok", ["Açık kalanlar: README yok; Linux testi yok"]),
     # What is done is left out, entry by entry
     ("**Next steps:**\n- [x] Tag the release\n- ✅ Publish the package\n- [ ] Tell the team\n- Write the notes: done", ["Next steps: [ ] Tell the team"]),
     ("**Next steps:**\n- Fix the login that no longer works\n- Delete the rows that have none of the tags", ["Next steps: Fix the login that no longer works; Delete the rows that have none of the tags"]),
@@ -308,6 +328,6 @@ def test_reading_stays_quick_on_odd_text():
     for text in ("<command-name>x" * 20000, "<command-name>x</command-name>" + "<command-args>" * 20000, "<bash-input>" * 20000,
                  "<system-reminder>a</system-reminder>" * 9000, "<pasted_content" * 20000):
         sn.typed_text(user(text))
-    for text in ("We kept it because it works. " * 9000, "1. " * 60000, "- a:\n" * 20000, "## b\n" * 20000, "why? " * 20000, "**" * 60000, "Next step: go on. " * 9000):
+    for text in ("─" * 20000 + "x", "# a" + " " * 20000 + "b", "We kept it because it works. " * 9000, "1. " * 60000, "- a:\n" * 20000, "## b\n" * 20000, "why? " * 20000, "**" * 60000, "Next step: go on. " * 9000):
         sn.opening(text), sn.closing_question(text), sn.open_work(text)
     assert time.monotonic() - start < 15   # 1.5 s on a laptop, and hours when one of them is quadratic

@@ -567,8 +567,9 @@ if asked:
 
 # The last reply says how things stand. What an earlier one planned may be done by now.
 last_reply = scrub(last_reply)
-if opening(last_reply):
-    handoff_lines.append(f"**Last reply** (its opening): {opening(last_reply)}")
+stand = opening(last_reply)
+if stand:
+    handoff_lines.append(f"**Last reply** (its opening): {stand}")
 
 def days_before_the_end(when):
     try:
