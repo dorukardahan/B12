@@ -212,6 +212,12 @@ def test_only_statements_that_stand_alone(text, expected):
     assert [s for s, _, _ in sp.extract_statements(text, PATTERNS)] == expected
 
 
+@pytest.mark.parametrize("title", ["`★ Insight ─────────────────────────────────────`", "── Not ──────────", "═══════════════"])
+def test_a_line_drawn_around_a_title_ends_the_paragraph(title):
+    text = f"{title}\nWe keep SQLite because one machine needs no broker. The rest stays.\n`─────────────────`\nÇünkü bu yarım."
+    assert [s for s, *_ in sp.extract_statements(text, PATTERNS)] == ["We keep SQLite because one machine needs no broker."]
+
+
 def test_clip_leaves_no_piece_of_a_sentence():
     text = "We keep max. 3 copies of config.toml, because\nit is read often. " * 9
     assert not [n for n in range(len(text)) if sp.clip(text, n).replace(text[:63], "").strip()]
