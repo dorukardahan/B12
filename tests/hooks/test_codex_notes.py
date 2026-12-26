@@ -126,7 +126,7 @@ def test_the_notes_stand_before_what_may_be_cut(hooks_dir, hook_env, tmp_path):
 
 @pytest.mark.parametrize("hook", ["session-start", "pre-compact"])
 def test_a_broken_reader_leaves_a_trace(hook, hooks_dir, hook_env, tmp_path):
-    """The log of the Codex hooks never got a line: its name was set too late."""
+    """What failed inside the hook never reached its log: the name was set too late."""
     broken = tmp_path / "hooks"
     shutil.copytree(hooks_dir, broken, ignore=shutil.ignore_patterns("scripts"))
     (broken / "scripts").mkdir()
