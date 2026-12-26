@@ -609,6 +609,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.86.3 (2026-12-26)
+
+- A new session is told what you asked last, how the last session ended and what is really open. The false alarms about empty searches are gone, and a password in Markdown or JSON is redacted. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.86.2 (2026-12-26)
 
 - `memory_search` keeps its full results after many memories were hidden. See [CHANGELOG.md](CHANGELOG.md) for details.

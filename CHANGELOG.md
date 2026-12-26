@@ -2,7 +2,9 @@
 
 All notable changes to B12 are documented in this file.
 
-## [Unreleased]
+## [v11.86.3] — 2026-12-26
+
+A new session is told what the user asked last, how the last session ended and what is really open.
 
 ### Changed
 - The note a new session starts with (sprint handoff) says what the user asked last, how the last reply opens, what is open, and the question the session ended with. Open work now comes from the task list of the agent and from what the last reply names as open. Before, it came from common words such as "remaining", "kalan" and "sonra" in the last ten replies: on 117 real sessions 18% of those entries were open work, the others were finished or no work at all.
