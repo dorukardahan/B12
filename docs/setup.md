@@ -312,16 +312,15 @@ If you prefer manual setup, edit `~/.claude/settings.json` (or `~/.claude-<setup
 ### Step 7: Create user profile (optional but recommended)
 
 ```bash
-# Find your project memory directory
-# Claude Code uses: ~/.claude/projects/<project-hash>/memory/
+# The start hook reads ~/.B12/projects/<project-hash>/memory/user-profile.md,
 # where project-hash = CWD with / replaced by -
 # Example: /Users/you -> -Users-you
 
-mkdir -p ~/.claude/projects/-Users-$(whoami)/memory
-cp templates/user-profile.md ~/.claude/projects/-Users-$(whoami)/memory/user-profile.md
+mkdir -p ~/.B12/projects/-Users-$(whoami)/memory
+cp templates/user-profile.md ~/.B12/projects/-Users-$(whoami)/memory/user-profile.md
 ```
 
-Edit the profile with your actual preferences. Claude will also update it automatically as it learns about you.
+Edit the profile with your actual preferences. You maintain it; a preference that Claude learns becomes a memory with the tag `user:pref`.
 
 ### Step 8: Set up automated tasks (optional)
 
@@ -377,7 +376,7 @@ launchctl load ~/Library/LaunchAgents/com.b12.graph-enrich.plist
 ```bash
 # In a Claude Code session
 /mcp
-# Should show: B12 · connected (5 tools)
+# Should show: B12 · connected (13 tools)
 ```
 
 ### Check hooks
@@ -385,7 +384,7 @@ launchctl load ~/Library/LaunchAgents/com.b12.graph-enrich.plist
 ```bash
 # In a Claude Code session
 /hooks
-# Should show [User] tagged hooks for all 7 events
+# Should show [User] tagged hooks for all 13 events
 ```
 
 ### Check session summaries
@@ -565,10 +564,10 @@ Replace `/Users/yourname` with your actual home directory.
 | MCP tools (store/search/update/quality) | Automatic | Automatic |
 | Per-prompt memory retrieval | Automatic (hook) | None at prompt time: `SessionStart` primes context, then targeted model recall |
 | Session summary extraction | Automatic (`SessionEnd`) | Automatic (detached `SessionEnd`) |
-| Tag auto-injection | Automatic (hook) | Automatic (`PreToolUse`) |
+| Scope tags on `memory_store` | Added (hook) | Reminder when the project tag is missing (`PreToolUse`) |
 | Working context tracking | Automatic (hook) | Automatic turn hooks |
 
-The MCP tools share one implementation. Claude Code and Codex also automate lifecycle work, so Codex's `AGENTS.md` block and B12 skill keep the model out of that lifecycle: it does not call `memory_session_context` at startup or store a summary at the end, and it searches B12 only when the task needs cross-session history that is absent from the visible conversation and current files, or when the user explicitly asks to remember, correct, or forget something.
+The MCP tools share one implementation. Claude Code and Codex also automate lifecycle work, so the instructions keep the model out of that lifecycle: it does not call `memory_session_context` at startup or store a summary at the end. It searches B12 only when the task needs cross-session history that is absent from the visible conversation and current files, and stores without being asked when a decision, a correction or a lasting fact is settled that nothing else records. This policy is the same in every tool; its text is `config/memory-policy.md`.
 
 ### Codex lifecycle migration: legacy `notify` → `SessionEnd`
 
@@ -645,8 +644,8 @@ Each platform-specific flag performs the same minimal contract:
 | Memory store (MCP tool) | Automatic | Automatic | Automatic | Automatic |
 | Memory search (MCP tool) | Automatic | Automatic | Automatic | Automatic |
 | Pre-prompt retrieval (hook) | ✓ silent | ✗ (`UserPromptSubmit` only tracks `/goal`); `SessionStart` primes context, then targeted model recall | ✓ via `userPromptSubmit` hook | Model follows instructions |
-| Session-end summary extraction | ✓ silent | ✓ via detached `SessionEnd` hook | ✗ | ✗ |
-| Tag auto-injection on store | ✓ silent | ✓ via `PreToolUse` hook | ✓ | Model follows instructions |
+| Session-end summary extraction | ✓ silent | ✓ via detached `SessionEnd` hook | ✗ | OpenCode, Gemini, Antigravity, Continue and Grok ✓, the others ✗ |
+| Scope tags on `memory_store` | ✓ silent | Reminder via `PreToolUse` hook | Model follows instructions | OpenCode ✓, otherwise the model follows instructions |
 | Working-context tracking on tool use | ✓ silent | ✓ via `PostToolUse` hook | ✗ | ✗ |
 | `/mcp` verification | ✓ | ✓ | Cline panel | Host-specific UI |
 
@@ -658,8 +657,9 @@ moments.
 
 ### Shared database, shared state
 
-All platforms point at the same SQLite database at the path resolved by
-`B12_DATA_DIR` (default `~/.B12/sqlite_vec.db`). A memory stored from
+All platforms point at the same SQLite database, `mcp-memory/sqlite_vec.db`
+in the app-data folder of the platform (macOS: `~/Library/Application Support`,
+Linux: `~/.local/share`). A memory stored from
 Cursor surfaces in a Gemini search 30 seconds later; a session summary
 written by Claude Code's SessionEnd hook shows up in Codex's SessionStart
 context. The MCP server is single-instance — the first host that
@@ -691,6 +691,6 @@ custom client.
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | MCP server shows disconnected on a non-Claude-Code host | Host expanded `~` in path | Replace `~` with absolute path in that host's config |
-| Memories store but never retrieve | Host doesn't auto-call `memory_search` | Add the memory-instructions template to your host's system prompt |
+| Memories store but never retrieve | The task needs no older history (then nothing is searched), or the host has no B12 instructions | Name the earlier session or decision you mean; add the memory-instructions template to your host's system prompt |
 | Embed daemon not starting on Linux | `/tmp/b12-embed-$UID.sock` permission | Check `umask`; daemon writes with mode `0o600` |
 | Multiple hosts can't connect simultaneously | First host crashed leaving stale socket | `rm /tmp/b12-mcp-$UID.sock && rm /tmp/b12-embed-$UID.sock` and let next host re-spawn |

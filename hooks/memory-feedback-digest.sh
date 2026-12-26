@@ -162,7 +162,7 @@ if stores and len(stores) >= 3:
 if stores and len(stores) >= 3:
     proj_rate = stores_with_proj_tag / len(stores) * 100
     if proj_rate < 50:
-        alerts.append(f"Low project tagging: {proj_rate:.0f}% of stores have proj: tags. Always include proj:<name> tag.")
+        alerts.append(f"Low project tagging: {proj_rate:.0f}% of stores have proj: tags. Put a proj:<name> tag into metadata.tags.")
 
 # Alert: High empty search rate
 if searches and len(searches) >= 5:
@@ -170,21 +170,9 @@ if searches and len(searches) >= 5:
     if empty_rate > 40:
         alerts.append(f"High empty search rate: {empty_rate:.0f}% searches return no results. Try broader queries or check if memories exist.")
 
-# Alert: No quality checks
-if len(stores) >= 10 and len(quality_checks) == 0:
-    alerts.append("No memory_quality checks used. Run memory_quality periodically to maintain DB health.")
-
-# Alert: No updates
-if len(stores) >= 10 and len(updates) == 0:
-    alerts.append("No memory_update calls. Update existing memories instead of creating duplicates.")
-
 # Alert: High search refinement rate
 if len(session_search_counts) >= 5 and refinement_rate > 60:
     alerts.append(f"High search refinement rate: {refinement_rate:.0f}% of sessions refine queries. Consider improving memory content for common searches.")
-
-# Alert: Very low result counts
-if search_result_counts and avg_result_count < 1.5 and len(searches) >= 5:
-    alerts.append(f"Low average results per search ({avg_result_count:.1f}). Memory DB may need more entries.")
 
 # Alert: High retrieval latency
 if latencies and latency_p95 > 500:

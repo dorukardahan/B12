@@ -278,7 +278,7 @@ Start a new Claude Code session. Run `/mcp` — you should see `B12 · connected
 - `memory_delete` — soft-delete (or hard-delete with `hard=True`) a memory by content hash
 - `memory_forget` — privacy-focused forget (privatize / forget_session / hard_delete)
 - `memory_quality` — rate, get, or analyze memory quality
-- `memory_session_context` — get session start context (project memories, last summary, instructions)
+- `memory_session_context` — get the broad context of a project (memories, last summary, policy), when a task needs it
 - `memory_consolidate` — find near-duplicate memories (dry run by default); applies strict dedup only, merging is opt-in
 - `memory_refine` — surface refine candidates (low-quality or stale)
 - `memory_surface` — pull related memories from the graph
@@ -341,7 +341,7 @@ B12 works with any MCP-compatible coding assistant. The same MCP server and SQLi
 
 Each flag configures the platform's MCP config and injects B12 memory instructions into the platform's instruction file. Restart the platform and check its MCP status to verify.
 
-**Codex CLI specifics:** Codex's `SessionEnd` event owns summary extraction after the rollout is flushed; the adapter detaches immediately to stay inside Codex's teardown timeout. The other six registered hooks split the remaining lifecycle: `SessionStart` injects context (spillover-safe), `UserPromptSubmit` tracks `/goal` state, `Stop` captures turn-scoped progress, and `PreToolUse`/`PostToolUse`/`PreCompact` mirror their Claude Code counterparts. Re-running `./install.sh --codex` removes B12's legacy notify adapter while preserving any other notify argv, then reports B12 hooks that Codex's `/hooks` trust screen has explicitly disabled. Because the hooks own the session lifecycle, the B12 block in `~/.codex/AGENTS.md` and the Codex-specific B12 skill (installed to `~/.agents/skills/b12-memory`, the user skill root that both Codex CLI and the ChatGPT desktop app read; a `b12-memory` skill there that B12 did not write, or a B12 copy you edited, is left unchanged with a warning, so move it aside and re-run to install B12's) ask the model to search only for missing cross-session context or to handle an explicit remember, correct, or forget request, not for information already visible in the conversation.
+**Codex CLI specifics:** Codex's `SessionEnd` event owns summary extraction after the rollout is flushed; the adapter detaches immediately to stay inside Codex's teardown timeout. The other six registered hooks split the remaining lifecycle: `SessionStart` injects context (spillover-safe), `UserPromptSubmit` tracks `/goal` state, `Stop` captures turn-scoped progress, and `PreToolUse`/`PostToolUse`/`PreCompact` mirror their Claude Code counterparts. Re-running `./install.sh --codex` removes B12's legacy notify adapter while preserving any other notify argv, then reports B12 hooks that Codex's `/hooks` trust screen has explicitly disabled. Because the hooks own the session lifecycle, the B12 block in `~/.codex/AGENTS.md` and the Codex-specific B12 skill (installed to `~/.agents/skills/b12-memory`, the user skill root that both Codex CLI and the ChatGPT desktop app read; a `b12-memory` skill there that B12 did not write, or a B12 copy you edited, is left unchanged with a warning, so move it aside and re-run to install B12's) keep the model out of that lifecycle and state the same policy as every other tool (see [How Memory Works](#how-memory-works)): search only for missing cross-session context, store what is settled.
 
 ### 4. Optional — Automated tasks
 
@@ -382,7 +382,7 @@ B12/
 │   ├── memory-codex-session-end.sh #   Codex SessionEnd — detached summary extraction
 │   ├── memory-codex-prompt-submit.sh # Codex UserPromptSubmit — /goal lifecycle tracking
 │   ├── memory-codex-stop.sh        #   Codex Stop — turn-scoped goal progress only
-│   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — auto-inject scope tags (memory_store)
+│   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — reminder when a memory has no project tag
 │   ├── memory-codex-post-tool.sh   #   Codex PostToolUse — file-modification telemetry
 │   ├── memory-codex-pre-compact.sh #   Codex PreCompact — stage transcript summary
 │   ├── memory-proactive-surface.sh #   PostToolUse — proactive memory surfacing
@@ -449,6 +449,7 @@ B12/
 │   ├── mcp-b12-template.json       #   MCP server config for ~/.claude.json
 │   ├── settings-template.json      #   Hook config for settings.json
 │   ├── codex-config-template.toml  #   MCP server config for Codex config.toml
+│   ├── memory-policy.md            #   When to search and store; every text for an agent repeats it
 │   ├── codex-agents-template.md    #   B12 instructions for Codex AGENTS.md
 │   ├── codex-skills/b12-memory/    #   Codex-specific B12 skill (+ agents/openai.yaml)
 │   ├── gemini-*-template.*         #   Gemini CLI config + instructions
@@ -579,6 +580,8 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 
 **During conversation** — every user message triggers the retrieval hook. It shows memories that share a name with the message and mean something similar, and nothing when none fits; for anything else the assistant can call `memory_search`. The PreToolUse hook ensures every `memory_store` call has proper scope tags.
 
+**One policy in every tool** — the session-start text, the skills, the templates for each tool and the MCP server give the assistant the same rules, word for word from `config/memory-policy.md`. It treats the conversation and the project files as authoritative and searches only for history that is in neither. It stores without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact, one entry each, with reason and date. There is no search at the start and no summary at the end of a session.
+
 **Daemon self-heal** — long-lived daemons detect when a package-manager upgrade removes their on-disk Python executable. MCP stops accepting new work, drains active requests, exits, and is restarted by launchd; embed exits after its current request and the retrieval hook starts a replacement on demand. `b12 health` reports any running daemon pinned to a missing or version-mismatched interpreter with the exact restart command.
 
 **Session end** — the SessionEnd hook parses the full transcript, extracts decisions/errors/learnings/preferences using regex patterns (English + Turkish), generates embeddings in the background, and stores micro-memories with write-time dedup.
@@ -593,7 +596,7 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 | **B12 MCP Server** | Semantic search DB | Platform app-data `mcp-memory/sqlite_vec.db` (see note below) | Detailed learnings, decisions |
 | **Smart hooks** | Lifecycle automation | `~/.B12/hooks/` | Glue between all layers |
 | **Session summaries** | Per-project latest + history | `~/.B12/memory-summaries/` | Short-term continuity |
-| **User profile** | Persistent identity | `~/.claude/projects/*/memory/user-profile.md` | Personalization |
+| **User profile** | Persistent identity | `~/.B12/projects/*/memory/user-profile.md` | Personalization |
 | **Working Memory** | Conversation momentum | `~/.B12/memory-staging/working-memory.json` | Post-compaction recovery |
 
 > **Note:** The semantic SQLite DB is not controlled by `B12_DATA_DIR`; the MCP server uses the platform `mcp-memory/sqlite_vec.db` location (`~/Library/Application Support/mcp-memory/sqlite_vec.db` on macOS, `~/.local/share/mcp-memory/sqlite_vec.db` on Linux, `%USERPROFILE%/AppData/Local/mcp-memory/sqlite_vec.db` on Windows). `B12_DATA_DIR` controls summaries, staging, and logs.

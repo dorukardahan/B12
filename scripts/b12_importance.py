@@ -940,7 +940,7 @@ def _selftest() -> int:
         ("contact me at foo@example.com or +905551234567", IMPORTANCE_FACT, "fact-multi"),
         ("see https://github.com/dorukardahan/B12", IMPORTANCE_FACT, "fact-url"),
         ("remember this: never amend a merged commit", IMPORTANCE_MEMORABLE, "remember-en"),
-        ("lütfen not al: $0G launchı Mayıs", IMPORTANCE_MEMORABLE, "remember-tr"),
+        ("lütfen not al: yeni sürüm Mayıs'ta çıkıyor", IMPORTANCE_MEMORABLE, "remember-tr"),
         ("hatırla, geçen sefer aynı hatayı yapmıştık", IMPORTANCE_MEMORABLE, "remember-tr-2"),
         # ── Phase-2 signal cases (EN + TR) ──────────────────────────
         ("save this for later: the prod endpoint", IMPORTANCE_MEMORABLE, "cue-en"),
