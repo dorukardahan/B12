@@ -120,7 +120,7 @@ try:
             mtype = row["memory_type"] or "general"
             print(f"- {content} [type={mtype}]")
     else:
-        print("- (no project memories yet — write some with the memory_store MCP tool)")
+        print("- (no project memories yet)")
     cross = conn.execute(
         """
         SELECT content

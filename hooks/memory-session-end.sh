@@ -164,7 +164,7 @@ sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
                              CORRECTION_RE, INFRA_RE, CONTENT_RE,
-                             summary_filter)
+                             summary_filter, clip, extract_statements)
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -195,6 +195,10 @@ file_conventions = []
 corrections = []
 infra_items = []
 content_items = []
+
+BUCKETS = [(decisions, DECISION_RE), (errors_fixes, ERROR_RE), (preferences, PREFERENCE_RE), (learnings, LEARNING_RE),
+           (tool_prefs, TOOL_PREF_RE), (arch_decisions, ARCH_RE), (workflows, WORKFLOW_RE),
+           (file_conventions, FILE_CONV_RE), (infra_items, INFRA_RE), (content_items, CONTENT_RE)]
 
 host_version = ''
 
@@ -239,56 +243,16 @@ try:
                                     text = re.sub(r'<(?:antml:)?thinking>.*?</(?:antml:)?thinking>', '', text, flags=re.DOTALL).strip()
                                     if not text:
                                         continue
-                                    assistant_messages.append(text[:500])
-
-                                    # Pattern matching on full assistant text (scan up to 2000 chars)
-                                    scan_text = text[:2000]
+                                    # Pattern matching on the assistant text (the first 4000 chars)
+                                    scan_text = clip(text, 4000)
+                                    assistant_messages.append(scan_text)
 
                                     # Layer 0: Skip session summary recitations (v12.2)
                                     if summary_filter(scan_text):
                                         continue
 
-                                    if DECISION_RE.search(scan_text):
-                                        # Extract context around the match
-                                        m = DECISION_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        decisions.append(scan_text[start:start+250])
-                                    if ERROR_RE.search(scan_text):
-                                        m = ERROR_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        errors_fixes.append(scan_text[start:start+250])
-                                    if PREFERENCE_RE.search(scan_text):
-                                        m = PREFERENCE_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        preferences.append(scan_text[start:start+250])
-                                    if LEARNING_RE.search(scan_text):
-                                        m = LEARNING_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        learnings.append(scan_text[start:start+250])
-                                    if TOOL_PREF_RE.search(scan_text):
-                                        m = TOOL_PREF_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        tool_prefs.append(scan_text[start:start+250])
-                                    if ARCH_RE.search(scan_text):
-                                        m = ARCH_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        arch_decisions.append(scan_text[start:start+250])
-                                    if WORKFLOW_RE.search(scan_text):
-                                        m = WORKFLOW_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        workflows.append(scan_text[start:start+250])
-                                    if FILE_CONV_RE.search(scan_text):
-                                        m = FILE_CONV_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        file_conventions.append(scan_text[start:start+250])
-                                    if INFRA_RE.search(scan_text):
-                                        m = INFRA_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        infra_items.append(scan_text[start:start+250])
-                                    if CONTENT_RE.search(scan_text):
-                                        m = CONTENT_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        content_items.append(scan_text[start:start+250])
+                                    for bucket, regex in BUCKETS:
+                                        bucket += [c for c, _, _ in extract_statements(scan_text, [(regex, '', 0)], limit=1)]
 
                                 elif block.get('type') == 'tool_use':
                                     tool_name = block.get('name', '')
@@ -307,14 +271,9 @@ try:
                     text = content if isinstance(content, str) else ''
                     if isinstance(content, list):
                         text = ' '.join(b.get('text', '') for b in content if isinstance(b, dict))
-                    if text and PREFERENCE_RE.search(text[:1000]):
-                        m = PREFERENCE_RE.search(text[:1000])
-                        start = max(0, m.start() - 30)
-                        preferences.append(f"[user] {text[start:start+250]}")
-                    if text and CORRECTION_RE.search(text[:1000]):
-                        m = CORRECTION_RE.search(text[:1000])
-                        start = max(0, m.start() - 30)
-                        corrections.append(f"[user] {text[start:start+250]}")
+                    for bucket, regex in ((preferences, PREFERENCE_RE), (corrections, CORRECTION_RE)):
+                        bucket += [f"[user] {c}" for c, _, _ in
+                                   extract_statements(clip(text, 2000), [(regex, '', 0)], limit=1, min_words=3)]
 
             except (json.JSONDecodeError, KeyError, TypeError):
                 continue
@@ -346,8 +305,8 @@ def score_extraction(text, category):
                                                         'düzelttik', 'çözdük', 'giderdik', 'sebebi', 'nedeni'])
         if has_problem and has_resolution:
             score += 3
-        elif has_problem:
-            score += 0  # Problem without resolution = not useful
+        elif has_resolution:
+            score += 1  # "The root cause was X" stands on its own
 
     elif category == 'learning':
         if any(w in text_lower for w in ['turns out', 'gotcha', 'pitfall', 'caveat', 'important to note',
@@ -584,11 +543,11 @@ if user_messages:
 
 # Key outcomes
 if decisions:
-    exec_lines.append(f"  Decision: {decisions[0][:120]}")
+    exec_lines.append(f"  Decision: {decisions[0]}")
 if errors_fixes:
-    exec_lines.append(f"  Fixed: {errors_fixes[0][:120]}")
+    exec_lines.append(f"  Fixed: {errors_fixes[0]}")
 if learnings:
-    exec_lines.append(f"  Learned: {learnings[0][:120]}")
+    exec_lines.append(f"  Learned: {learnings[0]}")
 
 # Files (count only)
 if files_modified:
@@ -617,19 +576,15 @@ if user_messages:
 # Completed work
 completed_parts = []
 if files_modified:
-    completed_parts.append(f"{len(files_modified)} files modified")
-if decisions[:2]:
-    for d in decisions[:2]:
-        completed_parts.append(d[:120])
+    completed_parts.append(f"{len(files_modified)} files modified.")
+completed_parts += decisions[:2]
 if completed_parts:
-    handoff_lines.append(f"**Completed**: {'; '.join(completed_parts)}")
+    handoff_lines.append(f"**Completed**: {' '.join(completed_parts)}")
 
 # Pending items (scan assistant messages for NEXT_STEP patterns)
 pending = []
 for msg in assistant_messages[-10:]:
-    m = NEXT_STEP_RE.search(msg)
-    if m:
-        pending.append(m.group(1).strip()[:120])
+    pending += [c for c, _, _ in extract_statements(msg, [(NEXT_STEP_RE, 'next_step', 0)], limit=1)]
 if pending:
     seen_p = set()
     handoff_lines.append("**Pending**:")
@@ -641,11 +596,12 @@ if pending:
 # Blockers (errors without resolution)
 blockers = []
 for e in errors_fixes:
-    e_lower = e.lower()
+    near = next((m[max(0, m.find(e) - 50):m.find(e) + len(e) + 100] for m in assistant_messages if e in m), e)
+    e_lower = near.lower()   # the fix may stand in the next sentence
     has_fix = any(w in e_lower for w in ['fixed', 'resolved', 'solved', 'workaround',
                                           'düzelttik', 'çözdük', 'giderdik'])
     if not has_fix:
-        blockers.append(e[:120])
+        blockers.append(e)
 if blockers:
     handoff_lines.append("**Blockers**:")
     for b in blockers[:3]:
@@ -889,9 +845,7 @@ try:
     # richness-based level (1.0-2.0) is the summary's DELIBERATE, context-assigned
     # importance, so it is preserved for non-secret summaries — finalize_importance's
     # content heuristic / type floor are intentionally NOT applied here: they would
-    # override the context level and, being fractional, could drop it below the
-    # un-normalized downstream filters that read importance_score raw (e.g.
-    # b12_long_session's >= 0.7/0.8). Same lesson as PreCompact.
+    # override the context level. Same lesson as PreCompact.
     try:
         import b12_importance as _b12imp
         if _b12imp.is_secret(content):

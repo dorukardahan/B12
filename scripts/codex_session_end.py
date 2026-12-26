@@ -35,7 +35,7 @@ from transcript_adapter import (
 from shared_patterns import (
     DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
     IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
-    TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, CORRECTION_RE,
+    TOOL_PREF_RE, CORRECTION_RE, clip, extract_statements,
 )
 
 
@@ -204,9 +204,7 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
     # caller's deliberate per-category importance (0.6-0.8 fractional micro-memories
     # / 1.0-2.0 level macro-verbs) is preserved otherwise — finalize's type floor /
     # content heuristic are NOT applied here: they would override the context-
-    # assigned value and, being fractional, could drop a level value below the
-    # un-normalized downstream filters that read importance_score raw
-    # (b12_long_session >= 0.7/0.8).
+    # assigned value.
     try:
         import b12_importance as _b12imp
         if _b12imp.is_secret(content):
@@ -463,17 +461,11 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
     blockers = []
 
     for text in assistant_texts:
-        snippet = _scrub_text(text[:500])
-        if DECISION_RE.search(snippet) or IMPLICIT_DECISION_RE.search(snippet):
-            decisions.append(snippet[:200])
-        if ERROR_RE.search(snippet) or CORRECTION_RE.search(snippet):
-            errors.append(snippet[:200])
-        if LEARNING_RE.search(snippet) or REASON_RE.search(snippet):
-            learnings.append(snippet[:200])
-        if PREFERENCE_RE.search(snippet) or TOOL_PREF_RE.search(snippet):
-            preferences.append(snippet[:200])
-        if BLOCKER_RE.search(snippet):
-            blockers.append(snippet[:200])
+        snippet = _scrub_text(clip(text, 4000))
+        for bucket, regexes in ((decisions, (DECISION_RE, IMPLICIT_DECISION_RE)), (errors, (ERROR_RE, CORRECTION_RE)),
+                                (learnings, (LEARNING_RE, REASON_RE)), (preferences, (PREFERENCE_RE, TOOL_PREF_RE)),
+                                (blockers, (BLOCKER_RE,))):
+            bucket += [s for s, _, _ in extract_statements(snippet, [(r, "", 0) for r in regexes], limit=1)]
 
     # Build session summary
     summary_lines = []

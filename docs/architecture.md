@@ -53,16 +53,15 @@ Session lifecycle:
        |                                + cross-project hints
        |                                + feedback alerts
        v
-[UserPromptSubmit] ─── every prompt ──> Extract keywords
-       |                                 FTS5 hybrid retrieval
-       |                                 Effective-stability combined scoring
-       |                                 Strength boost top results
+[UserPromptSubmit] ─── every prompt ──> Memories that share a name with the
+       |                                 prompt and mean something similar,
+       |                                 or nothing
        v
 [PreToolUse] ─── memory_store ────────> Auto-inject scope tags
        |                                 (proj:<name>, user:<setup>)
        v
 [Claude works] ─── uses memory MCP ──> Stores/retrieves silently
-       |            tools as needed      Updates user-profile.md
+       |            tools as needed
        v
 [PostToolUse] ─── memory tools ───────> Log usage patterns (feedback)
        |       ─── file tools ────────> Track active/modified files
@@ -94,9 +93,9 @@ Per-project markdown files that bridge between sessions:
 ### Layer 5: User profile (persistent identity)
 
 A markdown file in the project memory directory:
-- `~/.claude/projects/<project-hash>/memory/user-profile.md`
+- `~/.B12/projects/<project-hash>/memory/user-profile.md`
 - Contains: communication style, preferences, work context, learned patterns
-- Claude updates it proactively when learning new preferences
+- You maintain it; a preference that Claude learns becomes a memory with the tag `user:pref`
 - Loaded by SessionStart if updated within last 7 days (lazy loading)
 - Best for: Personal context that makes Claude feel like a consistent collaborator
 
@@ -123,7 +122,7 @@ On `startup` or `resume`:
 4. Loads cross-project topic hints from consolidation index
 5. Loads feedback digest alerts (if recent)
 6. Pre-fetches project-relevant + universal memories via FTS5 + tag queries
-7. Combines everything with scope-aware behavioral instructions
+7. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
 8. Outputs as `additionalContext` JSON
 
 On `compact`:
@@ -139,35 +138,25 @@ On `compact`:
 - waits up to 120 s for the daemon to answer a `health` request (a leftover socket file is not enough), and does not touch the stamp if it never does
 - embeds at most 200 rows in at most 60 s, ten per daemon call, and stores a vector only if the row still has the content that was embedded
 
-### UserPromptSubmit hook (v2)
+### UserPromptSubmit hook (v7)
 
-**Purpose**: Proactively retrieve relevant memories before Claude processes each user message.
+**Purpose**: show Claude the memories that belong to the prompt before it answers, and nothing when none does.
 
-Process:
-1. Skip slash commands (pattern: `/word`) and host notifications (a prompt that starts with `<task-notification>`, which Claude Code sends when a background task finishes; it is not the user's words)
-2. Extract keywords from user prompt (stop-word removal, 12-word limit)
-3. Build FTS5 query with OR operators
-4. Run hybrid scoring: `0.25×decay + 0.25×importance + 0.40×relevance + 0.10×strength_score`
-   where `decay = max(1/(1 + age_days/(9·eff_stability)), 0.01)`, `eff_stability = strength × (1 + 4×importance)`, and `strength_score = min(strength/5, 1)`
-5. Boost strength of top 3 results (+0.2, max 5.0) via CTE-aligned UPDATE
-6. **Q2 long-session re-surface** (every Nth turn, default 20): asks
-   `scripts/b12_long_session.py` for a small batch of THIS session's
-   early-captured high-importance memories so they don't fade out of
-   the model's effective working window
-7. **T1 per-turn token cap** (~800 token chars-proxy) trims context
-   tail before injection; survived memory rows are counted via either
-   the Q4 4-field `|src:` anchor or, when Q4 reformat fell back to
-   legacy `[type] preview` rows, an awk pattern that excludes the
-   known header tokens (`directive`, `Note`, `long-session`, `trimmed`)
-8. **T2 cumulative cap** (~80K token chars-proxy per session): logs
-   skip events to `memory-logs/token-budget-skips.jsonl` and exits
-   without inject when crossing the ceiling
-9. **T3 dedup ledger** (`session-dedup-<sid>.txt`): only writes IDs
-   AFTER T1/T2 accept the inject, so re-surface IDs that the model
-   never saw won't suppress later turns
-10. Return results as `additionalContext`
+The hook asks the embed daemon one question (op `prompt_recall`, `scripts/prompt_recall.py`):
 
-**SQL injection protection**: All keywords stripped of `'"();{}` characters before SQL interpolation.
+1. **Names.** A word of the prompt counts as a name of a memory when most memories do not have it and this memory writes it like a name: with a capital letter inside a sentence, with digits, as code, or joined by `-`, `_`, `.` or `/`. Words are compared without accents and by their first five letters, so `izmirdeki` finds `İzmir`. A rare name (in at most 3% of the memories) is looked up in all of them, a more common one (at most 20%, or 100 memories) only among the 300 nearest to the prompt.
+2. **Meaning.** The score is the cosine between the memory and the sentences of the prompt that carry a name. It gets a little more for a memory stored with `memory_store`, for the same project and for a rare name, and a little less with age and in a prompt with many names. It has to reach 0.62.
+3. **Left out**: session summaries, progress notes, expired rows, raw tool failures, half sentences from older automatic captures, copies that read the same or were cut off, and what this session has seen already.
+
+At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 86%, and a memory that was needed is found about as often as before.
+
+Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), reads only the first and last 1,500 characters of a long one, and waits at most one second for the daemon. Further limits:
+
+- **T1 per-turn cap** (~800 tokens, header included): only whole memories, as many as fit
+- **T2 cumulative cap** (~80K tokens per session): logs to `memory-logs/token-budget-skips.jsonl` and shows nothing more
+- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory, or a copy that reads the same, is shown once per session
+
+Every lookup is logged as `hook_retrieval` in `memory-logs/feedback.jsonl`. Shown memories get an FSRS review in the background, and a warning when a `contradicts` edge leads to another memory.
 
 ### PreToolUse hook (v1)
 
@@ -177,7 +166,7 @@ Process:
 1. Intercepts `mcp__B12__memory_store` calls
 2. Derives project name from CWD
 3. Detects setup context (personal/work)
-4. Injects `proj:<name>` and `user:<setup>` tags if missing
+4. Puts all tags into `metadata.tags`, the only place where the server reads them, and adds `proj:<name>` and `user:<setup>` if missing
 5. Returns modified tool input
 
 ### PreCompact hook (v2)
@@ -186,7 +175,7 @@ Process:
 
 Process:
 1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions)
-2. Categorizes content by priority (errors > decisions > preferences > general)
+2. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), and ranks it by category (decisions > errors > learnings, preferences > general)
 3. Extracts within token budget (~8000 chars)
 4. Writes structured summary to `memory-staging/precompact-{session_id}.txt`
 5. Cleans up staging files older than 2 hours
@@ -200,7 +189,7 @@ Process:
 
 Process:
 1. Parses the transcript JSONL file
-2. Extracts structured categories: decisions, errors/fixes, learnings, preferences
+2. Extracts structured categories in whole sentences: decisions, errors/fixes, learnings, preferences
 3. Scores items by category-specific heuristics
 4. Writes to `{project}-latest.md` (overwritten each session)
 5. Appends to `{project}-history.md` (rolling, separated by `<!-- SESSION_BREAK -->`)
@@ -257,7 +246,17 @@ split by `memory_type`, and excludes secret-suppressed rows; full design in
 
 **Feedback hook** (v3): Logs every memory store/search/update/quality call to `feedback.jsonl`. Tracks: action, query text, result count, session sequence number, scope compliance. Used by the weekly feedback digest.
 
-**Checkpoint hook**: every 15 tool calls or 10 minutes, scans the written file content and the tool result (first 3,000 characters) with the shared prose patterns and stores the matches. The shell command, search pattern and file path are not scanned, and a match that `shared_patterns.looks_like_code()` flags (shell plumbing such as `2>&1 | tail`, several CLI flags, brace or quote runs, fewer than four words) is dropped. The reasoning pattern does not match inside a word or a flag, so `--since 2026-07-16` is not a reason. Before this, command pieces such as `since 2026-07-16 --full 2>&1 | tail -8` made up 11% of the active memories on one install.
+<a id="whole-statements"></a>**Whole statements** (`shared_patterns.extract_statements()`): the capture patterns match on a word such as "because", "since", "yerine" or "çünkü". A match therefore begins wherever that word stands, and the hooks used to store the match itself or a fixed window around it: on a sample of real sessions 91% of the captures were half sentences. Now a pattern only picks a sentence.
+
+- Code blocks, tables, quoted lines and front matter are skipped, and the lines of a paragraph are joined.
+- A sentence counts when it starts and ends like one and leaves no quote or bracket open. At the edge of a paragraph or list item it may also start in lower case (`npm`, `iOS`) or lack the period, unless a code block touches it there.
+- A sentence that points at the one before it ("This ...", "Bu yüzden ...") is stored together with it, or not at all when nothing stands before it. A heading or a line that ends in a colon is stored with the list under it when the whole list fits.
+- Questions, the agent's next steps ("I'll ...", "Şimdi ...") and statements over 450 characters are left out.
+- The `Stop` and `SubagentStop` hooks fill their few slots from the end of the reply, where the conclusion stands.
+
+The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, `codex_session_end.py` and the Grok hooks all use it. Not covered: the OpenCode plugin has its own TypeScript extraction and still stores the match, and the rows for changed rule files, goals and failed tools are raw excerpts of a fixed length.
+
+**Checkpoint hook**: every 15 tool calls or 10 minutes, scans the first 4,000 characters of written prose (`.md`, `.txt` and similar, not code files) and of a `tool_result` field when the host sends one, and stores the statements that match the shared patterns. The shell command, search pattern and file path are not scanned, and a statement that `shared_patterns.looks_like_code()` flags (shell plumbing such as `2>&1 | tail`, several CLI flags, brace or quote runs, fewer than four words) is dropped. The reasoning pattern does not match inside a word or a flag, so `--since 2026-07-16` is not a reason. Before this, command pieces such as `since 2026-07-16 --full 2>&1 | tail -8` made up 11% of the active memories on one install.
 
 **Working Context hook** (v1): Fires on Read/Edit/Write/Glob/Grep. Extracts the file path or search pattern. Persists to `working-memory.json` with atomic writes (tmp + rename). Tracks session ID to reset on session change.
 
@@ -283,16 +282,15 @@ The database has three FTS5 virtual tables:
 - **`memory_fts_stemmed`** (B12, v11.7): `porter unicode61` tokenizer, synced via 4 triggers. Enables morphological matching — "running" matches "run", "configured" matches "config". Activated via `--stemmed` flag in `memory_search`
 - **`memory_content_fts`** (legacy, originally from mcp-memory-service v10.13.0): `trigram` tokenizer, synced via 3 triggers. Kept for backward compatibility
 
-B12 hook search combines:
+`memory_search` combines:
 
 - **BM25 keyword score** (FTS5 rank via `memory_fts`): Fast exact-match and phrase search
 - **Vector cosine similarity** (sqlite-vec): Semantic meaning match
 - **Combined scoring**: `0.25 * decay + 0.25 * importance + 0.40 * relevance + 0.10 * strength_score`
-- **Relevance source**: FTS5 BM25 keyword score, with parallel semantic search (cosine similarity) when the embed daemon is available
 
 The hybrid approach handles both precise technical queries ("FTS5 trigger") and semantic queries ("how to search memories").
 
-B12 hooks are fully independent of the MCP server's search implementation — they query the database directly. This decoupling means upstream upgrades no longer break B12 functionality.
+The hooks do not go through the MCP server: they query the database directly, and the prompt hook asks the embed daemon (see "UserPromptSubmit hook").
 
 ## Write-time semantic merge
 
@@ -316,14 +314,14 @@ This prevents the "thousand similar memories" problem that accumulates over mont
 | **preference** | `user:pref` | User preferences (always global) |
 | **setup** | `user:<setup>` | Team/workflow specific to a particular setup |
 
-The PreToolUse tag enforcement hook automatically injects `proj:` and `user:` tags on every `memory_store` call. The retrieval hook defaults to filtering by `proj:<current>` and widens scope when results are sparse.
+The PreToolUse tag enforcement hook automatically injects `proj:` and `user:` tags on every `memory_store` call. The retrieval hook gives memories of the current project a small advantage.
 
 ## Security
 
 ### SQL injection protection
 
 Hooks that interpolate user input into SQLite queries apply character-level sanitization. The MCP server (`b12_mcp_server.py`) uses parameterized queries exclusively. Coverage details:
-- **Keywords** (retrieval): Strip `'"();{}` characters
+- **Prompts** (UserPromptSubmit): go to the embed daemon as JSON, which uses parameterized queries
 - **Hash prefixes** (browse): Allow only hex characters `[a-fA-F0-9]`
 - **Project names** (pre-fetch, browse): Allow only `[a-zA-Z0-9_-]`
 
