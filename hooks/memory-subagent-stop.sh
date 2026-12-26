@@ -62,7 +62,7 @@ sys.path.insert(0, scripts_dir)
 try:
     from shared_patterns import (
         DECISION_RE, ERROR_RE, LEARNING_RE, REASON_RE, BLOCKER_RE,
-        content_hash, summary_filter,
+        content_hash, summary_filter, extract_statements,
     )
 except ImportError:
     sys.exit(0)
@@ -73,16 +73,9 @@ except ImportError:
 if summary_filter(response_text):
     sys.exit(0)
 
-# Keep the tail — subagents almost always put findings / conclusions
-# at the end. 6 KB is enough to capture the wrap-up without bloating.
-text = response_text[-6000:]
-
 # Subagent type prefix lets future retrieval distinguish "Explore
 # said X" from "general-purpose said X" without re-running the agent.
 prefix = f"[subagent:{agent_type or 'unknown'}] "
-
-candidates = []
-seen_hashes = set()
 
 # Tighter selection than turn-end — subagents emit lots of text but
 # only the decision-shaped sentences are worth a memory slot.
@@ -94,27 +87,10 @@ PATTERNS = [
     (BLOCKER_RE,   "blocker",    8),
 ]
 
-for regex, category, score in PATTERNS:
-    for m in regex.finditer(text):
-        snippet = m.group(0).strip()
-        if len(snippet) < 30 or len(snippet) > 500:
-            continue
-        marked = (prefix + snippet)[:500]
-        h = content_hash(marked)
-        if h in seen_hashes:
-            continue
-        seen_hashes.add(h)
-        candidates.append({
-            "content": marked,
-            "category": category,
-            "score": score,
-            "hash": h,
-            "source": f"subagent_stop:{agent_type or 'unknown'}",
-        })
-        if len(candidates) >= 4:
-            break
-    if len(candidates) >= 4:
-        break
+# The latest first: a subagent puts its findings at the end.
+candidates = [{"content": prefix + text_, "category": category, "score": score, "hash": content_hash(prefix + text_),
+               "source": f"subagent_stop:{agent_type or 'unknown'}"}
+              for text_, category, score in extract_statements(response_text, PATTERNS, limit=4, latest=True)]
 
 if not candidates:
     sys.exit(0)

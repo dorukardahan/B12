@@ -70,11 +70,11 @@ def main():
                     else:
                         text = str(content)
                     if text.strip():
-                        user_messages.append(text.strip()[:400])
+                        user_messages.append(text.strip())
                 elif etype == "assistant":
                     content = entry.get("content", "")
                     if isinstance(content, str) and len(content.strip()) > 40:
-                        assistant_messages.append(content.strip()[:1000])
+                        assistant_messages.append(content.strip())
     except Exception:
         sys.exit(0)
 
