@@ -2,6 +2,11 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Added
+- B12 runs with version 2 of the MCP Python SDK as well as with version 1, on its own and through the shared daemon. CI starts both.
+
 ## [v11.86.4] — 2026-12-26
 
 After a compaction a session gets its own notes back, and they hold what still holds then.
