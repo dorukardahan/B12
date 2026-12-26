@@ -608,6 +608,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.86.1 (2026-12-26)
+
+- The raw output of failed commands is no longer stored as a memory. The first sentence under a drawn title line is captured. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.86.0 (2026-12-26)
 
 - The prompt hook shows only memories that belong to the prompt, and nothing when none does. It needs the embed daemon now.
@@ -749,7 +753,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full notes.
 - **`PostToolUseFailure` hook** (`memory-tool-failure.sh`) — records
   failed tool calls (Bash, Edit, Write, WebFetch, MCP) as high-importance
   error memories. Skips noise sources (Read / Glob / Grep failures).
-  Removed after v11.86.0: raw command output is not a memory.
+  Removed in v11.86.1: raw command output is not a memory.
 
 ### v11.7 (2026-03-03) — Tier 3: Stemming, Health Report, Gemini Hooks, MCP Resources
 

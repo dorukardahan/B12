@@ -2,10 +2,12 @@
 
 All notable changes to B12 are documented in this file.
 
-## [Unreleased]
+## [v11.86.1] — 2026-12-26
+
+The raw output of failed commands is no longer stored as a memory.
 
 ### Removed
-- The raw output of failed commands is no longer stored as a memory (`memory-tool-failure.sh`, event `PostToolUseFailure`). On one store it made up two thirds of what the checkpoint hook wrote in ten days, and the prompt hook left it out anyway. The reply that explains a failure is still captured, as a whole statement. Run `./install.sh --all` to unregister the hook; until then the checkpoint hook skips what it leaves in the buffer.
+- The hook that stored the output of every failed command (`memory-tool-failure.sh`, event `PostToolUseFailure`). The output says that something failed, not why, and on one store it made up two thirds of what the checkpoint hook wrote in ten days. The reply that explains a failure is still captured, as a whole statement. Run `./install.sh --all` to unregister the hook; until then the checkpoint hook skips what it leaves in the buffer. Rows that are already stored are not touched.
 
 ### Fixed
 - The first sentence under a drawn title line, such as `★ Insight ─────`, is captured like the others. The line was taken for its beginning, and the sentence was dropped.
