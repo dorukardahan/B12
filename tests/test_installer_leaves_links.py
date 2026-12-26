@@ -81,16 +81,9 @@ def _run(home: Path, call: str, first: str = "", **env: str) -> str:
         f'SCRIPT_DIR="${{CHECKOUT:-{ROOT}}}"; SCRIPT_SOURCE="{ROOT}/scripts"; SCRIPT_DEST="$SCRIPT_SOURCE"; HOOK_SOURCE="{ROOT}/hooks"',
         f'HOOK_DEST="$HOME/.B12/hooks"; VENV_PYTHON="{sys.executable}"; mkdir -p "$HOOK_DEST"',
         *map(_function, [*helpers, call.split()[0]]), first, call, 'echo "links left alone: $B12_LINKS_LEFT"'])
-    path = os.pathsep.join([str(home / "bin"), os.path.dirname(sys.executable), "/usr/bin", "/bin"])
+    path = os.pathsep.join([os.path.dirname(sys.executable), "/usr/bin", "/bin"])
     r = subprocess.run(["bash", "-c", script], env={"HOME": str(home), "PATH": path, **env}, capture_output=True, text=True, timeout=60)
     return r.stdout + r.stderr
-
-
-def _tools(home: Path, **bodies: str) -> None:
-    (home / "bin").mkdir()
-    for name, body in bodies.items():
-        (home / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
-        (home / "bin" / name).chmod(0o755)
 
 
 def _files(folder: Path) -> dict[str, str]:
@@ -170,8 +163,7 @@ def test_a_skill_link_to_the_checkout_does_not_stop_the_installer(tmp_path):
 def test_a_linked_launchd_job_is_left_alone(tmp_path):
     before = f"<key>Label</key>\n<string>com.b12.backup</string>\n<string>{tmp_path / 'home'}/.claude/hooks/x.sh</string>\n"
     home, shared = _linked(tmp_path, "Library/LaunchAgents/com.b12.backup.plist", before)
-    _tools(home, uname="echo Darwin")
-    out = _run(home, "update_launchd_plists", first="set -e")
+    out = _run(home, "update_launchd_plists", first="set -e; uname() { echo Darwin; }")
     assert shared.read_text() == before and "links left alone: 1" in out, out
 
 
@@ -206,7 +198,7 @@ def test_a_followed_antigravity_config_stays_a_link(tmp_path):
 
 def test_a_linked_daemon_job_is_restarted_but_not_rewritten(tmp_path):
     home, shared = _linked(tmp_path, "Library/LaunchAgents/com.b12.mcp.daemon.plist", "mine\n")
-    _tools(home, uname="echo Darwin", sleep=":", launchctl='echo "$*" >> "$HOME/calls"; echo com.b12.mcp.daemon')
-    out = _run(home, "install_mcp_daemon", first="unset -f launchctl", B12_MCP_DAEMON_SOCK=str(tmp_path / "none.sock"))
+    out = _run(home, "install_mcp_daemon", B12_MCP_DAEMON_SOCK=str(tmp_path / "none.sock"), first=
+               'uname() { echo Darwin; }; sleep() { :; }; launchctl() { echo "$*" >> "$HOME/calls"; echo com.b12.mcp.daemon; }')
     assert shared.read_text() == "mine\n" and "links left alone: 1" in out, out
     assert [line.split()[0] for line in (home / "calls").read_text().splitlines()] == ["list", "unload", "load"]
