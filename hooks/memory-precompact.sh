@@ -37,7 +37,18 @@ import sys, json, os, re
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-                             summary_filter, clip, extract_statements, leading_sentences, typed_text)
+                             summary_filter, clip, extract_statements, leading_sentences, reply_blocks, typed_text)
+try:
+    from b12_pii_scrubber import scrub as _pii_scrub
+except ImportError:
+    def _pii_scrub(text):
+        return text
+
+
+def scrub(text):
+    """Without secrets, and without half an emoji that no file can hold."""
+    return _pii_scrub(text.encode('utf-8', 'replace').decode('utf-8'))
+
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -80,38 +91,32 @@ try:
             continue
         try:
             obj = json.loads(line)
-            msg_type = obj.get('type', '')
-
-            typed = typed_text(obj)
+            typed = scrub(typed_text(obj))
             if typed:
                 user_messages.append(' '.join(typed.split())[:300])
 
-            elif msg_type == 'assistant':
-                content = obj.get('message', {}).get('content', [])
-                if isinstance(content, list):
-                    for block in content:
-                        if isinstance(block, dict):
-                            if block.get('type') == 'text' and block.get('text', '').strip():
-                                text = block['text']
+            for block in reply_blocks(obj):
+                if block.get('type') == 'text' and block.get('text', '').strip():
+                    text = block['text']
 
-                                # Layer 0: Skip session summary recitations (v12.2)
-                                if summary_filter(text[:2000]):
-                                    continue
+                    # Layer 0: Skip session summary recitations (v12.2)
+                    if summary_filter(text[:2000]):
+                        continue
 
-                                # The strongest matching statement, else the sentences the text opens with.
-                                # These lines are read after the compaction, the best go to the store.
-                                best = extract_statements(clip(text, 4000), PATTERNS, limit=1)
-                                if best:
-                                    scored_items.append((best[0][2], best[0][1], best[0][0]))
-                                elif len(text) > 100 and leading_sentences(text, 200):
-                                    scored_items.append((PRIORITY_WEIGHTS['general_work'], 'general', leading_sentences(text, 200)))
+                    # The strongest matching statement, else the sentences the text opens with.
+                    # These lines are read after the compaction, the best go to the store.
+                    best = extract_statements(clip(text, 4000), PATTERNS, limit=1)
+                    if best:
+                        scored_items.append((best[0][2], best[0][1], best[0][0]))
+                    elif len(text) > 100 and leading_sentences(text, 200):
+                        scored_items.append((PRIORITY_WEIGHTS['general_work'], 'general', leading_sentences(text, 200)))
 
-                            elif block.get('type') == 'tool_use':
-                                inp = block.get('input', {})
-                                name = block.get('name', '')
-                                if name in ('Edit', 'Write') and 'file_path' in inp:
-                                    files_modified.add(inp['file_path'])
-        except (json.JSONDecodeError, KeyError, TypeError):
+                elif block.get('type') == 'tool_use':
+                    inp = block.get('input', {})
+                    name = block.get('name', '')
+                    if name in ('Edit', 'Write') and 'file_path' in inp:
+                        files_modified.add(inp['file_path'])
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
             continue
 except Exception as e:
     import traceback
@@ -169,11 +174,7 @@ summary = '\n'.join(lines)
 # Scrub secrets BEFORE the staging file persists them — precompact-*.txt is
 # re-injected on the next SessionStart(compact), so a raw pasted secret here
 # would otherwise resurface in context. (scripts/ already on sys.path above.)
-try:
-    from b12_pii_scrubber import scrub as _pii_scrub
-    summary = _pii_scrub(summary)
-except ImportError:
-    pass
+summary = scrub(summary)
 
 # Write staging file
 stage_file = os.path.join(staging_dir, f"precompact-{session_id}.txt")

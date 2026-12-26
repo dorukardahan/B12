@@ -401,10 +401,14 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
             SELECT RAISE(ABORT, 'B12: metadata must be valid JSON');
         END
     """)
-    # No search for a tag finds a row that holds the JSON text of a list
-    for row in db.execute("SELECT id, tags FROM memories WHERE tags LIKE '[%'").fetchall():
-        if _normalize_tags(row[1]) != row[1]:
-            db.execute("UPDATE memories SET tags = ? WHERE id = ?", (_normalize_tags(row[1]), row[0]))
+    # No search for a tag finds a row that holds the JSON text of a list. What cannot be repaired
+    # now (a busy store, an index that is still empty) must not cost the user the server.
+    try:
+        for row in db.execute("SELECT id, tags FROM memories WHERE tags LIKE '[%'").fetchall():
+            if _normalize_tags(row[1]) != row[1]:
+                db.execute("UPDATE memories SET tags = ? WHERE id = ? AND tags = ?", (_normalize_tags(row[1]), *row))
+    except sqlite3.DatabaseError:
+        pass
     db.commit()
 
 
@@ -970,10 +974,12 @@ def _normalize_tags(tags) -> str:
         text = tags.lstrip()
         try:
             listed, end = json.JSONDecoder().raw_decode(text)
-        except ValueError:
+        except (ValueError, RecursionError):
+            return tags
+        if text[end:].strip()[:1] not in ("", ","):   # "[1] note" is text
             return tags
         tags = listed + text[end:].split(",")
-    if isinstance(tags, list): return ",".join(dict.fromkeys(t for t in (str(t).strip() for t in tags) if t))
+    if isinstance(tags, list): return ",".join(dict.fromkeys(t for t in (str(t).strip() for t in tags if t is not None) if t))
     return str(tags)
 
 

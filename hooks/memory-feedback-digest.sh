@@ -4,7 +4,7 @@
 # Designed to run weekly (via launchd or manually)
 #
 # Output: ~/.B12/memory-logs/feedback-digest.md
-# SessionStart v4 loads the "## Alerts" section from this file
+# SessionStart loads the "## Current alerts" section from this file
 #
 # Usage:
 #   ./memory-feedback-digest.sh              # Generate digest
@@ -174,8 +174,8 @@ lines.append(f"Generated: {now.strftime('%Y-%m-%d %H:%M UTC')}")
 lines.append(f"Period: last 30 days ({total} operations)")
 lines.append("")
 
-# Alerts section (SessionStart v4 reads this)
-lines.append("## Alerts")
+# Alerts section (SessionStart reads this)
+lines.append("## Current alerts")
 if alerts:
     for a in alerts:
         lines.append(f"- {a}")

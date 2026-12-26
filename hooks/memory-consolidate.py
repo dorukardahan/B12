@@ -123,7 +123,7 @@ def build_cross_project_index(memories):
         if not projects:
             continue
 
-        topics = {tag.lower() for tag in tags if tag not in types and not _NO_TOPIC_RE.fullmatch(tag)}
+        topics = {tag for tag in map(str.lower, tags) if tag not in types and not _NO_TOPIC_RE.fullmatch(tag)}
         for project in projects:
             for topic in topics:
                 project_topics[topic][project] += 1
@@ -147,7 +147,7 @@ def generate_cross_project_index(memories):
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "total_memories": len(memories),
         "topic_count": len(index),
-        "topics": index
+        "topics_by_tag": index   # "topics" was the key of the index that held any piece of text
     }
 
     with open(index_path, 'w') as f:

@@ -340,7 +340,7 @@ CROSS_PROJECT_HINT=""
 INDEX_FILE="$SUMMARY_DIR/cross-project-index.json"
 if [ -f "$INDEX_FILE" ] && command -v jq &>/dev/null; then
   CROSS_PROJECT_HINT=$(jq -r --arg proj "$PROJECT_NAME" '
-    [.topics | to_entries[] | select(.value | has($proj))
+    [.topics_by_tag // {} | to_entries[] | select(.value | has($proj))
      | {topic: .key, others: (.value | del(.[$proj]) | to_entries | sort_by(-.value))} | select(.others != [])]
     | sort_by(-(.others | map(.value) | add), .topic) | .[0:8]
     | map("\(.topic) (in: \(.others[0:3] | map(.key) | join(", ")))") | join("; ")
@@ -355,8 +355,8 @@ DIGEST_FILE="$B12_BASE/memory-logs/feedback-digest.md"
 if [ -f "$DIGEST_FILE" ]; then
   DIGEST_AGE=$(( $(date +%s) - $(file_mtime "$DIGEST_FILE") ))
   if [ "$DIGEST_AGE" -lt 1209600 ]; then
-    # Extract only the Alerts section (most actionable)
-    FEEDBACK_HINT=$(sed -n '/^## Alerts/,/^## /p' "$DIGEST_FILE" 2>/dev/null | head -5)
+    # Only the alerts, and none of a digest from before v11.86.3 ("## Alerts"): some were always wrong
+    FEEDBACK_HINT=$(sed -n '/^## Current alerts/,/^## [^C]/p' "$DIGEST_FILE" 2>/dev/null | head -5)
   fi
 fi
 

@@ -174,7 +174,7 @@ Process:
 **Purpose**: Capture comprehensive context before it's lost to compaction.
 
 Process:
-1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions). The requests of the user come from `shared_patterns.typed_text()`: Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, and only typed text counts
+1. Parses the last ~3000 lines of the transcript JSONL file (optimized for large sessions). The requests of the user come from `shared_patterns.typed_text()`: Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, and only typed text counts. It is scrubbed before it is cut, because half a key looks like no key any more. Replies come from `reply_blocks()`, which leaves out what the host writes in the name of the model (limits, API errors)
 2. Takes the strongest matching statement of each reply, in whole sentences (see [Whole statements](#whole-statements)), and ranks it by category (decisions > errors > learnings, preferences > general)
 3. Extracts within token budget (~8000 chars)
 4. Writes structured summary to `memory-staging/precompact-{session_id}.txt`
@@ -188,7 +188,7 @@ Process:
 **Purpose**: Extract a comprehensive session summary and persist micro-memories.
 
 Process:
-1. Parses the transcript JSONL file; what the user typed comes from `typed_text()`, as in the PreCompact hook
+1. Parses the transcript JSONL file with `typed_text()` and `reply_blocks()`, as the PreCompact hook does
 2. Extracts structured categories in whole sentences: decisions, errors/fixes, learnings, preferences
 3. Scores items by category-specific heuristics
 4. Writes to `{project}-latest.md` (overwritten each session) and `{project}-handoff.md`, the note the next session starts with
@@ -197,7 +197,7 @@ Process:
 7. Generates embeddings for micro-memories in background
 8. Uses write-time semantic merge (if available) to deduplicate
 
-**Handoff note**: the last three requests of the user, how the last reply opens, open work, and the question the session ended with. Open work is what the task list of the agent says (entries that are not done and changed in the last three weeks) and what the last reply names as open ("Next steps:", "Kalan işler:"). Earlier replies are not read for it, because what they planned is usually done by the end. On 117 real sessions the former list, made from words such as "remaining" and "sonra" in the last ten replies, was right in 18% of its entries.
+**Handoff note**: the last three requests of the user, how the last reply opens, open work, and the question the session ended with. Open work is what the last reply names as open ("Next steps:", "Kalan işler:") and what the task list of the agent says (entries that are not done and changed in the last three weeks). Earlier replies are not read for it, because what they planned is usually done by the end. The opening quotes a heading with what stands under it: without "Not done:" the list would say the opposite. On 117 real sessions the former list, made from words such as "remaining" and "sonra" in the last ten replies, was right in 18% of its entries.
 
 **Background embedding**: A Python subprocess generates embeddings after the main hook completes. Uses WAL mode + busy_timeout for safe concurrent DB access.
 

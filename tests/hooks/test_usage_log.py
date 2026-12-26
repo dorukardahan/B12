@@ -68,6 +68,20 @@ def test_many_empty_searches_still_raise_one(hooks_dir, hook_env):
     assert b12_health_report._section_retrieval_quality(logs)["empty_search_pct"] == 66.7
 
 
+def _start_text(hooks_dir, env):
+    r = subprocess.run(["bash", str(hooks_dir / "memory-session-start.sh")], env=env, check=True, capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"session_id": "digest", "source": "startup", "cwd": "/w/demo"}))
+    return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_the_start_text_shows_the_alarms_of_this_version_only(hooks_dir, hook_env):
+    """The digest is written once a week, so the false alarms of the former version would stay for days."""
+    _digest(hooks_dir, hook_env, [{"action": "search", "session": "n", "query_text": "q", "results": 0} for _ in range(6)])
+    assert "High empty search rate: 100%" in _start_text(hooks_dir, hook_env)
+    (Path(hook_env["B12_DATA_DIR"]) / "memory-logs" / "feedback-digest.md").write_text("# Memory Usage Digest\n\n## Alerts\n- High empty search rate: 100%\n\n## Stats\n")
+    assert "High empty search rate" not in _start_text(hooks_dir, hook_env)
+
+
 def test_no_alarm_about_what_the_hooks_do_themselves(hooks_dir, hook_env):
     """The tag hook adds the project tag after the log has seen the call, and two searches in one session are two questions."""
     stores = [{"action": "store", "session": "s", "has_metadata": True, "has_tags": False, "has_proj_tag": False, "has_scope": True} for _ in range(9)]
