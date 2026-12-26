@@ -62,43 +62,27 @@ PROJECT_NAME=$(basename "${PWD:-/tmp}")
 python3 - "$RESPONSE" "$BUFFER_FILE" "$_B12_HOOK_DIR/scripts" "$PROJECT_NAME" << 'PYEOF'
 import sys, os, json, fcntl
 
-response_text, buffer_file, scripts_dir, project_name = sys.argv[1:5]
+text, buffer_file, scripts_dir, project_name = sys.argv[1:5]
 
 sys.path.insert(0, scripts_dir)
 try:
     from shared_patterns import (
         DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-        CORRECTION_RE, REASON_RE, BLOCKER_RE,
-        content_hash, summary_filter, classify_by_prefix,
+        CORRECTION_RE, REASON_RE, BLOCKER_RE, content_hash,
+        summary_filter, classify_by_prefix, extract_statements, leading_sentences,
     )
 except ImportError:
     sys.exit(0)
 
 # Skip "this is a summary of what I just did" recitations — the
 # session-end pipeline already handles those.
-if summary_filter(response_text):
+if summary_filter(text):
     sys.exit(0)
 
-# Truncate to 8 KB — turn responses can be long, but decision signals
-# usually live in the final paragraphs, so we keep the tail.
-text = response_text[-8000:]
-
 # Layer 1: prefix-classified sentences (e.g. "[Decision] ..." lines).
-candidates = []
-seen_hashes = set()
-
 prefix_result = classify_by_prefix(text)
-if prefix_result:
-    snippet = text[:300].strip()
-    h = content_hash(snippet[:200])
-    candidates.append({
-        "content": snippet,
-        "category": prefix_result["type"],
-        "score": 9,
-        "hash": h,
-        "source": "turn_end",
-    })
-    seen_hashes.add(h)
+labelled = leading_sentences(text) if prefix_result else ""
+found = [(labelled, prefix_result["type"], 9)] if labelled else []
 
 # Layer 2: pattern scan. Tighter score floor than checkpoint hook —
 # end-of-turn fires once per turn, so we can afford to be selective.
@@ -112,27 +96,11 @@ PATTERNS = [
     (BLOCKER_RE,    "blocker",    8),
 ]
 
-for regex, category, score in PATTERNS:
-    for m in regex.finditer(text):
-        snippet = m.group(0).strip()
-        if len(snippet) < 30 or len(snippet) > 500:
-            continue
-        h = content_hash(snippet)
-        if h in seen_hashes:
-            continue
-        seen_hashes.add(h)
-        candidates.append({
-            "content": snippet,
-            "category": category,
-            "score": score,
-            "hash": h,
-            "source": "turn_end",
-        })
-        # Cap: a single response shouldn't flood the buffer.
-        if len(candidates) >= 5:
-            break
-    if len(candidates) >= 5:
-        break
+# Cap of 5: a single response shouldn't flood the buffer. The latest first, since the
+# conclusion stands at the end of a reply.
+found += [s for s in extract_statements(text, PATTERNS, latest=True) if s[0] not in labelled]
+candidates = [{"content": c, "category": category, "score": score, "hash": content_hash(c), "source": "turn_end"}
+              for c, category, score in found[:5]]
 
 if not candidates:
     sys.exit(0)

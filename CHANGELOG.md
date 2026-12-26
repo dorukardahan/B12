@@ -4,6 +4,9 @@ All notable changes to B12 are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Automatic capture stores whole statements instead of the piece around a matched word. The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, the Codex session end and the Grok hooks share one extraction: a pattern picks a sentence, and only the complete sentence is stored, together with the one before it when it leans on that. On a sample of 477 real hook events the share of half sentences fell from 91% to 0. Quoted lines, code blocks, front matter and written code files are no longer captured.
+
 ### Changed
 - The prompt hook shows only memories that belong to the prompt, and nothing when none does. A memory has to share a name with the prompt and mean something similar; the embed daemon decides in one call (op `prompt_recall`). Judged by hand on 101 real prompts, 13% of the shown memories belonged to the prompt before and 88% now, and the memories that were needed are found about as often. A lookup takes about 0.3 s instead of 0.7 s.
 
