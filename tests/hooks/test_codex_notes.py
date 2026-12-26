@@ -94,6 +94,17 @@ def test_a_codex_session_gets_its_notes_back(hooks_dir, hook_env, tmp_path):
         assert "Where this session stood" not in _start(hooks_dir, hook_env, source, **more)
 
 
+def test_the_summary_of_a_compaction_is_no_reply(stored, tmp_path):
+    """With a model of another provider Codex writes the summary like a reply, and the same text into the line "compacted"."""
+    def compacted(text):
+        return [message("assistant", text), {"type": "event_msg", "payload": {"type": "token_count"}}, {"type": "compacted", "payload": {"message": f"Another model wrote this summary:\n{text}"}}]
+    lines = [typed("Test the parser."), message("assistant", "The tests are running."), *compacted("We decided to test the parser on the new disk, because the old one is full.")]
+    assert sn.notes(str(_write(tmp_path, lines))) == "USER REQUESTS: (latest first)\n  - Test the parser.\n\nLAST REPLY (its opening): The tests are running."
+    assert stored(tmp_path / "rollout.jsonl") == []
+    lines[-1]["payload"]["message"] = ""   # the summary of OpenAI's own models is not in the transcript
+    assert "LAST REPLY (its opening): We decided" in sn.notes(str(_write(tmp_path, lines)))
+
+
 def test_the_statements_of_a_codex_session_are_stored(stored, tmp_path):
     want = ["  [decision] We decided to test it on the new disk, because the old one is full."]
     assert stored(_write(tmp_path), hook="memory-codex-pre-compact.sh") == want

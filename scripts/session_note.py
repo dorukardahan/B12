@@ -71,6 +71,22 @@ def _from_codex(entry: dict) -> dict:
     return {'type': item['role'], 'message': {'content': parts}}
 
 
+def _without_summaries(entries: list) -> list:
+    """Codex may write the summary of a compaction like a reply. The line "compacted" after it repeats the text."""
+    kept = []
+    for entry in entries:
+        if entry.get('type') == 'compacted' and isinstance(entry.get('payload'), dict):
+            summary = str(entry['payload'].get('message') or '').strip()
+            for n in range(len(kept) - 1, -1, -1):
+                said = ''.join(str(b.get('text') or '') for b in reply_blocks(kept[n])).strip()
+                if said:
+                    if summary.endswith(said):
+                        del kept[n]
+                    break
+        kept.append(entry)
+    return kept
+
+
 def read_transcript(path: str, window: int = 3000):
     """The entries of a transcript in their order, as (entry, recent).
 
@@ -78,23 +94,22 @@ def read_transcript(path: str, window: int = 3000):
     them come those that may hold typed text: after a long run the last request of the user lies there. A
     damaged line costs only itself.
     """
-    def parsed(line, recent):
-        if recent or (b'"tool_result"' not in line and (b'"user"' in line or b'"queued_command"' in line)):
-            try:
-                entry = json.loads(line)
-            except (ValueError, RecursionError):
-                return
-            if isinstance(entry, dict):
-                yield entry, recent
+    def parsed(line):
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            return []
+        return [entry] if isinstance(entry, dict) else []
 
     last = deque()
     with open(path, 'rb') as f:
         for line in f:
             last.append(line)
             if len(last) > window:
-                yield from parsed(last.popleft(), False)
-    for line in last:
-        yield from parsed(line, True)
+                line = last.popleft()
+                if b'"tool_result"' not in line and (b'"user"' in line or b'"queued_command"' in line):
+                    yield from ((entry, False) for entry in parsed(line))
+    yield from ((entry, True) for entry in _without_summaries([entry for line in last for entry in parsed(line)]))
 
 
 # What the host puts in front of the typed text, or writes in its place
