@@ -59,9 +59,10 @@ _PATTERNS = [
     # Generic `api_key=...`, `password=...`, `secret=...` — fallback catch.
     # Bilingual (EN + TR) credential keywords per the B12 language rule.
     # Limit length so we don't redact short config keys without secret payload.
+    # Markdown and JSON put quotes, backticks or asterisks around the colon.
     ("generic", re.compile(
         r"(?i)\b(api[_\-]?key|password|passwd|secret|token"
-        r"|parola|şifre|sifre|gizli[_\- ]?anahtar)\s*[=:]\s*['\"]?([A-Za-z0-9_\-+=/.]{12,})['\"]?"
+        r"|parola|şifre|sifre|gizli[_\- ]?anahtar)[`*'\"]*\s*[=:][\s`*'\"]*([A-Za-z0-9_\-+=/.]{12,})['\"]?"
     )),
 ]
 

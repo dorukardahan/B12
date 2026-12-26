@@ -11,7 +11,7 @@ me with a PR if any cell drifts.
 | **Storage**                      | Local SQLite + sqlite-vec | Cloud (managed) + optional self-host | Postgres / SQLite      | Cloud (Cursor account) | Cloud (Anthropic)        | Cloud (OpenAI)          |
 | **Cross-tool**                   | 13 platforms via MCP   | API integrations         | API integrations         | Cursor only            | Claude apps only         | ChatGPT only            |
 | **Retrieval**                    | FTS5 + 1024-dim vector hybrid + FSRS decay | Vector + graph    | Hierarchical paging    | Vector                  | Vector                   | Heuristic               |
-| **Write-time merge**             | ✅ cosine > 0.85       | ✅ (LLM dedupe)         | ✅ (summarize-merge)    | ❌                      | ❌                        | ❌                       |
+| **Write-time merge**             | opt-in, cosine > 0.85 | ✅ (LLM dedupe)         | ✅ (summarize-merge)    | ❌                      | ❌                        | ❌                       |
 | **Contradiction detection**      | ✅ ONNX NLI            | ✅ (LLM-flagged)        | ✅                       | ❌                      | ❌                        | ❌                       |
 | **PII scrubber at write**        | ✅ regex sweep         | partial (cloud-side)    | DIY                      | ❌                      | ❌                        | ❌                       |
 | **Hooks / lifecycle**            | ✅ session-end / pre-compact / etc. | ❌            | ❌                       | ❌                      | ❌                        | ❌                       |

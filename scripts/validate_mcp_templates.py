@@ -105,8 +105,6 @@ TEMPLATES: list[dict[str, Any]] = [
      "keys": ["mcp_servers", "B12"], "env": "env", "script": ("args", 0)},
     {"path": ".mcp.json", "fmt": "json",
      "keys": ["mcpServers", "B12"], "env": "env", "script": ("args", 0)},
-    {"path": "plugins/antigravity/b12/mcp_config.json", "fmt": "json",
-     "keys": ["mcpServers", "B12"], "env": "env", "script": ("args", 0)},
     {"path": ".grok/plugins-available/b12/.mcp.json", "fmt": "json",
      "keys": ["mcpServers", "B12"], "env": "env", "script": ("args", 0)},
 ]

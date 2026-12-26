@@ -1,11 +1,172 @@
 # Changelog
 
+All notable changes to B12 are documented in this file.
+
 ## [Unreleased]
 
-### Changed
+### Added
+- B12 runs with version 2 of the MCP Python SDK as well as with version 1, on its own and through the shared daemon. CI starts both.
 
-- Config / install help form now lists Google Antigravity alongside the other documented hosts.
-- Python package installs now support MCP SDK v1 and v2; CI exercises real direct-stdio and shared-daemon startup on both major lines.
+## [v11.86.4] — 2026-12-26
+
+After a compaction a session gets its own notes back, and they hold what still holds then.
+
+### Changed
+- After a compaction a session gets notes that still hold: the last ten requests of the user, how the last reply opens, the work it names as open, and its question. The openings of earlier replies and the extracted statements are gone from the text. Read after 40 real compactions, one in five and one in six of them were out of date ("the tests are running").
+- A compaction still stores five statements, now the latest ones instead of the oldest.
+- In these notes and in the handoff the latest request gets more room, every message without a reply is marked, and the long end of a link is left out.
+
+### Fixed
+- The notes are shown. They were longer than the limit of the start text most of the time, and then the whole section came out empty: in 196 of 221 real compactions. They are shorter now, and when there is no room, lines are cut at their end.
+- After a long run the notes hold the request that started it. Only the last 3000 lines of a transcript were read, and the request could lie before them.
+- A list of questions the agent asks itself is not shown as a question to the user.
+- A marker of the start text or a `\n` inside the notes no longer damages the start text. A damaged line in the transcript costs only itself, and the notes are written in every locale.
+- `/compact` typed as a message is not listed as a request.
+
+## [v11.86.3] — 2026-12-26
+
+A new session is told what the user asked last, how the last session ended and what is really open.
+
+### Changed
+- The note a new session starts with (sprint handoff) says what the user asked last, how the last reply opens, what is open, and the question the session ended with. Open work now comes from the task list of the agent and from what the last reply names as open. Before, it came from common words such as "remaining", "kalan" and "sonra" in the last ten replies: on 117 real sessions 18% of those entries were open work, the others were finished or no work at all.
+- The cross-project line of the start text shows topics this project shares with others, the most frequent first. It used to show the first eight topics of the alphabet.
+
+### Fixed
+- In Claude Code the session summary, the handoff and the notes for a compaction contain what the user typed, also while the agent was working. The hooks looked for transcript lines of the type `human`, but Claude Code writes `user`, so every summary said "0 user messages". Tool results, notifications, loaded skills and messages of other agents, which have the same type, are left out, and so are the messages Claude Code writes in the name of the model, such as a reached limit.
+- A key the user pasted leaves no piece in the summary files. The text was cut to one line before it was scrubbed, and half a key was not recognised as one (Antigravity, Gemini).
+- The scrubber finds a password that is written in Markdown or JSON, such as ``Password: `...` `` or `"password": "..."`, also in the OpenCode plugin.
+- The hooks that extract statements run with the Python 3.9 of macOS. Without a newer `python3` in the PATH they stopped at the import and stored nothing, without a message.
+- After a compaction a session gets its own notes. With two sessions at work it could get those of the other one.
+- Searches are logged with their real number of results. The hook read a field Claude Code does not send, so every search counted as empty and each session began with the alarm "100% of searches return no results". Entries of the former version count as unknown.
+- The start text shows no alarm and no topic of files that a former version left behind.
+- The summary Claude Code writes for a compaction is no longer stored in pieces as the words of an unknown subagent.
+- Tags given as the JSON text of a list are stored as tags. The server repairs older rows of this kind when it starts; no search for one of their tags found them.
+
+### Removed
+- "Completed" and "Blockers" in the handoff: they showed the first decisions and errors of the session, not its end. None of the 11 blockers in 117 real sessions was one.
+- Two alarms that were wrong by design: missing project tags, which a hook adds by itself, and "refined" searches, which counted every second search of a session.
+- The extraction of preferences and corrections from the messages of the user at the end of a session. It never ran in Claude Code; on 9,000 real messages it found eight sentences, and seven of them were neither.
+
+## [v11.86.2] — 2026-12-26
+
+`memory_search` keeps its full results after many memories were hidden.
+
+### Fixed
+- Hiding memories no longer breaks the ranking of the trigram index. Every run of the installer replaced one of the server's triggers by an older form, and each hidden row was then taken off the index twice. Its row count fell too low, and `memory_search` lost the results of that index for frequent words, without a message; with very many hidden rows the change failed with "database disk image is malformed". The installer keeps the right trigger now, and the server repairs a store that has the old one on its next start, which takes about two seconds once.
+
+## [v11.86.1] — 2026-12-26
+
+The raw output of failed commands is no longer stored as a memory.
+
+### Removed
+- The hook that stored the output of every failed command (`memory-tool-failure.sh`, event `PostToolUseFailure`). The output says that something failed, not why, and on one store it made up two thirds of what the checkpoint hook wrote in ten days. The reply that explains a failure is still captured, as a whole statement. Run `./install.sh --all` to unregister the hook; until then the checkpoint hook skips what it leaves in the buffer. Rows that are already stored are not touched.
+
+### Fixed
+- The first sentence under a drawn title line, such as `★ Insight ─────`, is captured like the others. The line was taken for its beginning, and the sentence was dropped.
+
+## [v11.86.0] — 2026-12-26
+
+Memories that fit the prompt, captures that are whole sentences, and one policy for every tool.
+
+### Added
+- `./install.sh --health` checks that the embed daemon can answer the prompt hook.
+- `B12_FOLLOW_LINKS=1` lets the installer write through links, for example into a dotfiles repository.
+
+### Changed
+- The prompt hook shows only memories that belong to the prompt, and nothing when none does. A memory has to share a name with the prompt and mean something similar. Judged by hand on 101 real prompts, 86% of the shown memories belonged to the prompt, against 13% before, and the ones that were needed are found about as often. A lookup takes about 0.3 s instead of 0.7 s.
+- The prompt hook needs the embed daemon and `nc -U` now, and so the venv of `./install.sh --full`. With `--minimal`, and while the daemon loads its model, it shows nothing; `memory_search` works as before. `B12_AGING_ALPHA` and `B12_WEIGHT_*` affect `memory_search` only, and the `hook_retrieval` entries of the usage log have fewer fields.
+- All texts that B12 gives an assistant state one policy, word for word: search only for history that is in neither the conversation nor the project files, and store without being asked when a decision, a correction or a lasting fact is settled that nothing else records. Before, some texts asked for a search on every recall word, others allowed storing only on request. Run `./install.sh --<tool>` again and restart the tool to get the new text.
+- After a compaction the session-start text no longer asks the assistant to store key learnings, and the usage alerts no longer ask for more memories, updates or quality checks.
+- The installer leaves a target alone that is a link or lies behind one in the home folder, and names it in a message. Before, it wrote through the link, so installing B12 for one tool changed the rule file of every tool that shares it.
+
+### Removed
+- The line that told the assistant to "surface these memories aggressively" after a word such as "earlier", and the filler results: graph neighbours, alias words, and keyword matches without the embed daemon.
+- The periodic and topic-shift re-surfacing in long sessions, with `B12_RESURFACE_EVERY_N` and `B12_TOPICSHIFT_*`.
+
+### Fixed
+- Automatic capture stores whole statements instead of the piece around a matched word. On 477 real hook events the share of half sentences fell from 91% to 0. Quoted lines, code blocks, front matter and code files are no longer captured. Half sentences from older versions stay in the store: `memory_search` still finds them, the prompt hook skips them.
+- What the `Stop`, `SubagentStop`, goal and tool-failure hooks find reaches the store in every session, not only in one that also writes prose.
+- Tags of `memory_store` belong into `metadata`; the server drops them elsewhere without a word. The texts say so now, and the tag hook for Claude Code moves them there. It also no longer turns a list without a `user:` tag into one broken string.
+- The session-start text shows Turkish letters and emoji instead of codes such as `\u0131`, and a backslash in a path or a memory no longer cuts it off. Lines of the session summary are no longer cut at 120 characters.
+- The texts no longer suggest an importance that ranks a "temporary" memory above an ordinary one, say that `after` and `before` take ISO dates, and no longer promise that `memory_forget` hides a session. `/b12-status` calls `memory_quality` with an action that exists.
+- `./install.sh --codex` no longer deletes a skill behind a link when it removes old copies from `~/.codex/skills`, and a linked launchd job no longer stops the installer.
+- An embed daemon of an older version, or one that an old launchd job started with another model, is replaced instead of silencing the prompt hook. The installer corrects the model in such jobs.
+- An upgrade replaces each hook file in one step. A hook that ran at that moment could stop with a syntax error, so a session that ended during an upgrade was not saved.
+
+### Internal
+- The capture hooks share one extraction (`extract_statements()` in `scripts/shared_patterns.py`), and a test compares every instruction text with `config/memory-policy.md`. The OpenCode plugin has its own lookup and capture; both are unchanged.
+
+## [v11.85.1] — 2026-12-17
+
+Cleaner Antigravity CLI installation with a single B12 MCP server and valid plugin rule frontmatter.
+
+### Fixed
+- `install.sh --antigravity` and `antigravity_install.py` no longer ship a duplicate `mcp_config.json` inside the staged `b12` plugin bundle. Antigravity now registers a single global `B12` MCP server in `~/.gemini/config/mcp_config.json` while the plugin provides `hooks.json` and `rules/`, eliminating duplicate `B12` and `b12_B12` server registration.
+- `plugins/antigravity/b12/rules/b12-memory.md` now includes the required `trigger: always_on` YAML frontmatter so Antigravity loads the rule and `agy plugin validate` passes.
+- `b12_health.py` accepts hooks-only Antigravity plugins, flags stale `b12` plugins that still declare a duplicate `mcpServers.B12` entry, and continues to catch duplicate `b12-memory` plugins.
+- `install.sh` `verify_antigravity` parses `agy plugin list --json` (Antigravity CLI 1.5+ list output) with fallback to the legacy `agy plugin list` JSON shape.
+
+## [v11.85.0] — 2026-12-14
+
+More varied search results, safer memory storage, and health warnings at session start.
+
+### Added
+- `memory_search` groups near-identical results from the same project and memory type under the highest-ranked hit, with IDs for the others. If grouping leaves too few results, search tries a deeper pool. It never deletes records. Use `B12_SEARCH_COLLAPSE=0` to disable grouping.
+- SessionStart shows up to three outstanding health issues from a background snapshot. Health checks now report missing vectors and failing or unloaded B12 launchd jobs on macOS.
+- Checkpoints now generate embeddings. An hourly background pass at session start can backfill up to 200 missing vectors without blocking the session.
+
+### Changed
+- Similar memories are stored separately by default. Exact duplicates still collapse by content hash. Set `B12_WRITE_TIME_MERGE=1` to opt back into appending similar memories at write time.
+- Nightly consolidation now deduplicates only closely matching records of eligible types within the same project. It applies at most 100 deduplications per run and stops without changes above 1,000 candidates. Merging remains opt-in and requires a natural language inference (NLI) verdict.
+- Nightly runs skip the unnecessary NLI pass and log counts and deduplicated IDs rather than memory text. Interactive dry runs still show text.
+- The package, installer and manual setup instructions now allow Sentence Transformers 6. The default BGE-M3 model and vector format are unchanged.
+
+### Fixed
+- Consolidation previews account for deferred work and the safety limit. When NLI is enabled, checks run in batches of 20 and the report distinguishes reasons for missing verdicts.
+- Checkpoints filter command and code fragments. Retrieval skips background task notifications instead of searching their metadata.
+- Health checks ignore unrelated hooks, recognize the newer Antigravity plugin list format and report duplicate B12 plugins.
+- On macOS, B12 launchd jobs use a shell launcher to survive Python upgrades. Running the full installer updates existing jobs; macOS may display them as `sh` in Login Items.
+
+### Internal
+- Dependabot groups minor and patch updates separately by ecosystem and by security versus routine maintenance.
+
+## [v11.84.0] — 2026-10-22
+
+A targeted memory policy and a Codex-only B12 skill for Codex CLI and the ChatGPT desktop app.
+
+### Changed
+- Codex gets a targeted B12 policy. The B12 block in `~/.codex/AGENTS.md` no longer makes memory calls mandatory at every session boundary: Codex searches B12 only for cross-session history that is absent from the visible conversation and current files, or when it is asked to remember, correct, or forget something, while startup context and the session summary stay with the hooks. The shared skill's recall-verb triggers had made Codex search B12 even for content it could still see. Claude Code keeps its current policy.
+- Codex gets its own `b12-memory` skill, installed to `~/.agents/skills/b12-memory/`, the user skill root that Codex 0.163 CLI and the ChatGPT desktop app both read. Its `agents/openai.yaml` limits the skill to Codex (`products: [CODEX]`), and the installer removes B12's old copy in the deprecated `~/.codex/skills` root, where Codex would load it a second time.
+- The installer never overwrites a `b12-memory` skill in `~/.agents/skills` that B12 did not write or that was changed after installation. It records the SHA-256 of the files it writes in `.b12-installed` and recognizes older B12 copies by the hashes of shipped versions instead of by name. When it leaves a skill unchanged, the verify step reports the B12 skill as not installed.
+
+### Fixed
+- `docs/setup.md` no longer says Codex retrieves memory at prompt time; its `UserPromptSubmit` hook only tracks `/goal`.
+
+## [v11.83.1] — 2026-10-21
+
+Hook output reliability, untyped memories shown as general, and an installer that keeps other tools' hooks.
+
+### Added
+- `.b12-ignore`: an empty file in a Claude Code config folder makes every install mode skip that folder.
+
+### Changed
+- Graph expansion no longer pulls session summaries or progress rows in as related memories, matching the primary retrieval paths.
+- The stdio proxy's default reconnect budget (`B12_MCP_RECONNECT_BUDGET`) is now 45 seconds, so open sessions survive a daemon restart that needs a second launchd spawn.
+- The config and install help form lists Google Antigravity alongside the other documented hosts.
+
+### Fixed
+- Hook output reaches Claude Code again. Hook watchdogs and backgrounded workers no longer keep the host's stdout or stderr pipe open after the hook exits, which had caused proactively surfaced memories and tag corrections to be refused. This covers the Gemini CLI SessionEnd worker and the Gemini tool-call checkpoint job, which also kept the `exec 3>&2` copy of stderr.
+- Memories without a `memory_type` show as `[general]` everywhere (recall, proactive surfacing, the session-start and subagent blocks, MCP outputs, `memory-browse.sh` and the OpenCode plugin) instead of `null`, `[]` or `[None]`, and type filters no longer drop them. `memory-browse.sh delete` can delete them again, and proactive surfacing no longer spends its token budget on results without a display.
+- `install.sh` keeps hooks that other tools added to `settings.json` and no longer writes into `~/.claude-*` folders that are not Claude Code setups.
+- The installer moves launchd jobs that still run B12 scripts with `/usr/bin/python3` to the B12 venv interpreter, and `memory-consolidate.py` exits with a clear message below Python 3.11.
+- Daemon runtime self-heal works on macOS when Homebrew removes the Python version a daemon was started from.
+- The MCP server and daemon log each newer-protocol client probe once instead of writing SDK validation dumps to stderr.
+- `B12_EMBED_RUNTIME_DIR` and `B12_MCP_DAEMON_SOCK` are honored by every hook and script.
+
+### Internal
+- The test suite no longer touches a live install (temporary HOME, runtime dir and sockets, `launchctl` and `crontab` stubs) and passes on macOS.
+- A repo-wide test fails if a backgrounded hook job leaves an fd on the hook's own pipes; shapes it does not model are tracked in #220.
+- `scripts/release.sh` replaces the `## [Unreleased]` block, and the CHANGELOG gains the missing v10.5 and v11.21.0 entries.
 
 ## [v11.83.0] — 2026-08-17
 
@@ -785,6 +946,13 @@ model applied consistently across all three ranking surfaces.
 * Audited every hook event B12 wires (`SessionStart`, `PreCompact`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`) against the current Claude Code 2.1.143 hook contract. **All payload shapes unchanged**, no regressions. Opportunities surfaced (not adopted in this release): `PostToolUseFailure`, `PostCompact`, `effort.level` field, `CLAUDE_CODE_SESSION_ID` env var.
 
 
+# [11.21.0](https://github.com/dorukardahan/B12/compare/v11.20.2...v11.21.0) (2026-05-15)
+
+
+### Features
+
+* **opencode:** add TypeScript plugin with full lifecycle hooks ([37a4bc8](https://github.com/dorukardahan/B12/commit/37a4bc8f4f8f6c7a2778c6d8c65088aaedaba3a0))
+
 ## [11.20.2](https://github.com/dorukardahan/B12/compare/v11.20.1...v11.20.2) (2026-03-16)
 
 
@@ -1155,7 +1323,17 @@ Major quality milestone: 3 independent AI auditors (Claude, Gemini, Codex) + 4-t
 
 * Address code review issues from multi-platform integration ([73df115](https://github.com/dorukardahan/B12/commit/73df1152f761e4059bd75bba49de5c7bbf729c2c))
 
-All notable changes to B12 are documented in this file.
+## v10.5 (2026-02-26) — Multi-Platform Support
+
+### Added
+- **7 new platform integrations**: Gemini CLI, VS Code/Copilot, Cursor, Kimi Code, Windsurf, Cline, OpenCode
+- Each platform gets its own --flag for install.sh
+- Shared inject_b12_section() helper eliminates duplicated code
+- 14 config templates for MCP configs + instruction files
+- All platforms share the same SQLite database
+
+### Fixed
+- Cursor tool naming bug (single → double underscore)
 
 ## v10.4 (2026-02-25) — ~/.B12 Migration
 

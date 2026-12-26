@@ -55,15 +55,10 @@
 
   PROJECT=$(basename "${CWD:-$PWD}")
 
-  # Compose a quiet additional-context nudge — "remind the model that
-  # B12 expects [proj:<name>] in every memory_store call". Whether the
-  # model honors it is the model's choice; PreToolUse doesn't rewrite
-  # tool_input.
-  CTX="📝 B12 memory_store tag policy reminder:
-- Required tag: \`proj:${PROJECT}\`
-- Recommended additional tags: \`user:<setup>\` (e.g. \`user:personal\`), and one of \`decision\` / \`learning\` / \`gotcha\` / \`preference\` so cross-session retrieval can scope.
-- Tag values: comma-separated, no spaces around commas.
-"
+  # PreToolUse cannot rewrite the call here, so the hook says what is missing. Tags
+  # outside metadata do not count: memory_store drops them.
+  printf '%s' "$INPUT" | jq -e '.tool_input.metadata.tags // "" | tostring | contains("proj:")' >/dev/null 2>&1 && exit 0
+  CTX="B12: this memory has no project tag. Tags go into \`metadata\`: {\"tags\": [\"proj:${PROJECT}\", \"user:<setup>\"], ...}."
 
   python3 - "$CTX" << 'PYEOF' 2>/dev/null
 import json, sys

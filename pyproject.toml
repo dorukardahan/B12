@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "b12-memory"
-version = "11.83.0"
+version = "11.86.4"
 description = "Persistent cross-session memory system for AI coding assistants"
 readme = "README.md"
 license = "MIT"
@@ -32,7 +32,7 @@ dependencies = [
     # as PyTorch weights via sentence-transformers. The first SessionStart
     # downloads ~2.2GB once; opt into a smaller GGUF Q8_0/Q4_K_M via
     # B12_EMBED_BACKEND=gguf + the gguf extra below.
-    "sentence-transformers>=2.2,<6",
+    "sentence-transformers>=2.2,<7",
     "sqlite-vec>=0.1,<0.2",
     "fsrs>=6,<7",
 ]
@@ -73,7 +73,7 @@ py-modules = [
     "b12_llm_extractor",
     "b12_llm_prompts",
     "b12_llm_providers",
-    "b12_long_session",
+    "b12_log_noise",
     "b12_mcp_daemon",
     "b12_mcp_server",
     "b12_pii_scrubber",
@@ -99,6 +99,8 @@ py-modules = [
     "migrate_stemmed_fts",
     "migrate_v10_13",
     "migrate_v12_3_contra_prune",
+    "prompt_recall",
+    "session_note",
     "shared_patterns",
     "surfacing_engine",
     "train_classifier",

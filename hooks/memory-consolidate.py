@@ -15,11 +15,24 @@ The script works directly with the SQLite database.
 """
 
 import sys
+
+# The consolidation engine needs Python 3.11+. Under an older interpreter (for
+# example /usr/bin/python3 on macOS) its import raises TypeError, which the
+# ImportError fallback below does not catch. Fail with a clear message instead.
+if sys.version_info < (3, 11):
+    sys.stderr.write(
+        "memory-consolidate.py requires Python 3.11+ (found %d.%d). "
+        "Run it with the B12 venv interpreter (~/.local/b12-venv/bin/python3).\n"
+        % tuple(sys.version_info[:2])
+    )
+    sys.exit(2)
+
 import os
+import re
 import json
 import sqlite3
 from datetime import datetime, timezone
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 # Configuration
 STALE_DAYS = 90              # Memories older than this with no updates are flagged
@@ -79,13 +92,17 @@ def get_project_tag(mem):
         return ''
 
 
+# Tags that say what kind of row it is or where it comes from, not what it is about
+_NO_TOPIC_RE = re.compile(r'.*:.*|\d[\d.-]*|checkpoint|precompact-save|session[-_](?:summary|end)|critical|universal')
+
+
 def build_cross_project_index(memories):
-    """Build topic->projects mapping using scope-aware tag namespaces."""
+    """Build topic->projects mapping from the tags that name a topic."""
     project_topics = defaultdict(lambda: defaultdict(int))
+    types = {m.get('memory_type') for m in memories}
 
     for mem in memories:
         tags = [t.strip() for t in (mem.get('tags') or '').split(',') if t.strip()]
-        content = mem.get('content', '')
 
         projects = set()
         for tag in tags:
@@ -106,19 +123,7 @@ def build_cross_project_index(memories):
         if not projects:
             continue
 
-        topics = set()
-        for tag in tags:
-            if not tag.startswith(('proj:', 'user:')):
-                topics.add(tag)
-
-        snippet = content[:300].lower()
-        for keyword in ['docker', 'git', 'ssh', 'python', 'typescript', 'react',
-                       'api', 'database', 'sqlite', 'mcp', 'hook', 'memory',
-                       'deploy', 'test', 'auth', 'ci/cd', 'nginx', 'redis',
-                       'plugin', 'config', 'migration', 'performance', 'security']:
-            if keyword in snippet:
-                topics.add(keyword)
-
+        topics = {tag for tag in map(str.lower, tags) if tag not in types and not _NO_TOPIC_RE.fullmatch(tag)}
         for project in projects:
             for topic in topics:
                 project_topics[topic][project] += 1
@@ -142,7 +147,7 @@ def generate_cross_project_index(memories):
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "total_memories": len(memories),
         "topic_count": len(index),
-        "topics": index
+        "topics_by_tag": index   # "topics" was the key of the index that held any piece of text
     }
 
     with open(index_path, 'w') as f:
@@ -169,6 +174,58 @@ def print_stats(memories):
         oldest = min(m.get('created_at_iso', 'z') for m in memories)
         newest = max(m.get('created_at_iso', '') for m in memories)
         print(f"Oldest: {oldest[:10]} | Newest: {newest[:10]}")
+
+
+def format_pair_details(report, dry_run):
+    """Lines for the per-pair part of the report.
+
+    A dry run is read by a person, so it lists every pair with the first 80
+    characters of both memories. The nightly --auto run writes to a launchd log
+    that grows every night and is never read line by line; there each pair's
+    memory text was ~6 MB a night. That run gets counts by pair type and the
+    ids of the dedup pairs only, and no memory text.
+    """
+    if not report:
+        return []
+    if dry_run:
+        lines = ["  Cluster details:"]
+        for entry in report:
+            action = entry['type'].upper()
+            ids = entry['ids']
+            sim = entry.get('similarity', 0)
+            nli = entry.get('nli_score', '')
+            nli_str = f" NLI:{nli}" if nli else ''
+            lines.append(f"    [{action}] #{ids[0]} <-> #{ids[1]}  "
+                         f"(cosine: {sim:.3f}{nli_str})")
+            for snippet in entry.get('snippets', []):
+                lines.append(f"      {snippet}")
+        lines.append("")
+        return lines
+
+    counts = Counter(entry['type'] for entry in report)
+    lines = ["  Pairs by type: " + ", ".join(
+        f"{kind}={n}" for kind, n in sorted(counts.items()))]
+    dedups = [entry for entry in report if entry['type'] == 'dedup']
+    if dedups:
+        lines.append("  Dedup pairs (ids, cosine):")
+        for entry in dedups:
+            ids = entry['ids']
+            lines.append(f"    #{ids[0]} <-> #{ids[1]}  "
+                         f"({entry.get('similarity', 0):.3f})")
+    unverified = counts.get('merge_unverified', 0)
+    if unverified:
+        reasons = Counter(entry.get('reason', 'unknown') for entry in report
+                          if entry['type'] == 'merge_unverified')
+        labels = {'nli_skipped': 'NLI skipped because merging is off',
+                  'nli_unavailable': 'NLI daemon not running',
+                  'short_text': 'text under 30 characters',
+                  'nli_failed': 'NLI request failed',
+                  'unknown': 'reason not recorded'}
+        why = ", ".join(f"{n} {labels.get(r, r)}" for r, n in reasons.most_common())
+        lines.append(f"  No NLI verdict for {unverified} pairs ({why}); "
+                     "none of them were merged.")
+    lines.append("")
+    return lines
 
 
 def main():
@@ -199,7 +256,9 @@ def main():
     if _HAS_ENGINE:
         dry_run = not auto_mode
         try:
-            result = consolidate(db_path=DB_PATH, dry_run=dry_run)
+            # The nightly run does not merge, so NLI would only add contradiction
+            # flags (most of them false) for ~20 minutes of CPU. Skip it.
+            result = consolidate(db_path=DB_PATH, dry_run=dry_run, use_nli=False)
         except Exception as e:
             print(f"Consolidation engine error: {e}")
             sys.exit(1)
@@ -210,36 +269,35 @@ def main():
             print("  (DRY RUN — no changes made)")
         print("=" * 60)
         print()
+        print(f"  Run at:                {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
         print(f"  Total active memories: {len(memories)}")
         print(f"  Memories processed:    {result.memories_processed}")
         print(f"  Clusters found:        {result.clusters_found}")
         print(f"  Deduplicated:          {result.memories_deduplicated}")
         print(f"  Merged:                {result.memories_merged}")
         print(f"  Contradictions flagged: {result.contradictions_flagged}")
+        print(f"  Merge candidates:      {result.merge_candidates} (reported, not merged)")
+        if result.dedup_deferred:
+            print(f"  Dedups deferred:       {result.dedup_deferred} (per-run limit; next run continues)")
+        if result.aborted:
+            print(f"  ABORTED: {result.aborted}")
         print()
 
-        if result.dry_run_report:
-            print("  Cluster details:")
-            for entry in result.dry_run_report:
-                action = entry['type'].upper()
-                ids = entry['ids']
-                sim = entry.get('similarity', 0)
-                nli = entry.get('nli_score', '')
-                nli_str = f" NLI:{nli}" if nli else ''
-                print(f"    [{action}] #{ids[0]} <-> #{ids[1]}  "
-                      f"(cosine: {sim:.3f}{nli_str})")
-                for snippet in entry.get('snippets', []):
-                    print(f"      {snippet}")
-            print()
+        for line in format_pair_details(result.dry_run_report, dry_run):
+            print(line)
 
         print("=" * 60)
         if dry_run and (result.memories_deduplicated or result.memories_merged):
             print("  Run with --auto to apply these changes")
+        elif result.aborted:
+            print("  Nothing was changed (circuit breaker).")
         elif not dry_run and (result.memories_deduplicated or result.memories_merged):
             print("  Changes applied to database.")
         else:
             print("  Database looks clean!")
         print("=" * 60)
+        if result.aborted:
+            sys.exit(1)  # a failed run must show up in launchd and b12_health
     else:
         print("Error: consolidation_engine not available.")
         print("Ensure scripts/consolidation_engine.py is deployed to ~/.B12/hooks/scripts/")

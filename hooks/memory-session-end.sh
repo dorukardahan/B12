@@ -12,10 +12,11 @@
 # - B12_DATA_DIR support for multi-setup
 
 set -o pipefail 2>/dev/null || true
+export PYTHONUTF8=1   # the notes hold letters that not every locale can write
 
 # ── Self-timeout watchdog ─────────────────────────────────────
 # Kills this script if it exceeds max runtime. Prevents orphan processes.
-( sleep 30 && kill -TERM $$ 2>/dev/null ) &
+( sleep 30 && kill -TERM $$ 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 _WATCHDOG=$!
 trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 
@@ -163,8 +164,20 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
-                             CORRECTION_RE, INFRA_RE, CONTENT_RE,
-                             summary_filter)
+                             INFRA_RE, CONTENT_RE,
+                             summary_filter, clip, extract_statements)
+from session_note import closing_question, last_requests, open_work, opening, reply_blocks, shorten, typed_text
+try:
+    from b12_pii_scrubber import scrub as _pii_scrub
+except ImportError:
+    def _pii_scrub(text):
+        return text
+
+
+def scrub(text):
+    """Without secrets, and without half an emoji that no file can hold."""
+    return _pii_scrub(text.encode('utf-8', 'replace').decode('utf-8'))
+
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -179,6 +192,10 @@ if not setup_context or setup_context.strip() == '':
 
 user_messages = []
 assistant_messages = []
+last_reply = ''
+waiting = 0   # messages of the user since the agent last said something
+tasks = {}   # the agent's own task list: id -> [subject, state, time of the last change]
+stamp = ''
 tools_used = set()
 files_modified = set()
 memory_stores = 0
@@ -192,14 +209,17 @@ tool_prefs = []
 arch_decisions = []
 workflows = []
 file_conventions = []
-corrections = []
 infra_items = []
 content_items = []
+
+BUCKETS = [(decisions, DECISION_RE), (errors_fixes, ERROR_RE), (preferences, PREFERENCE_RE), (learnings, LEARNING_RE),
+           (tool_prefs, TOOL_PREF_RE), (arch_decisions, ARCH_RE), (workflows, WORKFLOW_RE),
+           (file_conventions, FILE_CONV_RE), (infra_items, INFRA_RE), (content_items, CONTENT_RE)]
 
 host_version = ''
 
 try:
-    with open(transcript_path, 'r') as f:
+    with open(transcript_path, 'r', errors='replace') as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -219,104 +239,52 @@ try:
 
                 msg_type = obj.get('type', '')
 
-                if msg_type == 'human':
-                    content = obj.get('message', {}).get('content', '')
-                    if isinstance(content, str) and content.strip():
-                        user_messages.append(content[:300])
-                    elif isinstance(content, list):
-                        for block in content:
-                            if isinstance(block, dict) and block.get('type') == 'text':
-                                user_messages.append(block['text'][:300])
+                typed = scrub(typed_text(obj))
+                if typed:
+                    waiting += 1
+                    user_messages.append(' '.join(typed.split())[:1000])
 
-                elif msg_type == 'assistant':
-                    content = obj.get('message', {}).get('content', [])
-                    if isinstance(content, list):
-                        for block in content:
-                            if isinstance(block, dict):
-                                if block.get('type') == 'text' and block.get('text', '').strip():
-                                    text = block['text']
-                                    # Strip thinking blocks before processing
-                                    text = re.sub(r'<(?:antml:)?thinking>.*?</(?:antml:)?thinking>', '', text, flags=re.DOTALL).strip()
-                                    if not text:
-                                        continue
-                                    assistant_messages.append(text[:500])
+                stamp = obj.get('timestamp') or stamp
+                result = obj.get('toolUseResult')
+                if isinstance(result, dict):
+                    task, change = result.get('task'), result.get('statusChange')
+                    if isinstance(task, dict) and isinstance(task.get('subject'), str):
+                        if tasks.get(str(task.get('id')), [None])[0] != task['subject']:   # numbers may start again
+                            tasks[str(task.get('id'))] = [task['subject'], task.get('status') or 'pending', stamp]
+                    elif isinstance(change, dict) and str(result.get('taskId')) in tasks:
+                        tasks[str(result['taskId'])][1:] = [change.get('to'), stamp]
 
-                                    # Pattern matching on full assistant text (scan up to 2000 chars)
-                                    scan_text = text[:2000]
+                for block in reply_blocks(obj):
+                    if block.get('type') == 'text' and block.get('text', '').strip():
+                        text = block['text']
+                        # Strip thinking blocks before processing
+                        text = re.sub(r'<(?:antml:)?thinking>.*?</(?:antml:)?thinking>', '', text, flags=re.DOTALL).strip()
+                        if not text:
+                            continue
+                        # Pattern matching on the assistant text (the first 4000 chars)
+                        scan_text = clip(text, 4000)
+                        assistant_messages.append(scan_text)
+                        last_reply, waiting = text, 0
 
-                                    # Layer 0: Skip session summary recitations (v12.2)
-                                    if summary_filter(scan_text):
-                                        continue
+                        # Layer 0: Skip session summary recitations (v12.2)
+                        if summary_filter(scan_text):
+                            continue
 
-                                    if DECISION_RE.search(scan_text):
-                                        # Extract context around the match
-                                        m = DECISION_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        decisions.append(scan_text[start:start+250])
-                                    if ERROR_RE.search(scan_text):
-                                        m = ERROR_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        errors_fixes.append(scan_text[start:start+250])
-                                    if PREFERENCE_RE.search(scan_text):
-                                        m = PREFERENCE_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        preferences.append(scan_text[start:start+250])
-                                    if LEARNING_RE.search(scan_text):
-                                        m = LEARNING_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        learnings.append(scan_text[start:start+250])
-                                    if TOOL_PREF_RE.search(scan_text):
-                                        m = TOOL_PREF_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        tool_prefs.append(scan_text[start:start+250])
-                                    if ARCH_RE.search(scan_text):
-                                        m = ARCH_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        arch_decisions.append(scan_text[start:start+250])
-                                    if WORKFLOW_RE.search(scan_text):
-                                        m = WORKFLOW_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        workflows.append(scan_text[start:start+250])
-                                    if FILE_CONV_RE.search(scan_text):
-                                        m = FILE_CONV_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        file_conventions.append(scan_text[start:start+250])
-                                    if INFRA_RE.search(scan_text):
-                                        m = INFRA_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        infra_items.append(scan_text[start:start+250])
-                                    if CONTENT_RE.search(scan_text):
-                                        m = CONTENT_RE.search(scan_text)
-                                        start = max(0, m.start() - 50)
-                                        content_items.append(scan_text[start:start+250])
+                        for bucket, regex in BUCKETS:
+                            bucket += [c for c, _, _ in extract_statements(scan_text, [(regex, '', 0)], limit=1)]
 
-                                elif block.get('type') == 'tool_use':
-                                    tool_name = block.get('name', '')
-                                    tools_used.add(tool_name)
-                                    inp = block.get('input', {})
-                                    if tool_name in ('Edit', 'Write') and 'file_path' in inp:
-                                        files_modified.add(inp['file_path'])
-                                    if tool_name in ('mcp__B12__memory_store', 'mcp__memory__memory_store', 'mcp__memory__store_memory'):
-                                        memory_stores += 1
-                                    elif tool_name in ('mcp__B12__memory_search', 'mcp__memory__memory_search', 'mcp__memory__retrieve_memory'):
-                                        memory_searches += 1
+                    elif block.get('type') == 'tool_use':
+                        tool_name = block.get('name', '')
+                        tools_used.add(tool_name)
+                        inp = block.get('input', {})
+                        if tool_name in ('Edit', 'Write') and 'file_path' in inp:
+                            files_modified.add(inp['file_path'])
+                        if tool_name in ('mcp__B12__memory_store', 'mcp__memory__memory_store', 'mcp__memory__store_memory'):
+                            memory_stores += 1
+                        elif tool_name in ('mcp__B12__memory_search', 'mcp__memory__memory_search', 'mcp__memory__retrieve_memory'):
+                            memory_searches += 1
 
-                # User preference detection
-                if msg_type == 'human':
-                    content = obj.get('message', {}).get('content', '')
-                    text = content if isinstance(content, str) else ''
-                    if isinstance(content, list):
-                        text = ' '.join(b.get('text', '') for b in content if isinstance(b, dict))
-                    if text and PREFERENCE_RE.search(text[:1000]):
-                        m = PREFERENCE_RE.search(text[:1000])
-                        start = max(0, m.start() - 30)
-                        preferences.append(f"[user] {text[start:start+250]}")
-                    if text and CORRECTION_RE.search(text[:1000]):
-                        m = CORRECTION_RE.search(text[:1000])
-                        start = max(0, m.start() - 30)
-                        corrections.append(f"[user] {text[start:start+250]}")
-
-            except (json.JSONDecodeError, KeyError, TypeError):
+            except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
                 continue
 except Exception as e:
     import traceback
@@ -346,8 +314,8 @@ def score_extraction(text, category):
                                                         'düzelttik', 'çözdük', 'giderdik', 'sebebi', 'nedeni'])
         if has_problem and has_resolution:
             score += 3
-        elif has_problem:
-            score += 0  # Problem without resolution = not useful
+        elif has_resolution:
+            score += 1  # "The root cause was X" stands on its own
 
     elif category == 'learning':
         if any(w in text_lower for w in ['turns out', 'gotcha', 'pitfall', 'caveat', 'important to note',
@@ -386,13 +354,6 @@ def score_extraction(text, category):
         if any(w in text_lower for w in ['directory', 'folder', 'path', 'naming', 'convention',
                                           'dizin', 'klasör', 'dosya', 'isimlendirme']):
             score += 2
-
-    elif category == 'correction':
-        if any(w in text_lower for w in ['not', 'actually', 'wrong', 'incorrect', 'should be',
-                                          'değil', 'yanlış', 'hatalı', 'aslında']):
-            score += 2
-        if any(w in text_lower for w in ['changed', 'updated', 'renamed', 'değiştirdik']):
-            score += 1
 
     elif category == 'infra':
         if re.search(r'(?:\d{1,3}\.){3}\d{1,3}', text):  # IP address
@@ -444,7 +405,6 @@ tool_prefs = [t for t in dedup(tool_prefs) if score_extraction(t, 'tool_pref') >
 arch_decisions = [a for a in dedup(arch_decisions) if score_extraction(a, 'arch') >= 1]
 workflows = [w for w in dedup(workflows) if score_extraction(w, 'workflow') >= 1]
 file_conventions = [fc for fc in dedup(file_conventions) if score_extraction(fc, 'file_conv') >= 1]
-corrections = [c for c in dedup(corrections) if score_extraction(c, 'correction') >= 1]
 infra_items = [i for i in dedup(infra_items) if score_extraction(i, 'infra') >= 1]
 content_items = [ci for ci in dedup(content_items) if score_extraction(ci, 'content') >= 1]
 
@@ -542,12 +502,6 @@ if content_items:
         lines.append(f"- {ci}")
     lines.append("")
 
-if corrections:
-    lines.append("## Identity Corrections")
-    for c in corrections:
-        lines.append(f"- {c}")
-    lines.append("")
-
 # User requests (first 8, deduplicated)
 if user_messages:
     lines.append("## What the user asked")
@@ -584,11 +538,11 @@ if user_messages:
 
 # Key outcomes
 if decisions:
-    exec_lines.append(f"  Decision: {decisions[0][:120]}")
+    exec_lines.append(f"  Decision: {decisions[0]}")
 if errors_fixes:
-    exec_lines.append(f"  Fixed: {errors_fixes[0][:120]}")
+    exec_lines.append(f"  Fixed: {errors_fixes[0]}")
 if learnings:
-    exec_lines.append(f"  Learned: {learnings[0][:120]}")
+    exec_lines.append(f"  Learned: {learnings[0]}")
 
 # Files (count only)
 if files_modified:
@@ -600,56 +554,39 @@ executive_summary = '\n'.join(exec_lines[:6])
 # SPRINT HANDOFF — compact state for next session (v12)
 # ═══════════════════════════════════════════════════════════════
 
-NEXT_STEP_RE = re.compile(
-    r'(?i)(?:TODO|next step|yapılacak|sonra|sıradaki|remaining|kalan|pending)\s*[:—-]?\s+(.{10,150})'
-)
-
 handoff_lines = []
 handoff_lines.append(f"## Sprint Handoff: {project_name}")
 handoff_lines.append(f"**Date**: {now}")
 
-# Current tasks: last 3 user messages
-if user_messages:
-    handoff_lines.append("**Tasks**:")
-    for msg in user_messages[-3:]:
-        handoff_lines.append(f"  - {msg[:150]}")
+asked = last_requests(user_messages, waiting, 3, 160)
+if asked:
+    handoff_lines.append("**Asked last**:")
+    handoff_lines += [f"  - {m}" for m in reversed(asked)]
 
-# Completed work
-completed_parts = []
-if files_modified:
-    completed_parts.append(f"{len(files_modified)} files modified")
-if decisions[:2]:
-    for d in decisions[:2]:
-        completed_parts.append(d[:120])
-if completed_parts:
-    handoff_lines.append(f"**Completed**: {'; '.join(completed_parts)}")
+# The last reply says how things stand. What an earlier one planned may be done by now.
+last_reply = scrub(last_reply)
+stand = opening(last_reply)
+if stand:
+    handoff_lines.append(f"**Last reply** (its opening): {stand}")
 
-# Pending items (scan assistant messages for NEXT_STEP patterns)
-pending = []
-for msg in assistant_messages[-10:]:
-    m = NEXT_STEP_RE.search(msg)
-    if m:
-        pending.append(m.group(1).strip()[:120])
+def days_before_the_end(when):
+    try:
+        return (datetime.fromisoformat(stamp.replace('Z', '+00:00')) - datetime.fromisoformat(when.replace('Z', '+00:00'))).days
+    except (ValueError, TypeError, AttributeError):   # no time, or one in another form
+        return 0
+
+# Open work: what the last reply names as open, and the open entries of the task list, the latest first.
+# A long session keeps entries nobody has touched for weeks; those tell nothing about its end.
+pending = open_work(last_reply) + [
+    shorten(scrub(subject), 160) for subject, state, when in sorted(tasks.values(), key=lambda t: str(t[2]), reverse=True)
+    if state in ('pending', 'in_progress') and days_before_the_end(when) < 21]
 if pending:
-    seen_p = set()
-    handoff_lines.append("**Pending**:")
-    for p in pending:
-        if p[:50] not in seen_p:
-            handoff_lines.append(f"  - {p}")
-            seen_p.add(p[:50])
+    handoff_lines.append(f"**Pending**{f' (6 of {len(pending)})' if len(pending) > 6 else ''}:")
+    handoff_lines += [f"  - {p}" for p in pending[:6]]
 
-# Blockers (errors without resolution)
-blockers = []
-for e in errors_fixes:
-    e_lower = e.lower()
-    has_fix = any(w in e_lower for w in ['fixed', 'resolved', 'solved', 'workaround',
-                                          'düzelttik', 'çözdük', 'giderdik'])
-    if not has_fix:
-        blockers.append(e[:120])
-if blockers:
-    handoff_lines.append("**Blockers**:")
-    for b in blockers[:3]:
-        handoff_lines.append(f"  - {b}")
+question = closing_question(last_reply)
+if question:
+    handoff_lines.append(f"**Question to the user**: {shorten(question, 300)}")
 
 # Active files (last 5 modified)
 if files_modified:
@@ -663,13 +600,9 @@ handoff_text = '\n'.join(handoff_lines)
 # ~/.B12 and may be backed up or synced, so a pasted secret must be redacted
 # here too — the DB write is scrubbed separately in the embed step.
 # (scripts/ is already on sys.path above for the shared_patterns import.)
-try:
-    from b12_pii_scrubber import scrub as _pii_scrub
-    summary_text = _pii_scrub(summary_text)
-    executive_summary = _pii_scrub(executive_summary)
-    handoff_text = _pii_scrub(handoff_text)
-except ImportError:
-    pass
+summary_text = scrub(summary_text)
+executive_summary = scrub(executive_summary)
+handoff_text = scrub(handoff_text)
 
 # ═══════════════════════════════════════════════════════════════
 # WRITE OUTPUT FILES
@@ -806,8 +739,8 @@ if not os.path.exists(DB_PATH):
 # Try embedding daemon before loading SentenceTransformer (~4.5s savings)
 _uid = os.getuid() if hasattr(os, 'getuid') else os.getpid()
 # Hardcode /tmp/ — macOS TMPDIR varies per session
-_DAEMON_SOCK = f"/tmp/b12-embed-{_uid}.sock"
-_DAEMON_PID = f"/tmp/b12-embed-{_uid}.pid"
+_DAEMON_SOCK = os.path.join(os.environ.get("B12_EMBED_RUNTIME_DIR", "/tmp"), f"b12-embed-{_uid}.sock")
+_DAEMON_PID = os.path.join(os.environ.get("B12_EMBED_RUNTIME_DIR", "/tmp"), f"b12-embed-{_uid}.pid")
 _USE_DAEMON = False
 
 if os.path.exists(_DAEMON_SOCK) and os.path.exists(_DAEMON_PID):
@@ -889,9 +822,7 @@ try:
     # richness-based level (1.0-2.0) is the summary's DELIBERATE, context-assigned
     # importance, so it is preserved for non-secret summaries — finalize_importance's
     # content heuristic / type floor are intentionally NOT applied here: they would
-    # override the context level and, being fractional, could drop it below the
-    # un-normalized downstream filters that read importance_score raw (e.g.
-    # b12_long_session's >= 0.7/0.8). Same lesson as PreCompact.
+    # override the context level. Same lesson as PreCompact.
     try:
         import b12_importance as _b12imp
         if _b12imp.is_secret(content):
@@ -958,7 +889,6 @@ try:
         '## File Conventions': ('general', 1.1),
         '## Infrastructure': ('infra', 1.5),
         '## Content Decisions': ('content_decision', 1.3),
-        '## Identity Corrections': ('correction', 2.0),
     }
     micro_texts = []
     micro_meta = []
@@ -1021,7 +951,6 @@ try:
         prefix_map = {'decision': 'Decision', 'error_fix': 'Error Fix',
                       'learning': 'Learning', 'progress': 'Progress',
                       'infra': 'Infrastructure', 'content_decision': 'Content Decision',
-                      'correction': 'Identity Correction',
                       'general': section_hdr.lstrip('# ')}
         for bullet in bullets[:5]:
             if not is_actionable(bullet):
@@ -1051,7 +980,7 @@ try:
                 "scope": "project", "type": mem_type,
                 "source_session": session_id[:12],
                 "importance_score": imp,
-                "extraction_method": "regex_v2",
+                "extraction_method": "regex_v2", "whole": True,
                 "extraction_patterns": [_section_hdr.lstrip('# ')]
             })
             m_emb = micro_emb_bytes[i]
@@ -1156,7 +1085,7 @@ if [ "${B12_LLM_PROVIDER:-none}" != "none" ] && [ -f "$TRANSCRIPT_PATH" ]; then
         --event session_end \
         >> "$LOG_DIR/llm-extraction.log" 2>&1 || true
       cleanup_antigravity_transcript
-    ) &
+    ) </dev/null >/dev/null 2>&1 &
     _llm_extraction_started=true
     disown 2>/dev/null
   fi

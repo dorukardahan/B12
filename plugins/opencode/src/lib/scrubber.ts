@@ -66,7 +66,7 @@ const PATTERNS: SecretPattern[] = [
     // the Turkish keywords restore that coverage. (`Ş`→`ş` and `İ`'s siblings the
     // ASCII keywords need are already folded by `/i`.)
     label: "generic",
-    re: /(?<![A-Za-z0-9_])(api[_\-]?key|password|passwd|secret|token|parola|ş[iİ]fre|s[iİ]fre|g[iİ]zl[iİ][_\- ]?anahtar)\s*[=:]\s*['"]?([A-Za-z0-9_\-+=/.]{12,})['"]?/gi,
+    re: /(?<![A-Za-z0-9_])(api[_\-]?key|password|passwd|secret|token|parola|ş[iİ]fre|s[iİ]fre|g[iİ]zl[iİ][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9_\-+=/.]{12,})['"]?/gi,
   },
 ];
 

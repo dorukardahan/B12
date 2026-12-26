@@ -10,7 +10,7 @@
 # Flow:
 #   1. Increment call counter, check rate limit
 #   2. Extract text from tool_result + tool_input
-#   3. Scan with shared_patterns.py regex patterns
+#   3. Pick the whole sentences that match a shared_patterns.py pattern
 #   4. Score ≥ 6 → add to batch buffer
 #   5. Buffer ≥ 3 items → batch INSERT to DB
 #   Fallback: DB contention or daemon down → skip silently
@@ -21,7 +21,7 @@ _B12_HOOK_DIR="${B12_HOOK_DIR:-$HOME/.B12/hooks}"
 . "$_B12_HOOK_DIR/_b12_common.sh"
 
 # ── Self-timeout watchdog (3s — this hook MUST be fast) ──────
-( sleep 3 && kill -TERM $$ 2>/dev/null ) &
+( sleep 3 && kill -TERM $$ 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 _WATCHDOG=$!
 trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 
@@ -88,22 +88,25 @@ fi
 echo "0" > "$COUNTER_FILE"
 
 # ── Extract scannable text ───────────────────────────────────
-# Combine tool_input and tool_result for pattern scanning
-# Truncate to 4000 chars to stay within budget
+# Written prose (not code files) and the tool result, the first 4000 chars. The shell
+# command, search pattern and file path are left out: they are never sentences,
+# and the prose patterns cut pieces such as `since 2026-07-16 --full 2>&1 | tail -8`
+# out of them (`--since`) and stored those as memories.
 SCAN_TEXT=$(echo "$INPUT" | jq -r '
   [
     (.tool_input | if type == "object" then
-      (.content // ""),
-      (.command // ""),
-      (.file_path // ""),
-      (.pattern // "")
+      if (.file_path // .path // "README" | test("(^|/)(README|NOTES|TODO|CHANGELOG)$|\\.(md|mdx|mdc|markdown|txt|rst|adoc|asciidoc|org|qmd|rmd|tex|textile)$"; "i"))
+      then (.content // "") else "" end
     else . end),
-    (.tool_result // "" | if length > 3000 then .[:3000] else . end)
-  ] | map(select(. != null and . != "")) | join("\n")
-' 2>/dev/null | head -c 4000)
+    (.tool_result // "")
+  ] | map(select(. != null and . != "")) | join("\n") | tostring | .[:20000]
+' 2>/dev/null)
 
-# Skip if nothing to scan
-if [ -z "$SCAN_TEXT" ] || [ ${#SCAN_TEXT} -lt 20 ]; then
+# Skip if there is nothing to scan and no batch of three in the buffer. The Stop,
+# SubagentStop and goal hooks fill it, and only this hook stores it. Raw output of
+# failed commands, left there by an older version, does not count and is not stored.
+WAITING=$(grep -vc '"source": "tool_failure"' "$BUFFER_FILE" 2>/dev/null)
+if [ ${#SCAN_TEXT} -lt 20 ] && [ "${WAITING:-0}" -lt 3 ]; then
   echo '{}'
   exit 0
 fi
@@ -218,7 +221,7 @@ try:
         TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, CORRECTION_RE,
         IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
         DB_PATH, content_hash, validate_metadata,
-        summary_filter, classify_by_prefix,
+        summary_filter, classify_by_prefix, clip, extract_statements, leading_sentences,
     )
 except ImportError:
     # shared_patterns not available — skip silently
@@ -234,18 +237,22 @@ except ImportError:
     def _pii_scrub(_s):
         return _s
 
+scan_text = clip(scan_text, 4000)
+
 # ── Layer 0: Skip session summary recitations ───────────────
 if summary_filter(scan_text):
-    sys.exit(0)
+    scan_text = ""
 
 # ── Layer 1: Check for [Label] prefix auto-classification ───
 prefix_classified = False
 prefix_result = classify_by_prefix(scan_text)
-if prefix_result:
-    h = content_hash(scan_text[:200])
+prefix_text = leading_sentences(scan_text) if prefix_result else ""
+if prefix_text:
+    h = content_hash(prefix_text)
     with open(buffer_file, "a") as f:
         f.write(json.dumps({
-            "content": _pii_scrub(scan_text[:300]),
+            "content": _pii_scrub(prefix_text),
+            "whole": True,
             "category": prefix_result["type"],
             "score": 9,
             "hash": h,
@@ -268,33 +275,14 @@ PATTERNS = [
     (BLOCKER_RE,           "blocker",            8),
 ]
 
-matches = []
-seen_hashes = set()
-
 if not prefix_classified:
-    for regex, category, base_score in PATTERNS:
-        for m in regex.finditer(scan_text):
-            text = m.group(0).strip()
-            if len(text) < 15 or len(text) > 500:
-                continue
-            h = content_hash(text)
-            if h in seen_hashes:
-                continue
-            seen_hashes.add(h)
-            matches.append({
-                "content": text,
-                "category": "general",
-                "score": base_score,
-                "hash": h,
-            })
-
-    if not matches:
-        sys.exit(0)
+    matches = [{"content": text, "whole": True, "category": "general", "score": score, "hash": content_hash(text)}
+               for text, _, score in extract_statements(scan_text, PATTERNS)]
 
     # ── ML classify via daemon (LogReg head over embeddings) ─────
     import socket as _sock
     _uid = os.getuid() if hasattr(os, 'getuid') else os.getpid()
-    _daemon_sock = f"/tmp/b12-embed-{_uid}.sock"
+    _daemon_sock = os.path.join(os.environ.get("B12_EMBED_RUNTIME_DIR", "/tmp"), f"b12-embed-{_uid}.sock")
 
     def _daemon_classify(text):
         """Call daemon classify op. Returns type str or None."""
@@ -339,9 +327,11 @@ if os.path.exists(buffer_file):
             line = line.strip()
             if line:
                 try:
-                    buffer_items.append(json.loads(line))
+                    item = json.loads(line)
                 except json.JSONDecodeError:
-                    pass
+                    continue
+                if item.get("source") != "tool_failure":
+                    buffer_items.append(item)
 
 if len(buffer_items) < 3:
     sys.exit(0)
@@ -356,6 +346,7 @@ if not os.path.exists(DB_PATH):
 # DB error retains the buffer for retry instead of silently dropping captures
 # (2026-06-27 audit M2).
 _q5_flush_ok = False
+_inserted_hashes = []
 
 try:
     conn = sqlite3.connect(DB_PATH, timeout=5)
@@ -397,6 +388,7 @@ try:
     import datetime as _dt
     now_iso = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).isoformat()
     inserted = 0
+    _inserted_hashes = []
     dropped_dedup = 0
     dropped_constraint = 0
     _q5_constraint_err = None
@@ -421,6 +413,7 @@ try:
         metadata = validate_metadata({
             "type": item["category"],
             "source": "checkpoint",
+            "whole": bool(item.get("whole")),   # a sentence, not a raw excerpt (see prompt_recall.py)
             "importance_score": importance_score,
             "project": project_name,
             "content_hash": item["hash"],
@@ -454,6 +447,7 @@ try:
             )
             if cur.rowcount > 0:
                 inserted += 1
+                _inserted_hashes.append(item["hash"])
             else:
                 # rowcount 0 == content_hash already present == genuine dedup.
                 dropped_dedup += 1
@@ -520,6 +514,26 @@ if _q5_flush_ok:
             pass
     with open(last_flush_file, "w") as f:
         f.write(str(now))
+
+# Embed the rows this flush inserted. Without a vector a memory is reachable by
+# FTS only, never by semantic search; this path skipped vectors entirely and
+# left thousands of checkpoint rows FTS-only. Storing a vector needs sqlite-vec,
+# which this python3 does not have, so the B12 venv does it. Best effort and
+# outside the buffer lock: a miss (daemon down, timeout) is filled by the
+# SessionStart safety net.
+_venv_python = os.path.expanduser("~/.local/b12-venv/bin/python3")
+if _inserted_hashes and os.access(_venv_python, os.X_OK):
+    try:
+        _b12_fcntl.flock(_b12_lock_fh.fileno(), _b12_fcntl.LOCK_UN)
+    except (OSError, NameError):
+        pass
+    try:
+        import subprocess as _sp
+        _sp.run([_venv_python, os.path.join(scripts_dir, "embedding_backfill.py"),
+                 "--hashes", ",".join(_inserted_hashes), "--quiet"],
+                stdin=_sp.DEVNULL, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, timeout=90)
+    except Exception:
+        pass
 
 PYEOF
 } >/dev/null 2>&1 &

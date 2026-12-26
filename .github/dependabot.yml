@@ -10,6 +10,15 @@ updates:
     labels:
       - "dependencies"
       - "python"
+    groups:
+      python-maintenance:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     # Mini Shai-Hulud policy: auto-merge OFF; every dep update goes through
     # manual review + supply-chain check before landing on main.
     rebase-strategy: "auto"
@@ -24,4 +33,13 @@ updates:
     labels:
       - "dependencies"
       - "github-actions"
+    groups:
+      actions-maintenance:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     rebase-strategy: "auto"

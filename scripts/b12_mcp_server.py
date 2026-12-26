@@ -24,7 +24,7 @@ try:
     # is unchanged between v1 FastMCP and v2 MCPServer. The shared-daemon bridge
     # normalizes the low-level server and JSON-RPC envelope differences.
     from mcp.server.fastmcp import FastMCP
-except ImportError:  # pragma: no cover — exercised on mcp>=2 environments
+except ImportError:  # pragma: no cover — SDK v2, which CI starts too
     from mcp.server.mcpserver import MCPServer as FastMCP
 from shared_patterns import is_usable_identity_dimension, is_usable_session_id
 
@@ -68,7 +68,7 @@ _EMBED_PYTHON = _sys.executable
 # falls back to legacy in-process stdio mode below — non-Claude-Code consumers
 # (Codex, Gemini, Kimi, OpenCode, Grok) see zero behaviour change either way.
 MCP_DAEMON_SOCK = os.environ.get("B12_MCP_DAEMON_SOCK", f"/tmp/b12-mcp-{_UID}.sock")
-B12_VERSION = "v11.83.0"
+B12_VERSION = "v11.86.4"
 
 # Fix C — resilient proxy reconnect. When the daemon-side socket closes while the
 # host CLI's stdin is still open (daemon restart by launchd/RSS-guard, redeploy,
@@ -76,10 +76,14 @@ B12_VERSION = "v11.83.0"
 # the cached MCP `initialize` + `notifications/initialized` so the host never sees
 # the break. Set B12_MCP_PROXY_RECONNECT=0 to disable (exit-on-EOF legacy behavior).
 _PROXY_RECONNECT = os.environ.get("B12_MCP_PROXY_RECONNECT", "1") != "0"
+# The default must outlast one throttled launchd respawn: if the first spawn after
+# a restart exits at once, launchd waits ThrottleInterval (30s in the plist) before
+# the next try, and the daemon then needs a few seconds to cold-start. A 30s budget
+# expired just before that and left every open session disconnected.
 try:
-    _RECONNECT_BUDGET_S = max(0.0, float(os.environ.get("B12_MCP_RECONNECT_BUDGET", "30")))
+    _RECONNECT_BUDGET_S = max(0.0, float(os.environ.get("B12_MCP_RECONNECT_BUDGET", "45")))
 except (TypeError, ValueError):
-    _RECONNECT_BUDGET_S = 30.0
+    _RECONNECT_BUDGET_S = 45.0
 
 # ── SQLite access (BB1: per-connection, off the event loop) ──────
 # Reads run concurrently on a thread pool — WAL allows many concurrent readers —
@@ -188,7 +192,8 @@ def _ensure_fts_sync_triggers(db, table, cols, names):
     _u = db.execute(
         "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (upd,)
     ).fetchone()
-    if res not in _have or not _u or "old.deleted_at IS NULL" not in (_u[0] or ""):
+    _guard = "WHEN new.deleted_at IS NULL AND old.deleted_at IS NULL"
+    if res not in _have or not _u or _guard not in " ".join((_u[0] or "").split()):
         for _t in (upd, sdl, res):
             db.execute(f"DROP TRIGGER IF EXISTS {_t}")
         db.execute(f"""
@@ -212,6 +217,11 @@ def _ensure_fts_sync_triggers(db, table, cols, names):
                 INSERT INTO {table}(rowid, {col_csv}) VALUES (new.id, {_src('new')});
             END
         """)
+        if _u and sdl in _have:
+            # The former update trigger took a hidden row off the index a second time. Its
+            # row count is too low then, and bm25() returns NULL for a frequent word.
+            db.execute(f"INSERT INTO {table}({table}) VALUES('delete-all')")
+            db.execute(f"INSERT INTO {table}(rowid, {col_csv}) SELECT id, {_src('memories')} FROM memories WHERE deleted_at IS NULL")
 
 
 def _ensure_schema(db: sqlite3.Connection) -> None:
@@ -390,6 +400,14 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
             SELECT RAISE(ABORT, 'B12: metadata must be valid JSON');
         END
     """)
+    # No search for a tag finds a row that holds the JSON text of a list. What cannot be repaired
+    # now (a busy store, an index that is still empty) must not cost the user the server.
+    try:
+        for row in db.execute("SELECT id, tags FROM memories WHERE tags LIKE '[%'").fetchall():
+            if _normalize_tags(row[1]) != row[1]:
+                db.execute("UPDATE memories SET tags = ? WHERE id = ? AND tags = ?", (_normalize_tags(row[1]), *row))
+    except sqlite3.DatabaseError:
+        pass
     db.commit()
 
 
@@ -704,6 +722,16 @@ def _flush_session_tracker(db: sqlite3.Connection | None, tracker: dict | None =
 
 server = FastMCP("B12", lifespan=lifespan)
 
+# config/memory-policy.md, which is not deployed next to the server; tests/test_memory_policy.py compares them.
+MEMORY_POLICY = """- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end."""
+# After FastMCP has configured logging: collapse known protocol-probe warnings
+# from the pinned SDK (see b12_log_noise.py).
+from b12_log_noise import quiet_mcp_protocol_noise
+quiet_mcp_protocol_noise()
+
 
 # ── Helpers ──────────────────────────────────────────────────────
 
@@ -940,8 +968,16 @@ def compute_content_hash(content: str) -> str:
 
 def _normalize_tags(tags) -> str:
     if tags is None: return ""
-    if isinstance(tags, list): return ",".join(t.strip() for t in tags if t)
-    return str(tags)
+    join = lambda tags: ",".join(dict.fromkeys(t for t in (str(t).strip() for t in tags if t is not None) if t))
+    text = join(tags) if isinstance(tags, list) else str(tags)
+    if not text.lstrip().startswith("["): return text
+    # The JSON text of a list, whole, cut at its commas, or joined with more tags: '["a", "b"],proj:x'
+    try:
+        listed, end = json.JSONDecoder().raw_decode(text.lstrip())
+    except (ValueError, RecursionError):
+        return text
+    rest = text.lstrip()[end:]
+    return join(listed + rest.split(",")) if rest.strip()[:1] in ("", ",") else text   # "[1] note" is text
 
 
 def _now():
@@ -1093,6 +1129,53 @@ def _unified_score(row, relevance: float) -> float:
     )
 
 
+SEARCH_COLLAPSE_COSINE = 0.95
+SEARCH_REFILL_POOL_MAX = 300  # deepest candidate pool for the refill pass
+
+
+def _unit_vector(blob):
+    """float32 blob -> normalized list, or None."""
+    import array
+    import math
+    if not blob:
+        return None
+    v = array.array("f")
+    v.frombytes(bytes(blob))
+    norm = math.sqrt(sum(x * x for x in v))
+    return [x / norm for x in v] if norm else None
+
+
+def _proj_tags(row) -> frozenset:
+    return frozenset(t.strip() for t in (row["tags"] or "").split(",") if t.strip().startswith("proj:"))
+
+
+def _collapse_ranked(ranked, vectors, limit, threshold=SEARCH_COLLAPSE_COSINE):
+    """Greedy, in rank order: a hit whose vector has cosine >= threshold to a
+    higher-ranked kept hit of the same type and project is folded into it, so
+    near-duplicates do not crowd distinct memories out of the top `limit`.
+    Nothing is deleted; folded ids are reported with the hit they fold into.
+    Hits without a vector are always kept. Returns (kept, {kept_id: [ids]})."""
+    kept, kept_vecs, folded = [], [], {}
+    for row, score in ranked:
+        if len(kept) >= limit:
+            break
+        v = vectors.get(row["id"])
+        into = None
+        if v is not None:
+            for (krow, _), kv in zip(kept, kept_vecs):
+                if (kv is not None and krow["memory_type"] == row["memory_type"]
+                        and _proj_tags(krow) == _proj_tags(row)
+                        and sum(a * b for a, b in zip(v, kv)) >= threshold):
+                    into = krow["id"]
+                    break
+        if into is not None:
+            folded.setdefault(into, []).append(row["id"])
+            continue
+        kept.append((row, score))
+        kept_vecs.append(v)
+    return kept, folded
+
+
 def _fmt_memory(row, score=None) -> str:
     p = [f"[{row['memory_type'] or 'general'}] {row['content'][:500]}"]
     if row["tags"]: p.append(f"  Tags: {row['tags']}")
@@ -1105,7 +1188,7 @@ def _fmt_memory(row, score=None) -> str:
 
 @server.tool()
 async def memory_store(content: str, metadata: dict | None = None) -> str:
-    """Store a new memory with optional metadata, tags, and type."""
+    """Store a new memory. Tags and type go into metadata: {"tags": ["proj:<name>"], "type": "decision", "scope": "project"}."""
     _require_db()
     tracker = _current_session_tracker()
     tracker["tool_calls"] += 1
@@ -1384,6 +1467,7 @@ async def memory_search(
     max_response_chars: int = int(os.environ.get("MCP_MAX_RESPONSE_CHARS", "40000")),
 ) -> str:
     """Search memories by semantic similarity, full-text, or hybrid.
+    A memory has to have every one of `tags`; `after` and `before` are ISO dates (2026-01-15).
     Set stemmed=True to use porter-stemmed FTS (matches morphological variants: run/running/ran)."""
     _require_db()
     tracker = _current_session_tracker()
@@ -1418,6 +1502,10 @@ async def memory_search(
             pass
 
     where_sql = " AND ".join(wheres)
+    # Collapsing folds near-identical hits, so fetch a deeper candidate pool:
+    # otherwise folded slots would stay empty instead of going to distinct hits.
+    _collapse_on = _HAS_VEC and os.environ.get("B12_SEARCH_COLLAPSE", "1") != "0"
+    pool = limit * 3 if _collapse_on else limit
 
     # Exact + FTS reads run off the loop on a read-pool connection. The closure
     # mutates `results` (loop-local) on the read thread; the `await` is a
@@ -1429,7 +1517,7 @@ async def memory_search(
                 f"""SELECT * FROM memories m
                     WHERE m.content LIKE ? AND {where_sql}
                     ORDER BY m.created_at DESC LIMIT ?""",
-                [f"%{query}%"] + params + [limit],
+                [f"%{query}%"] + params + [pool],
             ).fetchall()
             for r in exact_rows:
                 results[r["content_hash"]] = (r, _unified_score(r, 0.9))
@@ -1465,7 +1553,7 @@ async def memory_search(
                             JOIN memories m ON m.id = {_fts_join_col}
                             WHERE fts.content MATCH ? AND {where_sql}
                             ORDER BY rank LIMIT ?""",
-                        [fts_query] + params + [limit],
+                        [fts_query] + params + [pool],
                     ).fetchall()
                     for r in fts_rows:
                         h = r["content_hash"]
@@ -1479,17 +1567,21 @@ async def memory_search(
                 except Exception:
                     continue  # FTS match syntax error, try next
 
-    await _read(_exact_fts_reads)
-
     # ── Semantic search via daemon (off the writer — daemon call is slow) ──
-    if mode in ("semantic", "hybrid") and query:
+    _daemon_down = []  # set when the daemon gave no answer; the refill pass skips it
+
+    async def _semantic_reads():
+        if mode not in ("semantic", "hybrid") or not query or _daemon_down:
+            return
         resp = await daemon_request_async(
             "semantic_search",
             queue_timeout=_MEMORY_SEARCH_DAEMON_QUEUE_TIMEOUT,
             query=query,
             db_path=DB_PATH,
-            limit=limit * 2,
+            limit=pool * 2,
         )
+        if resp is None:
+            _daemon_down.append(True)
         if resp and resp.get("results"):
             def _semantic_merge(db):
                 for hit in resp["results"]:
@@ -1517,15 +1609,57 @@ async def memory_search(
                 f"""SELECT * FROM memories m
                     WHERE {where_sql}
                     ORDER BY m.created_at DESC LIMIT ?""",
-                params + [limit],
+                params + [pool],
             ).fetchall()
             for r in rows:
                 results[r["content_hash"]] = (r, 0.5)
 
-    await _read(_fallback_reads)
+    async def _gather():
+        results.clear()
+        await _read(_exact_fts_reads)
+        await _semantic_reads()
+        await _read(_fallback_reads)
 
-    # ── Sort and format ──────────────────────────────────────
-    sorted_results = sorted(results.values(), key=lambda x: x[1], reverse=True)[:limit]
+    async def _collapse(ranked):
+        def _vectors(db):
+            out = {}
+            for row, _sc in ranked[:pool * 2]:
+                try:
+                    hit = db.execute("SELECT content_embedding FROM memory_embeddings WHERE rowid = ?",
+                                     (row["id"],)).fetchone()
+                except sqlite3.Error:
+                    return {}
+                if hit:
+                    out[row["id"]] = _unit_vector(hit[0])
+            return out
+        try:
+            vectors = await _read(_vectors)
+        except Exception:
+            vectors = {}
+        return _collapse_ranked(ranked, vectors, limit)
+
+    # ── Sort, collapse near-duplicates, format ───────────────
+    await _gather()
+    ranked = sorted(results.values(), key=lambda x: x[1], reverse=True)
+    folded: dict = {}
+    if _collapse_on:
+        sorted_results, folded = await _collapse(ranked)
+        # Near-duplicates can fill the whole pool, leaving fewer than `limit` hits
+        # after folding. Fetch once more from a deeper pool so the freed slots go to
+        # distinct memories. A pool that was not filled has nothing more to give.
+        if len(sorted_results) < limit and len(ranked) >= pool and pool < SEARCH_REFILL_POOL_MAX:
+            pool = min(limit * 10, SEARCH_REFILL_POOL_MAX)
+            first = dict(results)
+            await _gather()
+            # Keep first-pass hits the refill did not find again (its semantic call
+            # can fail), at their first-pass score when that is higher.
+            for h, (row, sc) in first.items():
+                if h not in results or results[h][1] < sc:
+                    results[h] = (row, sc)
+            ranked = sorted(results.values(), key=lambda x: x[1], reverse=True)
+            sorted_results, folded = await _collapse(ranked)
+    else:
+        sorted_results = ranked[:limit]
 
     if not sorted_results:
         return "No memories found."
@@ -1568,6 +1702,9 @@ async def memory_search(
     total_chars = 0
     for row, score in sorted_results:
         entry = _fmt_memory(row, score) + "\n"
+        if folded.get(row["id"]):
+            ids = folded[row["id"]]
+            entry += f"  (+{len(ids)} near-identical: " + ", ".join(f"#{i}" for i in ids) + ")\n"
         if total_chars + len(entry) > max_response_chars:
             output_parts.append(f"\n... truncated ({len(sorted_results)} total)")
             break
@@ -1843,8 +1980,8 @@ async def memory_forget(
     Three modes:
 
       privatize (default, soft, reversible)
-        Flip the row's tags to include `private` so cross-project
-        recall excludes it. The content stays in the DB; running
+        Add the tag `private` to the row. Nothing filters on that tag
+        yet, so searches still show it; memory_delete hides a row.
         memory_update with tags removal undoes the privatize.
 
       hard_delete (irreversible)
@@ -2105,8 +2242,9 @@ async def memory_session_context(
     project_name: str = "",
     cwd: str = "",
 ) -> str:
-    """Get session start context: pre-fetched project memories, last session summary,
-    and behavioral instructions. Call this FIRST in every new session.
+    """Get the broad context of a project: its recent memories, the last session summary,
+    the user profile and the memory policy. For a task that needs this history and does not
+    have it; not a step for every new session (where B12 has hooks, they inject it).
 
     Returns a Markdown-formatted block. Per-row content is trimmed at
     RENDER_CONTENT_CAP_CHARS (600) with a "…(truncated)" breadcrumb so
@@ -2206,7 +2344,7 @@ async def memory_session_context(
                 ts = _short_iso(m["created_at"] if "created_at" in m.keys() else None,
                                 m["created_at_iso"] if "created_at_iso" in m.keys() else None)
                 ts_suffix = f"  _({ts})_" if ts else ""
-                sections.append(f"- [{m['memory_type']}] {_trim(m['content'])}{ts_suffix}")
+                sections.append(f"- [{m['memory_type'] or 'general'}] {_trim(m['content'])}{ts_suffix}")
                 boost_ids.append(m['id'])
             # Spaced repetition: boost retrieved memories
             if boost_ids:
@@ -2238,7 +2376,7 @@ async def memory_session_context(
                 ts = _short_iso(m["created_at"] if "created_at" in m.keys() else None,
                                 m["created_at_iso"] if "created_at_iso" in m.keys() else None)
                 ts_suffix = f"  _({ts})_" if ts else ""
-                sections.append(f"- [{m['memory_type']}] {_trim(m['content'])}{ts_suffix}")
+                sections.append(f"- [{m['memory_type'] or 'general'}] {_trim(m['content'])}{ts_suffix}")
 
         # 3. Last session summary for this project
         if project_name:
@@ -2278,10 +2416,7 @@ async def memory_session_context(
     # 5. Behavioral instructions
     sections.append("## Instructions")
     sections.append(
-        "- Search memory before answering questions about past work\n"
-        "- Store decisions, errors/fixes, and learnings as memories\n"
-        "- Include tags (proj:<name>) and metadata (scope, importance_score) when storing\n"
-        "- Update existing memories instead of creating duplicates"
+        MEMORY_POLICY + "\n- When storing, put `tags` (proj:<name>) and `scope` into `metadata`."
     )
 
     if not sections:
@@ -2358,7 +2493,12 @@ async def memory_consolidate(
     lines.append(f"  Memories processed:    {result.memories_processed}")
     lines.append(f"  Clusters found:        {result.clusters_found}")
     lines.append(f"  Deduplicated:          {result.memories_deduplicated}")
+    if getattr(result, "dedup_deferred", 0):
+        lines.append(f"  Dedups deferred:       {result.dedup_deferred} (per-run limit; next run continues)")
     lines.append(f"  Merged:                {result.memories_merged}")
+    lines.append(f"  Merge candidates:      {getattr(result, 'merge_candidates', 0)} (reported, not merged)")
+    if getattr(result, "aborted", ""):
+        lines.append(f"  ABORTED: {result.aborted}")
     lines.append(f"  Contradictions flagged: {result.contradictions_flagged}")
 
     if dry_run and result.dry_run_report:
@@ -2424,8 +2564,9 @@ async def memory_refine(
         if isinstance(c, dict) and c.get("content"):
             valid.append({
                 "content": str(c["content"]),
-                "memory_type": str(c.get("memory_type", "general")),
-                "tags": str(c.get("tags", "")),
+                # `or`, not a .get() default: an explicit JSON null must not become "None".
+                "memory_type": str(c.get("memory_type") or "general"),
+                "tags": str(c.get("tags") or ""),
             })
 
     if not valid:
@@ -2442,7 +2583,7 @@ async def memory_refine(
     lines = [f"Refined {len(valid)} candidates \u2192 {len(refined)} unique memories:\n"]
     for r in refined:
         quality_bar = "\u2588" * int(r["quality_score"] * 10) + "\u2591" * (10 - int(r["quality_score"] * 10))
-        lines.append(f"[{quality_bar}] {r['quality_score']:.2f} | {r['memory_type']} | {r['content'][:120]}")
+        lines.append(f"[{quality_bar}] {r['quality_score']:.2f} | {r['memory_type'] or 'general'} | {r['content'][:120]}")
         if r["group_size"] > 1:
             lines.append(f"  \u21b3 merged {r['group_size']} near-duplicates")
 
@@ -2467,11 +2608,8 @@ async def memory_surface(
     context: str = "",
     trigger_type: str = "topic",
 ) -> str:
-    """Proactively surface relevant memories based on context.
-
-    Searches for memories related to the given context (file path, error message,
-    or topic keywords) and returns relevant past knowledge. Useful on platforms
-    without hook support (Gemini CLI, Codex CLI, etc.).
+    """Find memories about a file, an error or a topic, when the task needs history
+    that is neither in the conversation nor in the project files.
 
     Args:
         context: The context to search for (file path, error text, or topic)
@@ -2796,7 +2934,7 @@ async def resource_project_context(name: str) -> str:
         if proj_memories:
             sections.append(f"## Project Memories ({name})")
             for m in proj_memories:
-                sections.append(f"- [{m['memory_type']}] {m['content'][:300]}")
+                sections.append(f"- [{m['memory_type'] or 'general'}] {m['content'][:300]}")
 
         # Last session summary
         last_summary = db.execute("""
@@ -2815,10 +2953,7 @@ async def resource_project_context(name: str) -> str:
     # Behavioral instructions (no DB needed)
     sections.append("## Instructions")
     sections.append(
-        "- Search memory before answering questions about past work\n"
-        "- Store decisions, errors/fixes, and learnings as memories\n"
-        "- Include tags (proj:<name>) and metadata when storing\n"
-        "- Update existing memories instead of creating duplicates"
+        MEMORY_POLICY + "\n- When storing, put `tags` (proj:<name>) and `scope` into `metadata`."
     )
 
     return "\n\n".join(sections) if sections else "No project context available."
@@ -2871,7 +3006,7 @@ async def resource_stats() -> str:
         "## By Type",
     ]
     for r in type_rows:
-        lines.append(f"- {r['memory_type']}: {r['cnt']}")
+        lines.append(f"- {r['memory_type'] or 'none'}: {r['cnt']}")
     if edge_types:
         lines.append("")
         lines.append("## Edge Types")
@@ -3054,7 +3189,7 @@ async def _run_as_proxy(sock_path: str) -> None:
         replays `notifications/initialized`, synthesizes a retryable error for each
         in-flight request, and resumes — so Claude Code never sees the break. If
         reconnection can't succeed within B12_MCP_RECONNECT_BUDGET seconds (default
-        30, ~one launchd respawn), or the reconnect negotiates a different protocol/
+        45, one throttled launchd respawn plus a cold start), or the reconnect negotiates a different protocol/
         capability set, the proxy exits (legacy behavior: B12 shows disconnected
         until a manual /mcp). Set B12_MCP_PROXY_RECONNECT=0 to disable entirely.
     """

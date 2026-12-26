@@ -35,8 +35,8 @@ done
 # Singleton: daemon uses fcntl.flock() — only one instance can run.
 _UID=$(id -u 2>/dev/null || echo $$)
 # Hardcode /tmp/ — macOS TMPDIR varies per session, causing mismatch with daemon
-EMBED_SOCK="/tmp/b12-embed-${_UID}.sock"
-EMBED_LOCK="/tmp/b12-embed-${_UID}.lock"
+EMBED_SOCK="${B12_EMBED_RUNTIME_DIR:-/tmp}/b12-embed-${_UID}.sock"
+EMBED_LOCK="${B12_EMBED_RUNTIME_DIR:-/tmp}/b12-embed-${_UID}.lock"
 VENV_PYTHON="$HOME/.local/b12-venv/bin/python3"
 B12_SCRIPTS="${B12_HOOK_DIR:-$HOME/.B12/hooks}/scripts"
 DAEMON_SCRIPT="$B12_SCRIPTS/embed_daemon.py"
@@ -61,6 +61,16 @@ fi
 # Start daemon only if no existing instance detected
 if $_DAEMON_NEEDED && [ -x "$VENV_PYTHON" ] && [ -f "$DAEMON_SCRIPT" ]; then
   "$VENV_PYTHON" "$DAEMON_SCRIPT" > /dev/null 2>&1 &
+  disown 2>/dev/null
+fi
+
+# Vector safety net: a memory stored while the daemon was down, or by a path that
+# skips vectors, is reachable by FTS only. Fill up to 200 such rows, at most once
+# an hour, never twice at once. Detached with all stdio closed so it neither
+# delays this hook nor holds its output pipe; it waits for the daemon itself.
+if [ -x "$VENV_PYTHON" ] && [ -f "$B12_SCRIPTS/embedding_backfill.py" ]; then
+  nice -n 10 "$VENV_PYTHON" "$B12_SCRIPTS/embedding_backfill.py" \
+    --if-due 3600 --limit 200 --wait-daemon 120 --quiet </dev/null >/dev/null 2>&1 &
   disown 2>/dev/null
 fi
 
@@ -106,6 +116,33 @@ B12_BASE="${B12_DATA_DIR:-$HOME/.B12}"
 # an FS report to stdout (not a clean failure), so a BSD-first probe poisons the
 # mtime; the all-digits guard is belt-and-suspenders. (audit #8; matches _b12_common.sh)
 file_mtime() { local m; m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); case "$m" in ''|*[!0-9]*) echo "0" ;; *) echo "$m" ;; esac; }
+
+# Health snapshot: vector coverage and launchd job status, refreshed at most hourly
+# by a detached run, so silent failures show up without anyone running
+# b12_health.py. The snapshot only refreshes when a session starts, so its age
+# says nothing by itself. The marker records when the outstanding attempt began
+# and is not reset by retries, so a writer that keeps failing is reported once
+# its first attempt is 10 minutes old, however often sessions start.
+_HS="$B12_BASE/health-snapshot.json"
+_HS_SPAWNED="$B12_BASE/.health-snapshot.spawned"
+HEALTH_WRITER_FAILED=0
+if [ -x "$VENV_PYTHON" ] && [ -f "$B12_SCRIPTS/b12_health.py" ]; then
+  _hs_now=$(date +%s); _hs_m=$(file_mtime "$_HS"); _hs_sp=$(file_mtime "$_HS_SPAWNED")
+  _hs_spawn=0
+  if [ $(( _hs_now - _hs_m )) -ge 3600 ]; then
+    if [ "$_hs_sp" -le "$_hs_m" ]; then  # no outstanding attempt: start one
+      mkdir -p "$B12_BASE" 2>/dev/null && touch "$_HS_SPAWNED" 2>/dev/null
+      _hs_spawn=1
+    elif [ $(( _hs_now - _hs_sp )) -gt 600 ]; then  # it wrote nothing: report, retry
+      HEALTH_WRITER_FAILED=1
+      _hs_spawn=1
+    fi  # else the outstanding writer may still be running
+  fi
+  if [ "$_hs_spawn" = 1 ]; then
+    nice -n 10 "$VENV_PYTHON" "$B12_SCRIPTS/b12_health.py" --snapshot "$_HS" </dev/null >/dev/null 2>&1 &
+    disown 2>/dev/null
+  fi
+fi
 
 # Configured per-phase pagerank budget (seconds): env, sanitized to a
 # non-negative int, clamped <15s watchdog. 0 = documented opt-out (no
@@ -303,10 +340,10 @@ CROSS_PROJECT_HINT=""
 INDEX_FILE="$SUMMARY_DIR/cross-project-index.json"
 if [ -f "$INDEX_FILE" ] && command -v jq &>/dev/null; then
   CROSS_PROJECT_HINT=$(jq -r --arg proj "$PROJECT_NAME" '
-    [.topics | to_entries[] |
-     select(.value | to_entries | map(select(.key != $proj)) | length > 0) |
-     "\(.key) (in: \(.value | to_entries | map(select(.key != $proj)) | map(.key) | .[0:3] | join(", ")))"]
-    | .[0:8] | join("; ")
+    [.topics_by_tag // {} | to_entries[] | select(.value | has($proj))
+     | {topic: .key, others: (.value | del(.[$proj]) | to_entries | sort_by(-.value))} | select(.others != [])]
+    | sort_by(-(.others | map(.value) | add), .topic) | .[0:8]
+    | map("\(.topic) (in: \(.others[0:3] | map(.key) | join(", ")))") | join("; ")
   ' "$INDEX_FILE" 2>/dev/null)
 fi
 
@@ -318,8 +355,8 @@ DIGEST_FILE="$B12_BASE/memory-logs/feedback-digest.md"
 if [ -f "$DIGEST_FILE" ]; then
   DIGEST_AGE=$(( $(date +%s) - $(file_mtime "$DIGEST_FILE") ))
   if [ "$DIGEST_AGE" -lt 1209600 ]; then
-    # Extract only the Alerts section (most actionable)
-    FEEDBACK_HINT=$(sed -n '/^## Alerts/,/^## /p' "$DIGEST_FILE" 2>/dev/null | head -5)
+    # Only the alerts, and none of a digest from before v11.86.3 ("## Alerts"): some were always wrong
+    FEEDBACK_HINT=$(sed -n '/^## Current alerts/,/^## [^C]/p' "$DIGEST_FILE" 2>/dev/null | head -5)
   fi
 fi
 
@@ -406,11 +443,11 @@ if [ -f "$DB_PATH" ]; then
     fi
 
     PROJ_MEMS=$(sqlite3 "$DB_PATH" "
-      SELECT '[' || m.memory_type || '] ' || substr(m.content, 1, 200)
+      SELECT '[' || COALESCE(m.memory_type, 'general') || '] ' || substr(m.content, 1, 200)
       FROM memories m
       WHERE m.deleted_at IS NULL
         AND (m.valid_until IS NULL OR m.valid_until > datetime('now'))
-        AND m.memory_type != 'session_summary'
+        AND (m.memory_type IS NULL OR m.memory_type != 'session_summary')
         AND m.tags NOT LIKE '%session-summary%'
         AND (
           ${TAG_COND}
@@ -432,7 +469,7 @@ if [ -f "$DB_PATH" ]; then
 
   # Universal knowledge (cross-project patterns, CLI tricks, lessons)
   UNIVERSAL_MEMS=$(sqlite3 "$DB_PATH" "
-    SELECT '[' || memory_type || '] ' || substr(content, 1, 200)
+    SELECT '[' || COALESCE(memory_type, 'general') || '] ' || substr(content, 1, 200)
     FROM memories
     WHERE tags LIKE '%user:universal%'
       AND deleted_at IS NULL
@@ -461,38 +498,28 @@ escape_json() {
 # ═══════════════════════════════════════════════════════════════
 # SHARED VARIABLES — used by both startup and compact paths
 # ═══════════════════════════════════════════════════════════════
+_NL=$'\n'   # the text is built with \n; printf '%b' would also run a \c or \t in a path or a memory
 PARENT_INFO=""
 [ -n "$PARENT_PROJECT" ] && PARENT_INFO=" (parent: ${PARENT_PROJECT})"
 
 STORE_TAG="proj:${PROJECT_NAME}"
-SEARCH_HINT="Default: tags=[\"proj:${PROJECT_NAME}\"] to get project context."
+SEARCH_HINT="tags=[\"proj:${PROJECT_NAME}\"]."
 if [ -n "$PARENT_PROJECT" ]; then
   STORE_TAG="proj:${PARENT_PROJECT}"
-  SEARCH_HINT="Default: tags=[\"proj:${PARENT_PROJECT}\"] (parent project). Also try proj:${PROJECT_NAME} for subdir-specific."
+  SEARCH_HINT="tags=[\"proj:${PARENT_PROJECT}\"] (parent project), or proj:${PROJECT_NAME} for this directory."
 fi
 
-# Behavioral instructions — v8 (2026-05-17): directive primer
-#
-# Forensic audit 2026-03-16..2026-05-17 flagged 30 of 36 in-window
-# Claude Code sessions (83%) reading this block and calling zero memory
-# tools. v7 was descriptive ("memory_search can ...") which left the
-# trigger up to the model. v8 leads with the trigger condition, keeps
-# the store-tag policy because it stays session-dynamic, and condenses
-# the emoji-pill detail to one line.
-# v7 lineage: ~600 chars (down from v6 ~2000). Static instructions live
-# in skills/b12-memory/SKILL.md.
-BEHAVIORAL_INSTR="CALL memory_search BEFORE answering when ANY of these holds:"
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n- user uses a recall verb (EN: remember, recall, last time, before, previously, prior, earlier, said, told, mentioned, stored / TR: hat\u0131rla, hat\u0131rl\u0131yor, ge\u00e7en sefer, daha \u00f6nce, \u00f6nceki, demi\u015ftik, s\u00f6ylemi\u015ftim, kaydetmi\u015ftik)"
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n- user references work that is not visible in the current conversation"
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n- starting a non-trivial task in this project"
+# Behavioral instructions: the policy of config/memory-policy.md, word for word (tests/test_memory_policy.py),
+# and the tags of this project. Everything else stands in skills/b12-memory/SKILL.md.
+read -r -d '' BEHAVIORAL_INSTR <<'EOF'
+B12 hooks inject this startup context and capture the session summary. Use the MCP tools only for targeted cross-session recall or explicit memory management.
 
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nCALL memory_store WHEN: a decision, fact, preference, or workflow pattern that should outlive this conversation. Store silently. Always include tags [${STORE_TAG}, user:${SETUP_CONTEXT}] and metadata {project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}."
-
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nSEARCH HINT: ${SEARCH_HINT} Few results (<3): widen scope, remove tag filter."
-
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nTOOLS: memory_search (mode=hybrid, ISO-date after/before), memory_store, memory_update, memory_quality. Pill: ( \ud83d\udc8a B12 \ud83e\udde0 : found N memories about [topic] \u2705 ) on retrieval, ( \ud83d\udc8a B12 \ud83e\udde0 : saved to memory \u2705 ) on store, \u274c only when user explicitly asked and nothing was found."
-
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nFor importance scoring, time search, scope types, and dual memory layers: invoke /b12-memory skill."
+- Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
+- Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
+EOF
+BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nWhen you store: metadata {tags:[\"${STORE_TAG}\", \"user:${SETUP_CONTEXT}\"], project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}. When you search: ${SEARCH_HINT} With fewer than three results, drop the tag filter. After a search that helped, show ( 💊 B12 🧠 : found N memories about [topic] ✅ ), after storing ( 💊 B12 🧠 : saved to memory ✅ ). Scope types, importance and dates: /b12-memory skill."
 
 if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # ═══════════════════════════════════════════════════════════
@@ -524,6 +551,24 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
     CONTEXT="${CONTEXT}\n\n--- CONTENT GUARDRAILS ---\n${CONTENT_GUARDRAILS}\n--- END GUARDRAILS ---"
   fi
 
+  # Health line: up to three open issues from the last snapshot, or a writer that
+  # failed. No snapshot yet (first session) adds nothing.
+  HEALTH_WARN=""
+  _HEALTH_CMD="~/.local/b12-venv/bin/python3 ~/.B12/hooks/scripts/b12_health.py"
+  if [ "$HEALTH_WRITER_FAILED" = 1 ]; then
+    HEALTH_WARN="[B12 HEALTH] The health snapshot was not written after its last run, so health problems are not being reported. Run: ${_HEALTH_CMD}"
+  elif [ -f "$_HS" ]; then
+    _hs_issues=$(jq -r '.issues[]?' "$_HS" 2>/dev/null | head -3 | cut -c1-220 | paste -sd ';' -)
+    _hs_ts=$(jq -r '.ts // 0' "$_HS" 2>/dev/null)
+    case "$_hs_ts" in ''|*[!0-9]*) _hs_ts=0 ;; esac
+    _hs_age=$(( $(date +%s) - _hs_ts ))
+    _hs_when=""; [ "$_hs_age" -gt 7200 ] && _hs_when=" (checked $(( _hs_age / 3600 ))h ago)"
+    [ -n "$_hs_issues" ] && HEALTH_WARN="[B12 HEALTH]${_hs_when} ${_hs_issues} (details: ${_HEALTH_CMD})"
+  fi
+  if [ -n "$HEALTH_WARN" ]; then
+    CONTEXT="${CONTEXT}\n${HEALTH_WARN}"
+  fi
+
   # Add compat warning (v12 F8)
   if [ -n "$COMPAT_WARN" ]; then
     CONTEXT="${CONTEXT}\n[B12 COMPAT] Claude Code ${HOST_VER}: ${COMPAT_WARN}"
@@ -536,7 +581,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
 
   # Add cross-project hints
   if [ -n "$CROSS_PROJECT_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nSearch without tag filter to explore these.\n--- END CROSS-PROJECT ---"
+    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
   fi
 
   # Add feedback alerts (if any)
@@ -689,12 +734,12 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # Fixed instructions (~2120 chars) are always kept.
   # Variable sections trimmed in priority order (least valuable first).
   # Expand literal \n once, then measure/trim in consistent units.
-  CONTEXT=$(printf '%b' "$CONTEXT")
+  CONTEXT="${CONTEXT//\\n/$_NL}"
   MAX_CONTEXT_CHARS=6000
   _ctx_len=${#CONTEXT}
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 1: Remove memory pre-fetch
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- MEMORY PRE-FETCH ---/,/--- END PRE-FETCH ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- MEMORY PRE-FETCH ---$/,/^--- END PRE-FETCH ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
@@ -711,7 +756,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 2: Remove cross-project hints
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- CROSS-PROJECT ---/,/--- END CROSS-PROJECT ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- CROSS-PROJECT ---$/,/^--- END CROSS-PROJECT ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
@@ -744,14 +789,11 @@ elif [ "$SOURCE" = "compact" ]; then
   STAGING_DIR="$B12_BASE/memory-staging"
   STAGED_CONTEXT=""
 
-  if [ -d "$STAGING_DIR" ]; then
-    for f in "$STAGING_DIR"/*.txt; do
-      if [ -f "$f" ]; then
-        STAGED_CONTEXT=$(cat "$f" 2>/dev/null)
-        rm -f "$f" 2>/dev/null
-        break
-      fi
-    done
+  # Only the notes of this session: another one may be compacting at the same time
+  _STAGED="$STAGING_DIR/precompact-$(printf '%s' "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null).txt"
+  if [ -f "$_STAGED" ]; then
+    STAGED_CONTEXT=$(cat "$_STAGED" 2>/dev/null)
+    rm -f "$_STAGED" 2>/dev/null
   fi
 
   # Load working memory (active files, modified files, search patterns)
@@ -779,52 +821,55 @@ elif [ "$SOURCE" = "compact" ]; then
   # Full behavioral instructions — critical for proper B12 tool usage after compaction
   CONTEXT="${CONTEXT}\n\n${BEHAVIORAL_INSTR}"
 
-  # Pre-compaction summary (what the LLM was working on)
+  CONTEXT="${CONTEXT//\\n/$_NL}"   # before the notes come in, where a \n is text
+
+  # Pre-compaction summary (what the LLM was working on): the whole lines that fit beside the instructions
+  # and the working memory. The latest and most important ones stand first.
+  MAX_CONTEXT_CHARS=6000
   if [ -n "$STAGED_CONTEXT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- PRE-COMPACTION SUMMARY ---\n${STAGED_CONTEXT}\n--- END PRE-COMPACTION ---"
+    _room=$((MAX_CONTEXT_CHARS - ${#CONTEXT} - ${#WORKING_MEM} - 120))
+    _kept=""
+    while IFS= read -r _line; do
+      case "$_line" in "RECENT WORK:"*) break ;; esac   # what follows is for the store
+      _room=$((_room - ${#_line} - 1))
+      if [ "$_room" -lt 0 ]; then _kept="${_kept}  …${_NL}"; break; fi
+      _kept="${_kept}${_line}${_NL}"
+    done <<< "$STAGED_CONTEXT"
+    CONTEXT="${CONTEXT}${_NL}${_NL}--- PRE-COMPACTION SUMMARY ---${_NL}${_kept}--- END PRE-COMPACTION ---"
   fi
 
   # Working memory (file context from the session)
+  _rest=""
   if [ -n "$WORKING_MEM" ]; then
-    CONTEXT="${CONTEXT}\n\n${WORKING_MEM}"
+    _rest="\n\n${WORKING_MEM}"
   fi
 
   # Memory pre-fetch (project-relevant + universal knowledge)
   if [ -n "$MEMORY_PREFETCH" ]; then
-    CONTEXT="${CONTEXT}\n\n--- MEMORY PRE-FETCH ---\n${MEMORY_PREFETCH}\n--- END PRE-FETCH ---"
+    _rest="${_rest}\n\n--- MEMORY PRE-FETCH ---\n${MEMORY_PREFETCH}\n--- END PRE-FETCH ---"
   fi
 
   # Cross-project hints (if available)
   if [ -n "$CROSS_PROJECT_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nSearch without tag filter to explore these.\n--- END CROSS-PROJECT ---"
+    _rest="${_rest}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
   fi
 
   # ── Context hard cap — progressive trimming (compact path) ──
   # Priority: behavioral instructions > staged summary > working memory > pre-fetch > cross-project
-  CONTEXT=$(printf '%b' "$CONTEXT")
-  MAX_CONTEXT_CHARS=6000
+  CONTEXT="${CONTEXT}${_rest//\\n/$_NL}"
   _ctx_len=${#CONTEXT}
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 1: Remove cross-project hints
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- CROSS-PROJECT ---/,/--- END CROSS-PROJECT ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- CROSS-PROJECT ---$/,/^--- END CROSS-PROJECT ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
     # Tier 2: Remove memory pre-fetch
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- MEMORY PRE-FETCH ---/,/--- END PRE-FETCH ---/d')
+    CONTEXT=$(echo "$CONTEXT" | sed '/^--- MEMORY PRE-FETCH ---$/,/^--- END PRE-FETCH ---$/d')
     _ctx_len=${#CONTEXT}
   fi
   if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 3: Remove staged summary entirely (behavioral instructions take priority)
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- PRE-COMPACTION SUMMARY ---/,/--- END PRE-COMPACTION ---/{
-      /--- PRE-COMPACTION SUMMARY ---/b
-      /--- END PRE-COMPACTION ---/b
-      d
-    }')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 4: Hard truncate
+    # Tier 3: Hard truncate
     CONTEXT=$(echo "$CONTEXT" | head -c "$MAX_CONTEXT_CHARS")
   fi
 
@@ -834,7 +879,7 @@ elif [ "$SOURCE" = "compact" ]; then
 {
   "hookSpecificOutput": {
     "hookEventName": "SessionStart",
-    "additionalContext": "${ESCAPED_CONTEXT}\n\nStore key learnings to permanent memory. Continue where you left off."
+    "additionalContext": "${ESCAPED_CONTEXT}\n\nContinue where you left off."
   }
 }
 CONTEXT_EOF
