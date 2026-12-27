@@ -203,10 +203,10 @@ else:
 store_old(os.path.dirname(buffer_file))
 PYEOF
 b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
-# Counters after a day and locks after a week, since a hook may still hold one. A buffer goes when it is stored; one that
-# could not be stored for a month is given up.
+# Counters go after a day. A buffer goes when it is stored; one that could not be stored for a month is given up. The locks
+# are swept by capture_buffer.py, which knows whether a hook holds one.
 find "$CHECKPOINT_DIR" \( \
-    \( \( -name '.call-counter-*' -o -name '.last-flush-*' \) -mtime +1 \) -o \( -name '*.lock' -mtime +7 \) -o \( -name '.buffer-*' -mtime +30 \) \
+    \( \( -name '.call-counter-*' -o -name '.last-flush-*' \) -mtime +1 \) -o \( -name '.buffer-*' ! -name '*.lock' -mtime +30 \) \
   \) -delete
 } >/dev/null 2>&1 &
 disown

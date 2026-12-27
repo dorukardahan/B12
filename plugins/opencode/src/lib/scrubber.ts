@@ -71,8 +71,9 @@ const PATH =
 const ELSEWHERE = String.raw`(?:process|import\.meta)\.env\b|os\.environ\b`;
 // some-word-2, src/auth/v2, settings.key_1: words with a short number. As short as this no key can be told from them.
 const WORDS = String.raw`/?[a-zıİ]{2,30}[0-9]{0,2}(?:[._\-/][a-zıİ]{1,30}[0-9]{0,2}|[._\-/][0-9]{1,2}[a-zıİ]?){1,8}/?${STOP}`;
-// The public address of a contract or an account on a chain, also as a link in Markdown. A private key has 64 hex characters.
-const ACCOUNT = String.raw`\[?0x[0-9a-f]{40}(?:${STOP}|(?=\]\(|&[a-zıİ_]{1,30}=))`;
+// The public address of a contract or an account on a chain, also as a link in Markdown. A private key has 64 hex characters,
+// and one that was cut or wrapped after 40 is no address.
+const ACCOUNT = String.raw`\[?0x[0-9a-f]{40}(?!\.\.|…|\s{1,40}[0-9a-f]{24}(?![0-9a-z]))(?:${STOP}|(?=\]\(|&[a-zıİ_]{1,30}=))`;
 // A key of 12 characters or more keeps the rules it had, except for what is certainly none.
 const NO_LONG_KEY = String.raw`${DATE}|${ACCOUNT}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
 const NO_KEY =
@@ -112,25 +113,36 @@ const WORD =
   String.raw`|nobody|user|users|uses|using|words|wallet|names)(?![a-zıİ]))[a-zıİ]{3,8}(?![a-z0-9ıİ]|['\"]\s{0,2}:)`;
 // What stands before a word in a list: "1. ", "- "
 const POINT = String.raw`(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?`;
-// The lines of a private key without its END line. Each is a row of these signs, alone in its line. The end of a line can be
-// written out (\n), and code, a quote or a listing puts something around it: "MII..." +, > MII..., 12: MII...
+// A private key without its END line. Its rows are made of these signs, whatever a log, a listing or code puts around them.
 const KIND = String.raw`(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?`;
 const SIGN = String.raw`[A-Za-z0-9+/=]`;
-const AROUND = String.raw`[ \t\x60'\",;)\]}|+\\]{0,80}`;
-const BREAK = String.raw`(?:(?:(?:\\{1,8}r)?\\{1,8}n|\\{1,8}r|(?:%0[Dd])?%0[Aa]|<br ?/?>)(?:${AROUND}(?:\r\n?|\n))?|${AROUND}(?:\r\n?|\n))`;
+const UP_TO = String.raw`(?:(?!-----BEGIN )[\s\S])`;
+// All keys of a kind begin with the same signs: DER with M, OpenSSH with b3BlbnNz, PGP with l or x. Those of PGP are few, so in
+// the middle of a row a digit has to follow.
+const FIRST_ROW =
+  String.raw`(?:(?:MII[A-P]|MI[E-H]${SIGN}(?:Ag|M[A-P])|M[A-H]${SIGN}CAQ|b3BlbnNz)[A-Za-z0-9+/=\\%]{4,}` +
+  String.raw`|(?:l[Q-Za-f]${SIGN}{2}B[A-P]|xc${SIGN}{2}B[A-P]|(?:l[FHI]|x[U-X])${SIGN}E[Q-Zab])(?:(?<![A-Za-z0-9+/]{7})|(?=${SIGN}{0,50}[0-9+/]))[A-Za-z0-9+/=\\%]{6,})`;
+// A row of a key that begins in another way: letters of both cases and digits all over. No path, no address on a chain, no hash
+// of a package, and no part of a host name. A shorter one counts only near the header.
+const NO_NAME = String.raw`(?<!${SIGN})(?<!\.)(?<!sha[0-9]{3}-)(?!0x|${SIGN}{0,60}?[a-z]{4,}/)`;
+const LONG_ROW = String.raw`${NO_NAME}(?=${SIGN}{40})(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])(?=(?:${SIGN}{0,40}?[0-9][A-Za-z+/]){3})${SIGN}+`;
+const NEAR_ROW = String.raw`${NO_NAME}(?=${SIGN}{20})(?=(?:${SIGN}{0,30}?[0-9][A-Za-z+/]){2})(?=(?:${SIGN}{0,30}?[a-z][A-Z]){2})${SIGN}+`;
+// What can only be a part of a key, once one has begun: letters of both cases and digits, or a mix of cases that no word has.
+const PART = String.raw`[A-Za-z0-9+=]`;
+const KEY_PART =
+  String.raw`(?<!${PART})(?:(?=${PART}{12})(?=${PART}{0,60}[0-9])(?=${PART}{0,60}[A-Z])(?=${PART}{0,60}[a-z])|(?=${SIGN}{12})(?=(?:${SIGN}{0,12}?[a-z][A-Z]){3})` +
+  String.raw`|(?=[A-Za-z0-9+/]{2,80}==(?!${SIGN})))${SIGN}+`;
+const SHORT_PART = String.raw`(?<!${SIGN})(?=${SIGN}{0,30}[A-Za-z])(?=${SIGN}{0,30}(?:[0-9+]|[a-z][A-Z]|[A-Z]{2}[a-z]|==))${SIGN}{4,}`;
+const IN_A_LINE = String.raw`(?:[^\r\n\\]|\\(?![nr]))`;
+// The end of a line, a real one or one that is written out, and what stands around a row that is alone in its line.
+const AROUND = String.raw`[ \t\x60'\",;)\]}|\\]{0,80}`;
+const BREAK = String.raw`(?:(?:(?:\\{1,8}r)?\\{1,8}n|\\{1,8}r|(?:%0[Dd])?%0[Aa]|<br ?/?>)(?:${AROUND}\+?(?:\r\n?|\n))?|${AROUND}\+?(?:\r\n?|\n))`;
 const BEFORE = String.raw`[ \t\x60'\">|]{0,40}(?:[0-9]{1,6}[:|.) \t→][ \t\x60'\">|]{0,8})?-?`;
 const AFTER =
-  String.raw`(?=${AROUND}(?:\\{1,8}[nr]|%0[AaDd]|<br|[\r\n]|\.\.|…|(?![\s\S])|${QUOTE}\s{0,3}[,;)\]}]` +
+  String.raw`(?!${SIGN})(?=${AROUND}\+?(?:\\{1,8}[nr]|%0[AaDd]|<br|[\r\n]|\.\.|…|(?![\s\S])|${QUOTE}\s{0,3}[,;)\]}]` +
   String.raw`|[\[(<][ .…]{0,3}(?:[Tt]runc|TRUNC|[Cc]ut|CUT|[Rr]edact|REDACT|[Ss]nip|[Oo]mit|[0-9.…]))|-----)`;
 const ONE_WORD = String.raw`(?:[A-Z]?[a-z]{1,15}|[A-Z]{2,15})${AFTER}`;
-// A row that is no word also when a sentence goes on behind it, and one that can only be a key.
-const KEY_ROW =
-  String.raw`(?:(?:MI[GHIJ]|MC4C|MHcC|MFMC|b3Bl|l[A-Z][A-Za-z]{2}|x[VXYc][A-Za-z]{2})(?=${SIGN}{0,8}[a-z0-9])${SIGN}{2,}|(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])${SIGN}{12,}` +
-  String.raw`|(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Za-z])${SIGN}{16,})`;
-const NO_PATH = String.raw`(?=${SIGN}{0,60}?[A-Za-z0-9+=]{12}|M[IC]|b3Bl|l[A-Z])`;
-const LONG_ROW =
-  String.raw`(?<!${SIGN})(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])` +
-  String.raw`(?=${SIGN}{0,60}?[A-Za-z0-9+=]{20})${SIGN}{40,}`;
+const NO_ROW = String.raw`(?:${ONE_WORD}|[0-9]+${AFTER}|(?:[0-9a-f]{40}|[0-9a-f]{64})${AFTER}|${SIGN}{0,60}?[a-z]{3,}/)`;
 
 // Order matters (most specific first), mirroring b12_pii_scrubber._PATTERNS. All
 // regexes are global (`g`) so every occurrence is redacted; `i` mirrors the Python
@@ -218,18 +230,19 @@ const PATTERNS: SecretPattern[] = [
   { label: "google_api", re: /\bAIza[A-Za-z0-9_\-]{35}\b/g },
   { label: "stripe", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
   {
-    // A block that was cut off has no END line. Then only its own lines go: a sentence can name the first line of a
-    // key file. isSecret sees such a block too. The body of a whole one is matched with an UNROLLED, ReDoS-safe loop
-    // (any non-dash, or a dash that starts neither a BEGIN nor an END line): linear also for many BEGIN headers.
+    // A block that was cut off has no END line. When a key begins behind the header, all goes up to its last part. Otherwise
+    // a sentence has only named the first line of a key file, and it stays. The Python module says more. The body of a whole
+    // block is matched with an UNROLLED, ReDoS-safe loop: linear also for many BEGIN headers.
     label: "pem_private_key",
     re: new RegExp(
       String.raw`-----BEGIN ${KIND}-----(?:[^-]*(?:-(?!----(?:BEGIN |END ${KIND}))[^-]*)*-----END ${KIND}(?:-----)?` +
-        String.raw`|(?:(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}|${BREAK}{1,4}${BEFORE}(?:(?!${ONE_WORD})${SIGN}+${AFTER}|${KEY_ROW})` +
-        String.raw`|(?<=-)${SIGN}{4,}|[ \t\x60'\",;:|.…_#~*()\[\]{}<>]{0,12}${KEY_ROW}|(?<=${SIGN}{16})[ \t|,;_#~\x60'\"\\]{1,8}(?:${SIGN}{20,}|${SIGN}+${AFTER})` +
-        String.raw`|(?<=${SIGN})${BREAK}(?:[ \t]{0,20}[*\-] {1,4}(?!${ONE_WORD})${SIGN}+|[^\r\n\\]{0,80}?(?:(?<!${SIGN})${KEY_ROW}|[:|\]>][ \t]{1,4}${SIGN}+))${AFTER}` +
-        String.raw`|(?<=-)${BREAK}[^\r\n\\]{0,80}?(?<!${SIGN})${NO_PATH}${KEY_ROW}${AFTER}` +
-        String.raw`|${BREAK}${BEFORE}(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID): [^\r\n\\]{0,200}` +
-        String.raw`|(?:(?!-----)[\s\S]){0,240}?(?:${LONG_ROW}|${BREAK}${BEFORE}${NO_PATH}${KEY_ROW}${AFTER}))*)`,
+        String.raw`|(?:${UP_TO}*?(?:${FIRST_ROW}|${LONG_ROW})|${UP_TO}{0,120}?${NEAR_ROW})(?:${UP_TO}{0,1000}?${KEY_PART})*` +
+        String.raw`(?:(?<=${SIGN})(?:\\{1,8}(?![nrt])|%)${SIGN}+|(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}` +
+        String.raw`|(?<=${SIGN})[ \t|,;_#~\x60'\"\\]{1,8}${SIGN}+${AFTER}|(?<=${SIGN})(?:[^A-Za-z0-9+/=\r\n\\]{1,9}[0-9]{1,4})?[^A-Za-z0-9+/=\r\n\\]{1,40}${SHORT_PART})*` +
+        String.raw`(?:${IN_A_LINE}{0,1000}(?:[\r\n]{1,4}|\\{1,8}[nr])${IN_A_LINE}{0,1000}${SHORT_PART}){0,2}` +
+        String.raw`|(?:(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}|${BREAK}{1,4}${BEFORE}(?!${NO_ROW})${SIGN}+${AFTER}` +
+        String.raw`|(?<=-)${SIGN}{4,}|(?<=${SIGN}{16})[ \t|,;_#~\x60'\"\\]{1,8}(?:${SIGN}{20,}|${SIGN}+${AFTER})` +
+        String.raw`|${BREAK}${BEFORE}(?:Proc-Type|DEK-Info): [^\r\n\\]{0,200})*)`,
       "g",
     ),
   },

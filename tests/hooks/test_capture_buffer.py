@@ -178,8 +178,8 @@ def test_new_memories_get_their_vectors(home, folder, monkeypatch):  # noqa: F81
 
 
 def test_a_lock_in_use_is_not_swept_away(home, folder, hooks_dir, hook_env, tmp_path):  # noqa: F811
-    """The checkpoint hook deletes locks after a week, and the time of the file was that of its creation. In a session that
-    was older, a second hook then locked a new file, and what it wrote was deleted together with what the first had stored."""
+    """Locks are deleted after a week, and the time of the file was that of its creation. In a session that was older, a
+    second hook then locked a new file, and what it wrote was deleted together with what the first had stored."""
     path, old = _buffer(folder, BLUE), time.time() - 8 * 86400
     lock, unused, counter = Path(f"{path}.lock"), folder / ".buffer-long-gone.jsonl.lock", folder / ".call-counter-long-gone"
     for file in (lock, unused, counter):
@@ -187,7 +187,7 @@ def test_a_lock_in_use_is_not_swept_away(home, folder, hooks_dir, hook_env, tmp_
         os.utime(file, (old, old))
     script = ("import os, sys, time; sys.path.insert(0, sys.argv[1]); import capture_buffer as cb; insert = cb._insert; cb._embed = lambda hashes: None; cb.DB_PATH = sys.argv[4]\n"
               "def slowly(*args):\n    done = insert(*args); open(sys.argv[3] + '/stored', 'w').close()\n"
-              "    while not os.path.exists(sys.argv[3] + '/go on'): time.sleep(0.02)\n    return done\n"
+              "    end = time.time() + 60\n    while not os.path.exists(sys.argv[3] + '/go on') and time.time() < end: time.sleep(0.02)\n    return done\n"
               "cb._insert = slowly; cb.store(sys.argv[2], 'demo', 's') if sys.argv[5] == 'store' else cb.add(sys.argv[2], [{'content': sys.argv[5]}], 'demo', 's')")
     start = lambda what: subprocess.Popen([sys.executable, "-c", script, str(Path(capture_buffer.__file__).parent), str(path), str(tmp_path), str(next(home.rglob("sqlite_vec.db"))), what])
     first = start("store")
@@ -199,6 +199,22 @@ def test_a_lock_in_use_is_not_swept_away(home, folder, hooks_dir, hook_env, tmp_
     (tmp_path / "go on").touch()
     assert (first.wait(30), second.wait(30)) == (0, 0) and kept
     assert [json.loads(line)["content"] for line in path.read_text().splitlines()] == [RED] and [r[0] for r in _rows(home)] == [BLUE]
+
+
+def test_the_sweep_leaves_a_lock_that_was_just_taken(folder, monkeypatch):
+    """Between the look at its time and the deletion a hook can take it."""
+    lock, old = folder / ".buffer-a.jsonl.lock", time.time() - 8 * 86400
+    monkeypatch.setattr(capture_buffer.os.path, "getmtime", lambda path: old)   # the look
+    with capture_buffer._locked(str(folder / ".buffer-a.jsonl")):
+        os.utime(lock, (old, old))
+        capture_buffer._sweep_locks(str(folder))
+        assert lock.exists()   # somebody holds it
+    os.utime(lock)
+    capture_buffer._sweep_locks(str(folder))
+    assert lock.exists()   # it was used a moment ago
+    os.utime(lock, (old, old))
+    capture_buffer._sweep_locks(str(folder))
+    assert not lock.exists()
 
 
 def test_a_lock_that_was_deleted_is_no_lock(folder):

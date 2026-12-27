@@ -7,7 +7,7 @@ All notable changes to B12 are documented in this file.
 Small gaps of v11.89.0.
 
 ### Fixed
-- A sentence that names the first line of a private key file (`-----BEGIN ... PRIVATE KEY-----`) no longer takes the rest of the text with it. One such decision cut the learnings, the requests and the list of files out of the summary of its session. Of a key that was cut off before its last line, its own lines are covered, also when their ends are written out as `\n` or when a quote, a listing or a log puts something in front of them. (#281)
+- A sentence that names the first line of a private key file (`-----BEGIN ... PRIVATE KEY-----`) no longer takes the rest of the text with it. One such decision cut the learnings, the requests and the list of files out of the summary of its session. A key that was cut off before its last line is covered up to its last part, also when the ends of its lines are written out as `\n` or when a quote, a listing or a log puts something around them. (#281)
 - A key in Markdown italics is covered: ``Token: *key*``, ``Secret: *key*``, ``API key: *key*``. It was taken for an alias of YAML. (#281)
 - The public address of a contract or an account (`0x` and exactly 40 hex characters) stays readable after a name such as `Token:`. The key of a wallet has 64 and is covered as before. (#281)
 - When only one of two copies of a memory is still in the search, the nightly job keeps that one. It kept the older one, so a fact that had faded and was learned again was gone from the search. (#281)

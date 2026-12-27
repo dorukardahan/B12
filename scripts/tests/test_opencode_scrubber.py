@@ -61,10 +61,10 @@ SEED = "zebra tiger maple ocean river candle basket window garden silver rocket 
 PHRASES = [" ".join(SEED), " ".join(SEED * 2), ", ".join(SEED), "\n".join(f"{n}. {word}" for n, word in enumerate(SEED, 1)), "- " + "\n- ".join(SEED), '", "'.join(SEED), '\\", \\"'.join(SEED)]
 SECRETS += [(form.format(phrase), phrase) for form in ["seed phrase: {}", "The recovery phrase is {}", "Secret phrase:\n{}", "seed_phrase: >\n  {}", "Kurtarma ifadesi: {}", 'MNEMONIC="{}"', '{{"mnemonic": ["{}"]}}', "Kurtarma kelimeleri: {}", "GİZLİ KELİMELER: {}"] for phrase in PHRASES]
 # A private key without its last line, written in many ways, and a sentence that only names the first line of one
-HEADER, ROWS = "-----BEGIN " + "PRIVATE KEY-----", [_made_of(SMALL + SMALL.upper(), 60) + "zeB7" for _ in range(3)] + ["zeB7zebra="]
-JOINTS = ["\n", "\r\n", "\\n", "\\\\n", "\n    ", "\n> ", "\n| ", "\n+", "\n-", "\n- ", '\\n" +\n  "', '", "', " ", "|", "%0A", "\n12:", "\n2026-12-27T10:00:00Z app: "]
+HEADER, ROWS = "-----BEGIN " + "PRIVATE KEY-----", ["MIIEvQIBADAN" + _made_of(SMALL + SMALL.upper(), 48) + "zeB7", *(_made_of(SMALL + SMALL.upper(), 60) + "zeB7" for _ in range(2)), "zeB7zebra="]
+JOINTS = ["\n", "\r\n", "\\n", "\\\\n", "\n    ", "\n> ", "\n| ", "\n+", "\n-", "\n- ", '\\n" +\n  "', '", "', " ", "|", "%0A", "\n12:", "\n2026-12-27T10:00:00Z app: ", "$\n", "'\necho '", '\\n"}\n{"log":"', "\\/", "\\u002B", "%2B"]
 SECRETS += [(f"{HEADER}{first}{joint}{joint.join(ROWS)}{behind}", ROWS[-1]) for joint in JOINTS for first in ("", "\nVersion: GnuPG v2\n", " (the old one)") for behind in ("", "...", "\nThe next line.", '"}')]
-SENTENCES = [f"{HEADER}{behind}" for behind in (" is the first line.", "\nThis file was empty.", " satırı yok.\n\n## Dosyalar\n- a2.py", '", "a": "b c"}', "\n\nReader\n\nIt stops there.", "\\nIt was empty.\\n## Files\\n- a2.py")]
+SENTENCES = [f"{HEADER}{behind}" for behind in (" is the first line.", "\nThis file was empty.", " satırı yok.\n\n## Dosyalar\n- a2.py", '", "a": "b c"}', "\n\nReader\n\nIt stops there.", " is missing.\n- The contract 0x" + "a1B2c3D4e5" * 4 + " is live.\n- See https://example.org/Zebra/Reader2/commit/" + "0a1b2c3d4e" * 4, "\\nIt was empty.\\n## Files\\n- a2.py")]
 ADDRESS = "0x" + "a1B2c3D4e5" * 4
 SECRETS += [(f"{name}: {value}", value) for name in ("Token", "Secret", "API key", "private_key") for value in (ADDRESS[:-1] + "zebra", ADDRESS + "f7f7", "0x" + "0a" * 32)]
 PLAIN = [*(form.format(ADDRESS) for form in ("Token: {}", "token={}", "**Token:** `{}`", '{{"token": "{}", "n": 1}}', "Token: [{}](https://example.org/a)", "https://example.org/?token={}&chain=1", "Secret: {}.")), "secret: *default_secret", "API_KEY: *key2, next: 1",
@@ -108,7 +108,7 @@ def test_nothing_of_the_value_is_left():
 def test_the_rules_need_no_time_for_a_long_text_without_blanks():
     start = time.monotonic()
     for text in ("password:", "token=", "token:", "a_secret_key-", "12345678:", "http://a:", "*", " ", "`", "'\"", "\\", "(", "a(", "a.", "a-", "a1", "token=a(", "token=a.b(", "token={", "x_pass=<", "curl ", "curl -u a:", "Basic ", "SG.", "MTIz", "zebra ", "1. zebra ",
-                 "password is ", "password of ", "şifre ", "şifre a1", "seed phrase: ", "mnemonic zebra ", "private key ", ',"a":', "-", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----" + "z7Z" * 30 + "\n", "token: *a", "token: 0x"):
+                 "password is ", "password of ", "şifre ", "şifre a1", "seed phrase: ", "mnemonic zebra ", "private key ", ',"a":', "-", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----" + "z7Z" * 30 + "\n", HEADER + " is it.\n" + " " * 79 + "\n" + " " * 40 + "MIIEvQIBADANBgkqhkiG9w0B" + "+" * 1000 + "<", "token: *a", "token: 0x"):
         scrub("db_password=" + text * (100_000 // len(text)))
         scrub(text * (100_000 // len(text)))
     assert time.monotonic() - start < 30
