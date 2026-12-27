@@ -615,7 +615,7 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ### v11.88.1 (2026-12-27)
 
-- B12 works in Grok now: run `./install.sh --grok` once. In every tool, sessions that end at the same time keep their own summaries, and the note for the next session is that of the session that worked last. More kinds of passwords and keys stay out of the memory. See [CHANGELOG.md](CHANGELOG.md) for details.
+- B12 works in Grok now: run `./install.sh --grok` once. Sessions that end at the same time keep their own summaries, and the note for the next session is that of the session that worked last. More kinds of passwords and keys stay out of the memory; with OpenCode, run `./install.sh --opencode` once for that. See [CHANGELOG.md](CHANGELOG.md) for details.
 
 ### v11.88.0 (2026-12-27)
 

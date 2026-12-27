@@ -1,8 +1,8 @@
 # B12 plugin for Grok
 
 Two hooks. When a session ends, and before it is compacted, they hand its transcript to `memory-session-end.sh`,
-the hook that all tools share. It writes the summary, the note for the next session, and what was decided and
-learned, for Claude Code, Codex and the others too.
+the hook that Claude Code and Antigravity use too. It writes the summary, the note for the next session, and what
+was decided and learned.
 
 `./install.sh --grok` copies this folder to `~/.grok/plugins/b12/` and switches the plugin on (`[plugins] enabled`
 in `~/.grok/config.toml`). Grok loads nothing from a plugin that is not switched on.
