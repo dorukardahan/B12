@@ -32,6 +32,10 @@ _NEXT = r"\\{0,3}[\x60'\"][a-z0-9ıİ_.$ \-]{1,40}\\{0,3}[\x60'\"]\s{0,3}:"
 _CHAR = rf"(?:[^\s\x60'\",{{]|[,{{](?!{_NEXT})|{_QUOTE}(?!{_CLOSED}))"
 _KEY_CHAR = (rf"(?:[^\s\x60'\"\\,;{{]|[,;](?!\s|$|{_NEXT}|[a-zıİ_][a-z0-9ıİ_]{{1,30}}[=:])|{{(?!{_NEXT})"
              rf"|\\(?!\\{{0,3}}{_QUOTE}{_CLOSED})|{_QUOTE}(?!{_CLOSED}))")
+# The rest of a value, a whole row of ordinary signs in one step. Bun counts the steps of a group, and gives a rule up without a
+# word when there are more than about 16,000: then a long value and every key behind it would stay readable in the plugin.
+_REST = rf"(?:[^\s\x60'\",{{]+|{_CHAR})*"
+_KEY_REST = rf"(?:[^\s\x60'\"\\,;{{]+|{_KEY_CHAR})*"
 # Between the name and the value. Markdown and JSON put quotes, backticks or asterisks around the colon. ${NAME:-value} is a variable.
 _IS = r"[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])"
 # The same for the two older rules, without a YAML alias. A word that an asterisk closes too is in italics, and no alias.
@@ -93,7 +97,7 @@ _PASSWORD_ROW = r"(?:\S{0,100}?(?:pass(?:word|wd|phrase)?|pwd|parola|[şs][iıİ
 _KEY_ROW = r"(?:\S{0,100}?(?:key|secret|token|anahtar)[\x60*'\"]{0,9}[=:]){3}"
 _SHOWS = rf"(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|{_CHAR})|{_BRACKET})"
 _STEP = rf"(?:{_PLAIN}{{1,200}}(?!{_PLAIN})|(?!{_PLAIN}){_CHAR})"
-_A_PASSWORD = rf"(?=(?:{_PLAIN}{{1,60}}(?!{_PLAIN})|(?!{_PLAIN}){_CHAR}){{0,16}}?{_SHOWS}|(?!{_PASSWORD_ROW}){_STEP}{{0,40}}?{_SHOWS})({_CHAR}{{6,}}|[^\s\x60'\"]{{6,}})"
+_A_PASSWORD = rf"(?=(?:{_PLAIN}{{1,60}}(?!{_PLAIN})|(?!{_PLAIN}){_CHAR}){{0,16}}?{_SHOWS}|(?!{_PASSWORD_ROW}){_STEP}{{0,40}}?{_SHOWS})({_CHAR}{{6}}{_REST}|[^\s\x60'\"]{{6,}})"
 _KEY_SHOWS = rf"(?:[0-9]|[!@#$%^&*+~?][a-z0-9ıİ]|{_BRACKET})"
 _KEY_STEP = rf"(?:{_PLAIN}{{1,60}}(?!{_PLAIN})|(?!{_PLAIN}){_KEY_CHAR})"
 _KEY_PROOF = rf"\*{{0,3}}(?!\*)(?:{_KEY_STEP}{{0,16}}?{_KEY_SHOWS}|(?!{_KEY_ROW}){_KEY_STEP}{{0,40}}?{_KEY_SHOWS})"
@@ -109,7 +113,7 @@ _LIKE_A_PASSWORD = (
     rf"(?={_SENTENCE_CHAR}{{0,60}}?{_LETTER})(?={_SENTENCE_CHAR}{{0,60}}?[0-9])"
     rf"(?={_SENTENCE_CHAR}{{0,60}}?(?:[!@#$%^&+~]|[*?](?=[a-z0-9ıİ])|[a-zıİ][0-9]{{1,20}}[a-zıİ]{{1,20}}[0-9])|{_LETTER}{{2,30}}[0-9]{{3}}"
     rf"|(?:{_LETTER}|[0-9]){{8,60}}{_STOP}|(?:{_LETTER}|[0-9]){{6}}(?:-(?:{_LETTER}|[0-9]){{6}}){{2}}{_STOP}|(?:{_LETTER}|[0-9]){{6,60}}(?:[\x60\"]|'(?!{_LETTER})|[.,;!?)*]{{0,3}}(?:[\r\n]|$)|[.,;]\s))"
-    rf"({_SENTENCE_CHAR}{{6,}})"
+    rf"({_SENTENCE_CHAR}{{6}}(?:[^\s\x60'\",{{.;:?)*]+|{_SENTENCE_CHAR})*)"
 )
 # A word of a seed phrase, unless it is one that only a sentence has: none of these is in the word list of the wallets.
 _WORD = (r"(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|were|been|its|his|her|their|them|these|those|than|after|could|should|would"
@@ -224,7 +228,7 @@ _PATTERNS = [
     # curl -u name:password, but not "docker run -u 1000:1000" behind it
     ("curl_user", re.compile(
         rf"(\b[Cc]url\b(?:(?![Cc]url|(?:&&|[|;])\s)(?:[^\n\\]|\\\n?)){{0,400}}?\s(?:-[A-Za-z]{{0,5}}u|--user)[\s=]{{0,3}}\\{{0,3}}['\"]?(?![0-9]{{1,6}}:[0-9]{{1,6}}{_STOP})[^\s:'\"\\]{{0,80}}:)"
-        rf"(?!\$[A-Za-z_({{]|<[^<>\n]{{1,80}}>|\[REDACTED:)({_KEY_CHAR}+)"
+        rf"(?!\$[A-Za-z_({{]|<[^<>\n]{{1,80}}>|\[REDACTED:)({_KEY_CHAR}{_KEY_REST})"
     )),
     # JWT (three base64url segments). Inside of a row a start ends before the next one, or "eyJ-eyJ-eyJ-" is read again and again.
     ("jwt", re.compile(r"(?:(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+|\beyJ(?=[A-Za-z0-9_\-])[A-Za-z0-9_]*(?:-(?!eyJ)[A-Za-z0-9_]*)*)\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")),
@@ -272,7 +276,7 @@ _PATTERNS = [
     ("generic", re.compile(
         rf"(?i)((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|secret|{_TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)(?!{_QUOTE}{{0,2}}\s{{0,3}}(?:::|=>)|[\x60*'\"]{{0,9}}\s{{0,40}}:{_ALIAS}){_IS})"
         rf"(?!\*{{0,3}}(?:{_NO_KEY}))(?={_KEY_CHAR}{{0,200}}?[a-zıİ])(?={_KEY_PROOF})"
-        rf"([a-z0-9ıİ_\-.~%+/=]{{8,200}}(?={_NEXT_NAME})|{_KEY_CHAR}{{8,}})"
+        rf"([a-z0-9ıİ_\-.~%+/=]{{8,200}}(?={_NEXT_NAME})|{_KEY_CHAR}{{8}}{_KEY_REST})"
     )),
     # DB_PASSWORD, XAI_API_KEY, api-key-prod: keywords inside of a longer name. The value has letters
     # and digits, unlike a word or a count. A name that says something about the key (api_key_path) keeps its value.
@@ -280,7 +284,7 @@ _PATTERNS = [
         rf"(?i)((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|{_TOKEN})"
         r"(?![a-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url|endpo[iıİ]nt|name|env|ref|type|model|vers[iıİ]on|at|exp[iıİ]res|exp[iıİ]ry)[\x60*'\"]*\s*[=:])(?:[_\-][a-z0-9ıİ_\-]{1,30})?"
         rf"[\x60*'\"]{{0,9}}\s{{0,40}}[=:](?!{_ALIAS}){_IS_LONG})(?!{_NO_LONG_KEY})(?=[a-zıİ_\-+=/.]{{0,200}}[0-9])(?=[0-9_\-+=/.]{{0,200}}[a-zıİ])(?=[a-z0-9ıİ_\-+=/.]{{12}})"
-        rf"([a-z0-9ıİ_\-.~%+/=]{{12,200}}(?={_NEXT_NAME}|\){{1,3}}(?:[\s.,;:]|$))|{_KEY_CHAR}{{12,}})"
+        rf"([a-z0-9ıİ_\-.~%+/=]{{12,200}}(?={_NEXT_NAME}|\){{1,3}}(?:[\s.,;:]|$))|{_KEY_CHAR}{{12}}{_KEY_REST})"
     )),
     # Generic `api_key=...`, `password=...`, `secret=...` — fallback catch.
     # Bilingual (EN + TR) credential keywords per the B12 language rule.
@@ -288,7 +292,7 @@ _PATTERNS = [
     ("generic", re.compile(
         rf"(?i)((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|{_A_TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!{_ALIAS}|{_IS_LONG}(?:{_NO_LONG_KEY}))"
         rf"|(?:password|passwd|parola|[şs][iıİ]fre)[\x60*'\"]*\s*[=:](?!{_IS_LONG}{_LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9ıİ_\-+=/.]{{12}})"
-        rf"([a-z0-9ıİ_\-.~%+/=]{{12,200}}(?={_NEXT_NAME}|\){{1,3}}(?:[\s.,;:]|$))|{_KEY_CHAR}{{12,}})"
+        rf"([a-z0-9ıİ_\-.~%+/=]{{12,200}}(?={_NEXT_NAME}|\){{1,3}}(?:[\s.,;:]|$))|{_KEY_CHAR}{{12}}{_KEY_REST})"
     )),
     # "The password of the staging server is ...", "kullanıcı adı admin, şifresi ..."
     ("generic", re.compile(

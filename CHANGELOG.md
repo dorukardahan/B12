@@ -2,6 +2,18 @@
 
 All notable changes to B12 are documented in this file.
 
+## [v11.89.3] — 2026-12-28
+
+Very long values stayed readable in the OpenCode plugin.
+
+### Fixed
+- The OpenCode plugin hides values of any ordinary length. Bun gives a rule up when a value without blanks is longer than about 16,000 characters (8,000 with many symbols), and then that value and the keys behind it stayed readable. For `password=` the limit had been about 24,700 characters and went down to 16,400 in v11.89.2. The Python scrubber never had this limit. (#283)
+
+**With OpenCode, run the installer again with `--opencode`.** For the other tools nothing changes.
+
+### Internal
+- A test compares both scrubbers on values of up to 100,000 characters with a second key behind them. (#283)
+
 ## [v11.89.2] — 2026-12-28
 
 One text could keep the scrubber busy for ever.

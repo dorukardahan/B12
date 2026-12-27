@@ -164,3 +164,17 @@ def test_both_scrubbers_hide_the_same(runtime):
     python = [scrub(example) for example in EXAMPLES]
     assert [example for example, text in zip(EXAMPLES, python) if (text == example) != (example in PLAIN)] == []
     assert [pair for pair in zip(python, _in_the_plugin(runtime)) if pair[0] != pair[1]] == []
+
+
+@pytest.mark.parametrize("runtime", ["bun", "node"])
+def test_a_long_value_is_hidden_and_so_is_the_key_behind_it(runtime, monkeypatch):
+    """Bun gave a rule up without a word when a value had more than about 16,000 characters, and then all behind it stayed too."""
+    if shutil.which(runtime) is None:
+        pytest.skip(f"no {runtime}")
+    forms = ("secret={}", 'client_secret: "{}"', "token: {}", "DB_PASS={}", "password={}", '"password":"{}"', "The password is {}", "curl " + "-u zebra:{} https://example.org")
+    values = {unit: [(unit * (size // len(unit) + 1))[:size] for size in (15_000, 20_000, 30_000, 100_000)] for unit in ("Zk3x9Qw7", "x!7#z$9%", "a/B3+xZ9")}
+    behind = "Hn5r8Tv2Wd6q"
+    texts = [(unit, f"{form.format(value)}\nclient_secret={behind}\n") for form in forms for unit, all_sizes in values.items() for value in all_sizes]
+    monkeypatch.setattr(sys.modules[__name__], "EXAMPLES", [text for _, text in texts])
+    for (unit, text), python, plugin in zip(texts, [scrub(text) for _, text in texts], _in_the_plugin(runtime)):
+        assert (unit * 3 in plugin, behind in plugin, plugin == python) == (False, False, True), (text[:20], unit, len(text))
