@@ -335,6 +335,13 @@ Hooks that interpolate user input into SQLite queries apply character-level sani
 - No secrets or credentials in hook scripts
 - MCP server config uses `env: {}` (no environment secrets needed)
 
+### Private memories (`memory_forget`)
+
+- `privatize` hides a memory as `memory_delete` does (`deleted_at`, which every reader respects) and marks it `private` in its metadata. The trigger `b12_private_stays_hidden` ignores each update that would bring such a row back. So no writer has to know about it: storing the same text again, an import, a hook, a plugin. The clean-ups leave it in the store. Only the mode `restore` takes the mark off
+- `forget_session` does this with all rows that name the session: `metadata.session_id`, or `metadata.source_session` with its first twelve characters, which every hook writes. It removes the summary files of the session and lists it in `forgotten-sessions` beside the store. Each hook that writes looks there first (`b12_session_forgotten` in `_b12_common.sh`, `session_forgotten()` in `shared_patterns.py`), because a session is mostly forgotten while it runs, and its hooks would write it all down again at the end
+- What an agent stored with `memory_store` does not name its session. The answer of the tool says so
+- `hard_delete` erases a row, hidden or not, with its vector and its place in the text indexes
+
 ## Proactive surfacing engine
 
 `scripts/surfacing_engine.py` — automatically injects relevant past memories when the user interacts with files or encounters errors. Called from `hooks/memory-proactive-surface.sh` (PostToolUse event).

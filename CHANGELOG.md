@@ -4,10 +4,16 @@ All notable changes to B12 are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `memory_forget` can take back what it did: `mode="restore"` with the hash of a memory or the id of a session.
+
 ### Changed
 - A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex shows the same list.
 
 ### Fixed
+- `memory_forget` does what it says. A private memory is seen nowhere: before, it only got a tag that nothing read, and every search still showed it. What you made private with an older version is hidden at the next start of the server.
+- "Forget this session" works for the running session. The hooks wrote it all down again when it ended. Now they write nothing about it, its summary files are gone, and sentences that were already stored from it are found and hidden too.
+- Erasing a memory for good also works when it is hidden already, and no longer damages the ranking of the text search. The weekly audit with `--fix` had the same fault.
 - The start text no longer shows a memory twice.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
 - Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
