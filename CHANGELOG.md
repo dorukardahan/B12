@@ -19,6 +19,7 @@ All notable changes to B12 are documented in this file.
 - The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost.
 - Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months.
 - Codex: the log of file changes names the files again. It said `files=` for every patch.
+- Codex does not wait any more for the log entry that a hook writes after a tool call. The hook kept an output open until the entry was written.
 - `memory_forget` does what it says. A private memory is seen nowhere: before, it only got a tag that nothing read, and every search still showed it. What you made private with an older version is hidden at the next start of the server.
 - "Forget this session" works for the running session. The hooks wrote it all down again when it ended. Now they write nothing about it, and what they had stored and noted is hidden or gone. Part of what hooks stored before this version does not name its session: make such sentences private one by one.
 - Erasing a memory for good takes its text out of the database file. It stayed readable there. Erasing also works when the memory is hidden already.

@@ -35,6 +35,9 @@
 #
 # Fail-open guard outer wrapper.
 
+# `exec` instead of a redirection on the wrapper: bash keeps a copy of what a
+# group redirects, and the background job below would hold Codex's stderr with it.
+exec 2>/dev/null
 {
   set -o pipefail 2>/dev/null || true
 
@@ -113,5 +116,5 @@ except OSError:
 PYEOF
   } >/dev/null 2>&1 & disown
 
-} 2>/dev/null || true
+} || true
 exit 0
