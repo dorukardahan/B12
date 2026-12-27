@@ -31,7 +31,7 @@ const [dir, reply] = process.argv.slice(2)
 const { main } = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))   // OpenCode: packages/opencode/src/plugin/shared.ts
 const module = await import(pathToFileURL(join(dir, main)).href)
 const messages = [{ info: { role: "assistant", id: "msg_2" }, parts: [{ type: "text", text: reply }] }]
-const hooks = await module.default({ client: { session: { messages: async () => ({ data: messages }) } }, directory: "/work/demo" })
+const hooks = await module.default({ client: { session: { messages: async () => ({ data: messages }), get: async () => ({ data: {} }) } }, directory: "/work/demo" })
 const system = ["You are a coding agent."]
 await hooks["experimental.chat.system.transform"]({ sessionID: "ses_1" }, { system })
 const parts = [{ id: "prt_1", messageID: "msg_1", type: "text", text: "When does the backup run?" }]

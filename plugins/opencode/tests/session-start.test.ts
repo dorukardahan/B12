@@ -128,3 +128,14 @@ test("sessionStart leaves out only the part that fails", async () => {
   expect(log.trim().split("\n")).toHaveLength(3)
   expect(log).toContain("OpenCode guardrails: Error: no such column: strength")
 })
+
+test("sessionStart cuts the last summary at the end of a line", async () => {
+  const { base, db } = makeStore()
+  mkdirSync(join(base, "memory-summaries"))
+  writeFileSync(join(base, "memory-summaries", "demo-latest.md"), "- We decided to keep the lamp in the hall.\n".repeat(60))
+
+  const summary = (await sessionStart("demo", "ses_1", db)).split("## Last Session Summary\n")[1].split("\n\n")[0].split("\n")
+
+  expect(summary.length).toBeGreaterThan(30)
+  expect(new Set(summary)).toEqual(new Set(["- We decided to keep the lamp in the hall."]))
+})

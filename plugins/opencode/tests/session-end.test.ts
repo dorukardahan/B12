@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { B12Database } from "../src/lib/db"
 import { preCompact } from "../src/hooks/pre-compact"
-import { buildAtomicTempPath, extractModifiedFileTokens, sessionEnd } from "../src/hooks/session-end"
+import { sessionEnd } from "../src/hooks/session-end"
 
 const tempDirs: string[] = []
 process.env.B12_HOOK_DIR = join(import.meta.dir, "../../..")   // the scripts of this checkout
@@ -188,17 +188,6 @@ test("sessionEnd is a no-op when all messages are empty", async () => {
   expect(stores).toBe(0)
 })
 
-test("sessionEnd file-token helpers ignore versions and keep temp paths unique", () => {
-  const files = extractModifiedFileTokens(
-    "updated src/index.ts and package.json while mentioning 10.27.0 and example.com",
-  )
-
-  expect(files).toEqual(["src/index.ts", "package.json"])
-  expect(buildAtomicTempPath("/tmp/project-latest.md")).not.toBe(
-    buildAtomicTempPath("/tmp/project-latest.md"),
-  )
-})
-
 test("sessionEnd writes nothing about a forgotten session, and its rows name the session", async () => {
   const base = makeBase()
   const sessions: unknown[] = []
@@ -247,14 +236,6 @@ test("sessionEnd leaves no piece of a pasted password where a request is cut", a
   for (const name of ["demo-latest.md", "demo-handoff.md", "global-latest.md"]) {
     expect(readFileSync(join(base, "memory-summaries", name), "utf-8")).not.toContain("Ze")
   }
-})
-
-test("sessionEnd finds file names beside a very long word in no time", () => {
-  const long = "Ab3/xY9k".repeat(12_500)
-  const start = Date.now()
-
-  expect(extractModifiedFileTokens(`changed src/a.ts and ${long}= then docs/b.md`)).toEqual(["src/a.ts", "docs/b.md"])
-  expect(Date.now() - start).toBeLessThan(200)
 })
 
 /** Hooks whose extraction finds one decision, and during which memory_forget lists the session. */
@@ -359,17 +340,6 @@ test("sessionEnd gives no place to what is in the store already or said twice", 
   db.close()
 })
 
-test("sessionEnd keeps a password with a slash and a dot out of the files of the summary", async () => {
-  const base = makeBase()
-
-  await sessionEnd([reply("I changed src/a.ts and set the new value.\npassword: Zebra77/Zebra88.Zebra99 \nThe page works again with it.")],
-    "ses_files", "demo", base, { path: join(base, "store.db"), store: () => ({ id: 1 }) } as any)
-
-  const summary = readFileSync(join(base, "memory-summaries", "demo-latest.md"), "utf-8")
-  expect(summary).toContain("## Files Modified\n- src/a.ts\n")
-  expect(summary).not.toContain("Zebra")
-})
-
 test("sessionEnd shows the latest requests of the user, in their order", async () => {
   const base = makeBase()
 
@@ -378,4 +348,42 @@ test("sessionEnd shows the latest requests of the user, in their order", async (
 
   const requests = readFileSync(join(base, "memory-summaries", "demo-latest.md"), "utf-8").match(/window \d+/g)
   expect(requests).toEqual([3, 4, 5, 7, 8, 9, 10, 11, 12, 6].map((n) => `window ${n}`))
+})
+
+test("sessionEnd lists the files that were changed, not those a reply names", async () => {
+  const base = makeBase()
+  const db = { path: join(base, "store.db"), store: () => ({ id: 1 }) } as any
+  const end = async (...files: string[]) => {
+    await sessionEnd([reply("I looked at config.json and src/a.ts and left both as they are, because the values are right.")], "ses_changed", "demo", base, db, files)
+    return readFileSync(join(base, "memory-summaries", "demo-latest.md"), "utf-8")
+  }
+
+  expect(await end("src/b.ts", "README.md")).toEndWith("## Files Modified\n- README.md\n- src/b.ts\n")
+  expect(await end()).not.toContain("Files Modified")
+})
+
+test("sessionEnd and preCompact store a kind of statement under one name", async () => {
+  const base = makeBase(), rows: string[] = []
+  const db = { path: join(base, "store.db"), store: (row: any) => ({ id: rows.push(`${row.memory_type} ${row.metadata.type} ${row.content.slice(0, 14)}`) }) } as any
+  const messages = [reply("The new parser works better than the old one on long lines of the log. Let's use the second shelf for the boxes of the archive instead of the first.")]
+
+  await preCompact(messages, "ses_kinds_1", "demo", base, db)
+  const compaction = rows.splice(0).sort()
+  await sessionEnd(messages, "ses_kinds_2", "demo", base, db)
+
+  expect(compaction).toEqual(["decision decision [decision] Let", "preference preference [preference] T"])
+  expect(rows.sort()).toEqual(compaction)
+})
+
+test("sessionEnd and preCompact store the statements of a subagent and write no file about it", async () => {
+  const base = makeBase()
+  let stores = 0
+  const db = { path: join(base, "store.db"), store: () => ({ id: ++stores }) } as any
+  const say = (n: number) => [reply(`We decided to paint gate ${n} of the garden green, because the old colour was hard to see in the evening light.`)]
+
+  await sessionEnd(say(1), "ses_top", "demo", base, db, [], true)
+  expect(await preCompact(say(2), "ses_top", "demo", base, db, [], true)).toContain("gate 2")
+
+  expect(stores).toBe(2)
+  for (const folder of ["memory-summaries", "memory-staging"]) expect(existsSync(join(base, folder)) ? readdirSync(join(base, folder)) : []).toEqual([])
 })

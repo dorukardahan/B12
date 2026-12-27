@@ -19,8 +19,6 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
   correction: 9,
   blocker: 9,
   learning: 8,
-  tool_pref: 8,
-  implicit_decision: 7,
   architecture: 7,
   workflow: 6,
   file_convention: 6,
@@ -42,11 +40,11 @@ export async function preCompact(
   cwd: string,
   db: B12Database,
   modifiedFiles: string[] = [],
+  isSubagent: boolean = false,   // its statements are stored, but no file is written about it
 ): Promise<string> {
   if (sessionForgotten(db.path, sessionId)) return ""
 
   const stagingDir = join(getB12Base(), "memory-staging")
-  mkdirSync(stagingDir, { recursive: true })
 
   const scoredItems: ScoredItem[] = []
   const userMessages: string[] = []
@@ -116,12 +114,15 @@ export async function preCompact(
 
   const summary = lines.join("\n")
 
-  const stageFile = join(stagingDir, `precompact-${sessionId}.txt`)
-  const tmpFile = stageFile + ".tmp"
-  writeFileSync(tmpFile, summary, "utf-8")
-  try { unlinkSync(stageFile) } catch {}
-  try { renameSync(tmpFile, stageFile) } catch {
-    writeFileSync(stageFile, summary, "utf-8")
+  if (!isSubagent) {
+    mkdirSync(stagingDir, { recursive: true })
+    const stageFile = join(stagingDir, `precompact-${sessionId}.txt`)
+    const tmpFile = stageFile + ".tmp"
+    writeFileSync(tmpFile, summary, "utf-8")
+    try { unlinkSync(stageFile) } catch {}
+    try { renameSync(tmpFile, stageFile) } catch {
+      writeFileSync(stageFile, summary, "utf-8")
+    }
   }
 
   const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30)

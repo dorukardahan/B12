@@ -56,7 +56,8 @@ export async function sessionStart(
     : null
   if (summaryFile && existsSync(summaryFile)) try {
     const summary = scrubSecrets(readFileSync(summaryFile, "utf-8").trim())
-    const clipped = summary.slice(0, 1500)
+    const end = summary.length > 1500 ? summary.lastIndexOf("\n", 1500) : -1
+    const clipped = summary.slice(0, end > 0 ? end : 1500)
     const section = `## Last Session Summary\n${clipped}`
     if (clipped && totalChars + section.length < CHAR_BUDGET) {
       sections.push(section)

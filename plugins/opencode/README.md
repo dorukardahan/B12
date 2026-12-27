@@ -18,7 +18,7 @@ fetches its own package for plugins.
 | `tool.execute.before` | gives `memory_store` the tags of the project and of OpenCode |
 | `tool.execute.after` | keeps the files at work, and after a `read` or an `edit` adds up to three memories about the file, under a heading of their own |
 | `experimental.session.compacting` | adds the latest requests and statements, and stores the important ones |
-| `event` (`session.idle`) | writes the summary files and stores the statements of the replies |
+| `event` (`session.idle`) | writes the summary files and stores the statements of the replies; those of a subagent under the session that started it, without files |
 | `dispose` | lets the work after the last turn finish, for a second at most |
 
 A hook never throws into OpenCode, and what it stores by itself never changes a memory that
@@ -33,7 +33,9 @@ default `~/.B12/hooks`), so that OpenCode does the same as the other tools:
   When a session has more statements than are stored at a time (20 after a turn,
   5 before a compaction), the latest of equal weight go first.
 - `scripts/start_memories.py` lists the memories a session starts with: up to
-  five that were stored on purpose for the project, the newest first.
+  five that were stored on purpose for the project, the newest first. Only this list
+  looks at the project above a subfolder, too: what is stored there, and the memories for
+  a prompt or a file, belong to the subfolder.
 
 When a script fails or the store cannot be opened, the plugin goes on without that
 part and writes the reason to `memory-logs/memory-errors.log` in the B12 data

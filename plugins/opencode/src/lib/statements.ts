@@ -6,6 +6,12 @@ export interface Statement {
   score: number
 }
 
+// The names under which both hooks store these kinds.
+const STORED_AS: Record<string, Pick<Statement, "category" | "score">> = {
+  implicit_decision: { category: "decision", score: 8 },
+  tool_pref: { category: "preference", score: 9 },
+}
+
 // What Python reads in about half a second. "opencode run" ends a second after the turn, and with it what is not done.
 const MAX_CHARS = 150_000
 
@@ -29,9 +35,9 @@ export async function extractStatements(texts: string[], timeout: number = 10_00
   }
   if (fresh.length > 0) {
     try {
-      const lists = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout))
+      const lists: Statement[][] = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout))
       if (lists?.length !== fresh.length) throw new Error("unexpected output")
-      fresh.forEach((text, i) => known.set(text, lists[i]))
+      fresh.forEach((text, i) => known.set(text, lists[i].map((found) => ({ ...found, ...STORED_AS[found.category] }))))
     } catch (err) {
       logError("extraction", err)
       for (const text of fresh) {   // not a third time: the same text may be what Python cannot read in time

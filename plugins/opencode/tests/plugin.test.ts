@@ -27,14 +27,16 @@ function run(body: string): any {
       db.close()
     }
     let messages = async () => [{ info: { role: "user", id: "m" }, parts: [{ type: "text", text: "please look at the queue" }] }]
-    const load = () => plugin({ client: { session: { messages: () => messages() } }, directory: "/work/demo" } as any) as any
+    const parents: Record<string, string> = { ses_child: "ses_middle", ses_middle: "ses_1" }, asked: string[] = []
+    let get = async ({ path: { id } }: any): Promise<any> => { asked.push(id); return { data: { id, parentID: parents[id] } } }
+    const load = () => plugin({ client: { session: { messages: () => messages(), get: (options: any) => get(options) } }, directory: "/work/demo" } as any) as any
     const system = async (hooks: any, sessionID?: string, prompt = "You are a coding agent.") => {
       const output = { system: [prompt] }
       await hooks["experimental.chat.system.transform"]({ sessionID }, output)
       if (output.system.length !== 1 || !output.system[0].startsWith(prompt)) throw new Error("not one message")
       return output.system[0].slice(prompt.length)
     }
-    const idle = (hooks: any) => hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } })
+    const idle = (hooks: any, sessionID = "ses_1") => hooks.event({ event: { type: "session.idle", properties: { sessionID } } })
     ${body}
   `
   const file = join(home, "case.ts")
@@ -109,6 +111,50 @@ test("the start text stays the same when the store appears after the first reque
 
   expect(first).toContain("\nSession: ses_1")
   expect(later).toBe(first)
+})
+
+test("a subagent belongs to the session at the top, and writes no summary of its own", () => {
+  const staging = join(home, ".B12", "memory-staging")
+  const [text, asked] = run(`
+    seed()
+    const hooks = await load(), text = await system(hooks, "ses_child")
+    await Promise.all([1, 2].map(() => hooks["tool.execute.after"]({ tool: "edit", sessionID: "ses_child", args: { filePath: "/work/demo/a.ts" } }, { output: "x" })))
+    await idle(hooks, "ses_child")
+    console.log(JSON.stringify([text, asked]))`)
+
+  expect(text).toContain("\nSession: ses_1\n")
+  expect(asked).toEqual(["ses_child", "ses_middle", "ses_1"])   // once
+  expect(existsSync(join(home, ".B12", "memory-summaries", "demo-latest.md"))).toBe(false)
+  expect(readFileSync(join(staging, "demo", "ses_child", "working-memory.json"), "utf-8")).toContain('"session_id": "ses_1"')
+  expect(readFileSync(join(staging, "demo", "ses_child", "feedback.jsonl"), "utf-8").match(/"session_id":"ses_1"/g)).toHaveLength(2)
+  expect(errors().filter((line) => !line.includes("start list"))).toEqual([])   // there are no scripts here
+})
+
+test("nothing is written about a new subagent of a forgotten session", () => {
+  run(`
+    seed()
+    await Bun.write(dirname(getDbPath()) + "/forgotten-sessions", "ses_1\\n")
+    const hooks = await load()
+    await hooks["tool.execute.after"]({ tool: "edit", sessionID: "ses_child", args: { filePath: "/work/demo/a.ts" } }, { output: "x" })
+    await idle(hooks, "ses_child")
+    await hooks["experimental.session.compacting"]({ sessionID: "ses_child" }, { context: [] })
+    console.log("true")`)
+
+  expect(existsSync(join(home, ".B12"))).toBe(false)
+})
+
+test("a session whose parent cannot be looked up counts as one of its own, and the log says so once", () => {
+  const texts = run(`
+    seed()
+    get = async () => { throw new Error("no connection") }
+    const hooks = await load(), texts = [await system(hooks, "ses_child")]
+    get = async () => ({ error: { name: "NotFoundError" } })
+    texts.push(await system(hooks, "ses_middle"))
+    console.log(JSON.stringify(texts))`)
+
+  expect(texts[0]).toContain("\nSession: ses_child\n")
+  expect(texts[1]).toContain("\nSession: ses_middle\n")
+  expect(errors().filter((line) => line.includes("OpenCode parent session"))).toHaveLength(1)
 })
 
 test("a store that cannot be opened costs one line in the log and no turn", () => {

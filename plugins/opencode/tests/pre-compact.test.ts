@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { preCompact } from "../src/hooks/pre-compact"
@@ -159,7 +159,7 @@ test("preCompact writes nothing when the session is forgotten during the extract
 
   expect(existsSync(join(base, "forgotten-sessions"))).toBe(true)
   expect([summary, stores]).toEqual(["", 0])
-  expect(readdirSync(join(base, "memory-staging"))).toEqual([])
+  expect(existsSync(join(base, "memory-staging"))).toBe(false)
 })
 
 test("preCompact stops without an error in the log when the store refuses a forgotten session", async () => {

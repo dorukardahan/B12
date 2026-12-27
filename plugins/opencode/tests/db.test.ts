@@ -443,6 +443,27 @@ describe("B12Database.getByTags", () => {
   })
 })
 
+describe("what a memory looks like", () => {
+  const show = (content: string) => {
+    const { id } = ctx.db.store({ content, tags: "proj:demo", memory_type: "decision" })
+    const [found] = ctx.db.search({ query: "museum" }), [byDaemon] = ctx.db.filterSearchResultsByTags([{ id, display: "cut som", score: 1 }], "proj:demo")
+    expect(byDaemon.display).toBe(found.display)
+    return found.display
+  }
+
+  test("a statement of full length is whole, with one label", () => {
+    const statement = `[decision] ${"The archive of the museum is on the second disk. ".repeat(10).slice(0, 449)}.`
+    expect(show(statement)).toBe(statement)
+  })
+
+  test("a longer memory ends after a word and says so", () => {
+    const shown = show("The archive\nof the museum is in the cellar. ".repeat(40))
+    expect(shown.length).toBeLessThan(530)
+    expect(shown).toStartWith("[decision] The archive of the museum")
+    expect(shown).toMatch(/ (The|archive|of|the|museum|is|in|cellar\.) …$/)
+  })
+})
+
 describe("B12Database.filterSearchResultsByTags", () => {
   test("narrows a result set to rows carrying the tag", () => {
     const a = ctx.db.store({ content: "keep", tags: "proj:demo" })
@@ -472,7 +493,7 @@ describe("B12Database.filterSearchResultsByTags", () => {
       ],
       ["proj:demo", "type:fact"],
     )
-    expect(filtered).toEqual([{ id: both.id, display: "both", score: 0.9 }])
+    expect(filtered).toEqual([{ id: both.id, display: "[general] both", score: 0.9 }])
   })
 
   test("passes through all results when no tags given", () => {

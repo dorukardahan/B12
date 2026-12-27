@@ -238,6 +238,13 @@ export function unifiedScore(row: MemoryRow, relevance: number): number {
   );
 }
 
+/** In one line, with one label. A statement may have 450 characters; what is longer ends after a word. */
+function showMemory(row: { memory_type: string | null; content: string }): string {
+  const line = row.content.replace(/\s+/g, " ").trim();
+  const text = line.length <= 500 ? line : line.slice(0, 500).replace(/ \S*$/, "") + " …";
+  return text.startsWith("[") ? text : `[${row.memory_type || "general"}] ${text}`;
+}
+
 function formatMemory(row: MemoryRow, score?: number): string {
   const parts = [
     `[${row.memory_type || "general"}] ${row.content.slice(0, 500)}`,
@@ -555,7 +562,7 @@ export class B12Database {
 
     return sorted.map(({ row, score }) => ({
       id: row.id,
-      display: `[${row.memory_type || "general"}] ${row.content.slice(0, 300).replace(/\n/g, " ")}`,
+      display: showMemory(row),
       score,
     }));
   }
@@ -744,10 +751,10 @@ export class B12Database {
       params.push(tagParam(tag));
     }
     const rows = this.db
-      .prepare(`SELECT id FROM memories WHERE ${wheres.join(" AND ")}`)
-      .all(...params) as Array<{ id: number }>;
-    const allowed = new Set(rows.map((row) => row.id));
-    return results.filter((result) => allowed.has(result.id));
+      .prepare(`SELECT id, memory_type, content FROM memories WHERE ${wheres.join(" AND ")}`)
+      .all(...params) as Array<Pick<MemoryRow, "id" | "memory_type" | "content">>;
+    const shown = new Map(rows.map((row) => [row.id, showMemory(row)]));
+    return results.filter((result) => shown.has(result.id)).map((result) => ({ ...result, display: shown.get(result.id)! }));
   }
 
   getUniversalKnowledge(limit: number = 5): MemoryRow[] {

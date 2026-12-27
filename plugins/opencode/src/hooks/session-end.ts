@@ -17,35 +17,18 @@ interface SessionMessage {
   content: string
 }
 
-const FILE_TOKEN_RE =
-  /(?:^|\s)(\.{0,2}\/[\w./-]+\.\w{1,10}|[\w./-]+\/[\w./-]+\.\w{1,10}|[\w.-]+\.(?:py|ts|tsx|js|jsx|json|md|toml|yaml|yml|sql|html|css|scss|sh|zsh|bash|txt))(?:\s|$)/g
-
-export function extractModifiedFileTokens(text: string): string[] {
-  const out: string[] = []
-  let match: RegExpExecArray | null
-  // The time of a match grows with the square of the length of a word.
-  text = text.split(/\s+/).filter((word) => word.length <= 300).join(" ")
-  FILE_TOKEN_RE.lastIndex = 0
-  while ((match = FILE_TOKEN_RE.exec(text)) !== null) {
-    const token = match[1].trim()
-    if (/^\d+(?:\.\d+)+$/.test(token)) continue
-    if (/^[\w.-]+\.(?:com|org|net|io|ai|dev)$/i.test(token)) continue
-    out.push(token)
-  }
-  return out
-}
-
 export async function sessionEnd(
   messages: SessionMessage[],
   sessionId: string,
   project: string,
   cwd: string,
-  db: B12Database
+  db: B12Database,
+  modifiedFiles: string[] = [],
+  isSubagent: boolean = false,   // its statements are stored; the summaries belong to the session at the top
 ): Promise<void> {
   if (!messages.some((msg) => msg.content.trim()) || sessionForgotten(db.path, sessionId)) return
 
   const summaryDir = join(getB12Base(), "memory-summaries")
-  mkdirSync(summaryDir, { recursive: true })
 
   const decisions: string[] = []
   const errors: string[] = []
@@ -57,7 +40,6 @@ export async function sessionEnd(
   const corrections: string[] = []
   const extractedItems: Statement[] = []
   const userRequests: string[] = []
-  const filesModified: string[] = []
   const replies: string[] = []
 
   for (const msg of messages) {
@@ -75,19 +57,13 @@ export async function sessionEnd(
     if (summaryFilter(text.slice(0, 2000))) continue
 
     replies.push(text)
-    filesModified.push(...extractModifiedFileTokens(scrubSecrets(text)))
   }
 
-  const mapped: Record<string, { category: string; score: number }> = {
-    implicit_decision: { category: "decision", score: 8 },
-    tool_pref: { category: "preference", score: 9 },
-  }
   for (const statements of await extractStatements(replies)) {
     for (const ext of statements) {
-      const item = { ...ext, ...mapped[ext.category] }
-      extractedItems.push(item)
+      extractedItems.push(ext)
 
-      switch (item.category) {
+      switch (ext.category) {
         case "decision":
           decisions.push(ext.content)
           break
@@ -177,23 +153,24 @@ export async function sessionEnd(
     summaryLines.push("")
   }
 
-  if (filesModified.length > 0) {
-    const unique = [...new Set(filesModified)].sort().slice(0, 30)
+  if (modifiedFiles.length > 0) {
     summaryLines.push("## Files Modified")
-    for (const f of unique) summaryLines.push(`- ${f}`)
+    for (const f of [...modifiedFiles].sort()) summaryLines.push(`- ${f}`)
     summaryLines.push("")
   }
 
   const summary = summaryLines.join("\n")
 
-  const projectSummaryFile = join(summaryDir, `${project}-latest.md`)
-  atomicWrite(projectSummaryFile, summary)
+  if (!isSubagent) {
+    const projectSummaryFile = join(summaryDir, `${project}-latest.md`)
+    atomicWrite(projectSummaryFile, summary)
 
-  const globalSummaryFile = join(summaryDir, "global-latest.md")
-  atomicWrite(globalSummaryFile, summary.length > 2000 ? summary.slice(0, summary.lastIndexOf("\n", 2000)) : summary)
+    const globalSummaryFile = join(summaryDir, "global-latest.md")
+    atomicWrite(globalSummaryFile, summary.length > 2000 ? summary.slice(0, summary.lastIndexOf("\n", 2000)) : summary)
 
-  const handoffFile = join(summaryDir, `${project}-handoff.md`)
-  atomicWrite(handoffFile, summary)
+    const handoffFile = join(summaryDir, `${project}-handoff.md`)
+    atomicWrite(handoffFile, summary)
+  }
 
   // The latest first among those of equal weight: the sort keeps their order.
   const topItems = extractedItems

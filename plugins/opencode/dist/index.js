@@ -222,6 +222,11 @@ function unifiedScore(row, relevance) {
   const strengthScore = Math.min(strength / 5, 1);
   return WEIGHTS.decay * decay + WEIGHTS.importance * importance + WEIGHTS.relevance * relevance + WEIGHTS.strength * strengthScore;
 }
+function showMemory(row) {
+  const line = row.content.replace(/\s+/g, " ").trim();
+  const text = line.length <= 500 ? line : line.slice(0, 500).replace(/ \S*$/, "") + " \u2026";
+  return text.startsWith("[") ? text : `[${row.memory_type || "general"}] ${text}`;
+}
 function formatMemory(row, score) {
   const parts = [
     `[${row.memory_type || "general"}] ${row.content.slice(0, 500)}`
@@ -430,7 +435,7 @@ class B12Database {
     }
     return sorted.map(({ row, score }) => ({
       id: row.id,
-      display: `[${row.memory_type || "general"}] ${row.content.slice(0, 300).replace(/\n/g, " ")}`,
+      display: showMemory(row),
       score
     }));
   }
@@ -572,9 +577,9 @@ class B12Database {
       wheres.push(tagPredicate("tags"));
       params.push(tagParam(tag));
     }
-    const rows = this.db.prepare(`SELECT id FROM memories WHERE ${wheres.join(" AND ")}`).all(...params);
-    const allowed = new Set(rows.map((row) => row.id));
-    return results.filter((result) => allowed.has(result.id));
+    const rows = this.db.prepare(`SELECT id, memory_type, content FROM memories WHERE ${wheres.join(" AND ")}`).all(...params);
+    const shown = new Map(rows.map((row) => [row.id, showMemory(row)]));
+    return results.filter((result) => shown.has(result.id)).map((result) => ({ ...result, display: shown.get(result.id) }));
   }
   getUniversalKnowledge(limit = 5) {
     return this.db.prepare(`SELECT * FROM memories
@@ -1018,7 +1023,9 @@ ${profile}`);
   if (summaryFile && existsSync4(summaryFile))
     try {
       const summary = scrubSecrets(readFileSync2(summaryFile, "utf-8").trim());
-      const clipped = summary.slice(0, 1500);
+      const end = summary.length > 1500 ? summary.lastIndexOf(`
+`, 1500) : -1;
+      const clipped = summary.slice(0, end > 0 ? end : 1500);
       const section = `## Last Session Summary
 ${clipped}`;
       if (clipped && totalChars + section.length < CHAR_BUDGET) {
@@ -1827,6 +1834,10 @@ function storeCaptures(db, sessionId, captures, places) {
 }
 
 // src/lib/statements.ts
+var STORED_AS = {
+  implicit_decision: { category: "decision", score: 8 },
+  tool_pref: { category: "preference", score: 9 }
+};
 var MAX_CHARS = 150000;
 var known = new Map;
 var failed = new Map;
@@ -1847,7 +1858,7 @@ async function extractStatements(texts, timeout = 1e4) {
       const lists = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout));
       if (lists?.length !== fresh.length)
         throw new Error("unexpected output");
-      fresh.forEach((text, i) => known.set(text, lists[i]));
+      fresh.forEach((text, i) => known.set(text, lists[i].map((found) => ({ ...found, ...STORED_AS[found.category] }))));
     } catch (err) {
       logError("extraction", err);
       for (const text of fresh) {
@@ -1872,8 +1883,6 @@ var PRIORITY_WEIGHTS = {
   correction: 9,
   blocker: 9,
   learning: 8,
-  tool_pref: 8,
-  implicit_decision: 7,
   architecture: 7,
   workflow: 6,
   file_convention: 6,
@@ -1881,11 +1890,10 @@ var PRIORITY_WEIGHTS = {
   content: 6,
   infrastructure: 5
 };
-async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles = []) {
+async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles = [], isSubagent = false) {
   if (sessionForgotten(db.path, sessionId))
     return "";
   const stagingDir = join9(getB12Base2(), "memory-staging");
-  mkdirSync4(stagingDir, { recursive: true });
   const scoredItems = [];
   const userMessages = [];
   const replies = [];
@@ -1950,16 +1958,19 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
   }
   const summary = lines.join(`
 `);
-  const stageFile = join9(stagingDir, `precompact-${sessionId}.txt`);
-  const tmpFile = stageFile + ".tmp";
-  writeFileSync2(tmpFile, summary, "utf-8");
-  try {
-    unlinkSync2(stageFile);
-  } catch {}
-  try {
-    renameSync2(tmpFile, stageFile);
-  } catch {
-    writeFileSync2(stageFile, summary, "utf-8");
+  if (!isSubagent) {
+    mkdirSync4(stagingDir, { recursive: true });
+    const stageFile = join9(stagingDir, `precompact-${sessionId}.txt`);
+    const tmpFile = stageFile + ".tmp";
+    writeFileSync2(tmpFile, summary, "utf-8");
+    try {
+      unlinkSync2(stageFile);
+    } catch {}
+    try {
+      renameSync2(tmpFile, stageFile);
+    } catch {
+      writeFileSync2(stageFile, summary, "utf-8");
+    }
   }
   const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30);
   storeCaptures(db, sessionId, highValue.map((item) => ({
@@ -2105,27 +2116,10 @@ function dedup(items, maxCount = 5) {
 function getB12Base3() {
   return process.env.B12_DATA_DIR || join10(homedir8(), ".B12");
 }
-var FILE_TOKEN_RE = /(?:^|\s)(\.{0,2}\/[\w./-]+\.\w{1,10}|[\w./-]+\/[\w./-]+\.\w{1,10}|[\w.-]+\.(?:py|ts|tsx|js|jsx|json|md|toml|yaml|yml|sql|html|css|scss|sh|zsh|bash|txt))(?:\s|$)/g;
-function extractModifiedFileTokens(text) {
-  const out = [];
-  let match;
-  text = text.split(/\s+/).filter((word) => word.length <= 300).join(" ");
-  FILE_TOKEN_RE.lastIndex = 0;
-  while ((match = FILE_TOKEN_RE.exec(text)) !== null) {
-    const token = match[1].trim();
-    if (/^\d+(?:\.\d+)+$/.test(token))
-      continue;
-    if (/^[\w.-]+\.(?:com|org|net|io|ai|dev)$/i.test(token))
-      continue;
-    out.push(token);
-  }
-  return out;
-}
-async function sessionEnd(messages, sessionId, project, cwd, db) {
+async function sessionEnd(messages, sessionId, project, cwd, db, modifiedFiles = [], isSubagent = false) {
   if (!messages.some((msg) => msg.content.trim()) || sessionForgotten(db.path, sessionId))
     return;
   const summaryDir = join10(getB12Base3(), "memory-summaries");
-  mkdirSync5(summaryDir, { recursive: true });
   const decisions = [];
   const errors = [];
   const learnings = [];
@@ -2136,7 +2130,6 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   const corrections = [];
   const extractedItems = [];
   const userRequests = [];
-  const filesModified = [];
   const replies = [];
   for (const msg of messages) {
     if (msg.role === "user") {
@@ -2154,17 +2147,11 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
     if (summaryFilter(text.slice(0, 2000)))
       continue;
     replies.push(text);
-    filesModified.push(...extractModifiedFileTokens(scrubSecrets(text)));
   }
-  const mapped = {
-    implicit_decision: { category: "decision", score: 8 },
-    tool_pref: { category: "preference", score: 9 }
-  };
   for (const statements of await extractStatements(replies)) {
     for (const ext of statements) {
-      const item = { ...ext, ...mapped[ext.category] };
-      extractedItems.push(item);
-      switch (item.category) {
+      extractedItems.push(ext);
+      switch (ext.category) {
         case "decision":
           decisions.push(ext.content);
           break;
@@ -2252,22 +2239,23 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
       summaryLines.push(`- ${r}`);
     summaryLines.push("");
   }
-  if (filesModified.length > 0) {
-    const unique = [...new Set(filesModified)].sort().slice(0, 30);
+  if (modifiedFiles.length > 0) {
     summaryLines.push("## Files Modified");
-    for (const f of unique)
+    for (const f of [...modifiedFiles].sort())
       summaryLines.push(`- ${f}`);
     summaryLines.push("");
   }
   const summary = summaryLines.join(`
 `);
-  const projectSummaryFile = join10(summaryDir, `${project}-latest.md`);
-  atomicWrite2(projectSummaryFile, summary);
-  const globalSummaryFile = join10(summaryDir, "global-latest.md");
-  atomicWrite2(globalSummaryFile, summary.length > 2000 ? summary.slice(0, summary.lastIndexOf(`
+  if (!isSubagent) {
+    const projectSummaryFile = join10(summaryDir, `${project}-latest.md`);
+    atomicWrite2(projectSummaryFile, summary);
+    const globalSummaryFile = join10(summaryDir, "global-latest.md");
+    atomicWrite2(globalSummaryFile, summary.length > 2000 ? summary.slice(0, summary.lastIndexOf(`
 `, 2000)) : summary);
-  const handoffFile = join10(summaryDir, `${project}-handoff.md`);
-  atomicWrite2(handoffFile, summary);
+    const handoffFile = join10(summaryDir, `${project}-handoff.md`);
+    atomicWrite2(handoffFile, summary);
+  }
   const topItems = extractedItems.filter((item) => item.score >= 6).reverse().sort((a, b) => b.score - a.score);
   storeCaptures(db, sessionId, topItems.map((item) => ({
     text: item.content,
@@ -2407,29 +2395,44 @@ var B12Plugin = async (ctx) => {
       }
     }
   }
+  async function topSession(id) {
+    try {
+      for (let top = id, depth = 0;; depth++) {
+        const { data } = await client.session.get({ path: { id: top } });
+        if (!data || depth > 20)
+          throw new Error(`OpenCode does not know session ${top}`);
+        if (!data.parentID)
+          return top;
+        top = data.parentID;
+      }
+    } catch (err) {
+      logOnce("parent session", err);
+      return id;
+    }
+  }
   async function getPluginState(openCodeSessionId) {
     const key = openCodeSessionId || "default";
     const currentDb = tryOpenDatabase();
-    const existing = states.get(key);
-    if (existing) {
-      if (!existing.db && currentDb)
-        existing.db = currentDb;
-      return existing;
-    }
+    if (!states.has(key))
+      states.set(key, createPluginState(key));
+    const state = await states.get(key);
+    state.db ??= currentDb;
+    return state;
+  }
+  async function createPluginState(key) {
     const safeKey = key.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 96) || "default";
-    const sessionId = safeKey;
+    const sessionId = key === "default" ? key : await topSession(key);
     const stagingDir = join11(B12_BASE3, "memory-staging", projectName, safeKey);
     const loaded = await loadWorkingMemory(stagingDir);
     const workingMemory = loaded?.session_id === sessionId ? loaded : createWorkingMemory(sessionId);
-    const state = {
-      db: currentDb,
+    return {
+      db,
       workingMemory,
       sessionId,
+      isSubagent: sessionId !== key,
       currentSessionId: key,
       stagingDir
     };
-    states.set(key, state);
-    return state;
   }
   const afterTurn = safe("session end", async (sessionID) => {
     if (!sessionID)
@@ -2437,7 +2440,7 @@ var B12Plugin = async (ctx) => {
     const state = await getPluginState(sessionID);
     if (!state.db)
       return;
-    await sessionEnd(await fetchSessionMessages(client, sessionID), state.sessionId, projectName, directory, state.db);
+    await sessionEnd(await fetchSessionMessages(client, sessionID), state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files, state.isSubagent);
   });
   return {
     "experimental.chat.system.transform": safe("start text", async (input, output) => {
@@ -2446,7 +2449,7 @@ var B12Plugin = async (ctx) => {
       const state = await getPluginState(input.sessionID);
       if (!state.startText) {
         state.startText = sessionStart(projectName, state.sessionId, state.db, directory);
-        deleteOldSessions(dirname5(state.stagingDir), state.sessionId);
+        deleteOldSessions(dirname5(state.stagingDir), basename5(state.stagingDir));
       }
       const text = await state.startText;
       if (output.system.length > 0)
@@ -2515,7 +2518,7 @@ ${result.surfaced}` : result.surfaced;
       if (!state.db)
         return;
       const msgs = await fetchSessionMessages(client, input.sessionID);
-      const summary = await preCompact(msgs, state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files);
+      const summary = await preCompact(msgs, state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files, state.isSubagent);
       if (summary)
         output.context.push(summary);
     }),

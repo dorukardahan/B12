@@ -6,7 +6,7 @@ import { extractMacroVerbs } from "../src/lib/patterns"
 import { effectiveSearchMode } from "../src/lib/search-mode"
 import { fetchSessionMessages } from "../src/lib/session-messages"
 import { DEFAULT_FSRS_PARAMS, shouldReview, simpleReview } from "../src/lib/scoring"
-import { buildAtomicTempPath, extractModifiedFileTokens } from "../src/hooks/session-end"
+import { buildAtomicTempPath } from "../src/hooks/session-end"
 import { messageRetrieval, shouldAttemptMessageRetrieval } from "../src/hooks/message-retrieval"
 import { preCompact } from "../src/hooks/pre-compact"
 import { sessionEnd } from "../src/hooks/session-end"
@@ -194,14 +194,6 @@ test("extractMacroVerbs ignores quoted examples", () => {
 test("search mode maps semantic requests to the non-empty hybrid path", () => {
   expect(effectiveSearchMode("semantic")).toBe("hybrid")
   expect(effectiveSearchMode("exact")).toBe("exact")
-})
-
-test("sessionEnd file token extraction ignores versions and domains", () => {
-  const files = extractModifiedFileTokens(
-    "updated src/index.ts and package.json while mentioning 10.27.0 and example.com",
-  )
-
-  expect(files).toEqual(["src/index.ts", "package.json"])
 })
 
 test("sessionEnd atomic temp paths are unique per write", () => {

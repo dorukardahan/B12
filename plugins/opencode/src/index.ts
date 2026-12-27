@@ -27,6 +27,7 @@ interface PluginContext {
   client: {
     session: {
       messages: (opts: { path: { id: string } }) => Promise<SessionMessagesResponse>
+      get: (opts: { path: { id: string } }) => Promise<{ data?: { parentID?: string } }>
     }
   }
   directory: string
@@ -36,7 +37,8 @@ interface PluginContext {
 interface PluginState {
   db: B12Database | null
   workingMemory: WorkingMemory
-  sessionId: string
+  sessionId: string   // of a subagent: the session at the top, which the user knows and can have forgotten
+  isSubagent: boolean
   startText?: Promise<string>
   currentSessionId: string | null
   stagingDir: string
@@ -79,7 +81,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
   }
 
   const projectName = basename(directory)
-  const states = new Map<string, PluginState>()
+  const states = new Map<string, Promise<PluginState>>()
   const postToolQueues = new Map<string, Promise<void>>()
   const unfinished = new Set<Promise<void>>()
 
@@ -97,31 +99,45 @@ export const B12Plugin = async (ctx: PluginContext) => {
     }
   }
 
+  async function topSession(id: string): Promise<string> {
+    try {
+      for (let top = id, depth = 0; ; depth++) {
+        const { data } = await client.session.get({ path: { id: top } })
+        if (!data || depth > 20) throw new Error(`OpenCode does not know session ${top}`)
+        if (!data.parentID) return top
+        top = data.parentID
+      }
+    } catch (err) {
+      logOnce("parent session", err)
+      return id
+    }
+  }
+
   async function getPluginState(openCodeSessionId?: string | null): Promise<PluginState> {
     const key = openCodeSessionId || "default"
     const currentDb = tryOpenDatabase()
-    const existing = states.get(key)
-    if (existing) {
-      if (!existing.db && currentDb) existing.db = currentDb
-      return existing
-    }
+    if (!states.has(key)) states.set(key, createPluginState(key))
+    const state = await states.get(key)!
+    state.db ??= currentDb
+    return state
+  }
 
+  async function createPluginState(key: string): Promise<PluginState> {
     const safeKey = key.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 96) || "default"
-    const sessionId = safeKey   // as OpenCode shows it: memory_forget looks for what the user reads there
+    const sessionId = key === "default" ? key : await topSession(key)   // as OpenCode shows it: memory_forget looks for that
     const stagingDir = join(B12_BASE, "memory-staging", projectName, safeKey)
     const loaded = await loadWorkingMemory(stagingDir)
     const workingMemory = loaded?.session_id === sessionId
       ? loaded
       : createWorkingMemory(sessionId)
-    const state: PluginState = {
-      db: currentDb,
+    return {
+      db,
       workingMemory,
       sessionId,
+      isSubagent: sessionId !== key,
       currentSessionId: key,
       stagingDir,
     }
-    states.set(key, state)
-    return state
   }
 
   const afterTurn = safe("session end", async (sessionID: string | undefined) => {
@@ -134,6 +150,8 @@ export const B12Plugin = async (ctx: PluginContext) => {
       projectName,
       directory,
       state.db,
+      state.workingMemory.modified_files,
+      state.isSubagent,
     )
   })
 
@@ -148,7 +166,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
       // OpenCode keeps nothing of this for the next request, and another text would cost the prompt cache of the provider.
       if (!state.startText) {
         state.startText = sessionStart(projectName, state.sessionId, state.db, directory)
-        deleteOldSessions(dirname(state.stagingDir), state.sessionId)
+        deleteOldSessions(dirname(state.stagingDir), basename(state.stagingDir))
       }
       const text = await state.startText
       // Some model servers refuse a second system message.
@@ -250,6 +268,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
         directory,
         state.db,
         state.workingMemory.modified_files,
+        state.isSubagent,
       )
       if (summary) output.context.push(summary)
     }),
