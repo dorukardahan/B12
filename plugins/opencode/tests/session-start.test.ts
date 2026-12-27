@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs"
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { sessionStart } from "../src/hooks/session-start"
@@ -56,8 +56,6 @@ function makeStore(): { base: string; db: any } {
   return { base, db: { path, getContentGuardrails: () => ["Never name customers."] } }
 }
 
-const errorLog = (base: string) => readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8").split("\n")
-
 test("sessionStart shows the start list the other tools show", async () => {
   const { base, db } = makeStore()
 
@@ -70,16 +68,16 @@ test("sessionStart shows the start list the other tools show", async () => {
     "## Content Guardrails\nNever name customers\\.$"))
 })
 
-test.each([
-  ["Python fails", "demo", "missing.db", "no such table"],
-  ["the project has no memories", "empty", "store.db", "no memories"],
-])("sessionStart leaves the list out and logs one line when %s", async (_, project, file, reason) => {
+test("sessionStart leaves the list out when there is none, and logs only a failure", async () => {
   const { base, db } = makeStore()
+  const without = "## Content Guardrails\nNever name customers."
 
-  expect(await sessionStart(project, base, { ...db, path: join(base, file) })).toBe("## Content Guardrails\nNever name customers.")
+  expect(await sessionStart("empty", base, db)).toBe(without)
+  expect(existsSync(join(base, "memory-logs", "memory-errors.log"))).toBe(false)
 
-  const lines = errorLog(base)
+  expect(await sessionStart("demo", base, { ...db, path: join(base, "missing.db") })).toBe(without)
+  const lines = readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8").split("\n")
   expect(lines).toHaveLength(2)
   expect(lines[0]).toContain("OpenCode start list")
-  expect(lines[0]).toContain(reason)
+  expect(lines[0]).toContain("no such table")
 })

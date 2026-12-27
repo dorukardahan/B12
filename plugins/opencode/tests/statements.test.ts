@@ -82,4 +82,9 @@ print(json.dumps([[{"content": t, "category": "decision", "score": 8}] for t in 
   expect(await contents("first", "fourth")).toEqual([["first"], ["fourth"]])
   expect(runs().slice(2)).toEqual([["broken", "fourth"], ["fourth"]])
   expect(existsSync(join(base, "memory-logs", "memory-errors.log"))).toBe(true)
+
+  const many = Array.from({ length: 1200 }, (_, i) => `reply ${i}`)   // a long session that is opened again
+  expect((await contents(...many)).filter((list) => list.length === 0)).toHaveLength(200)
+  expect(await contents(...many)).toEqual(many.map((text) => [text]))
+  expect(runs().slice(4).map((texts) => texts.length)).toEqual([1000, 200])
 })

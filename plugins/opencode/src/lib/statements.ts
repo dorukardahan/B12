@@ -13,7 +13,8 @@ const known = new Map<string, Statement[]>()   // every turn asks for all replie
  * Never throws: when Python fails, the lists of new texts are empty and the reason is in memory-errors.log.
  */
 export async function extractStatements(texts: string[], timeout: number = 10_000): Promise<Statement[][]> {
-  const fresh = [...new Set(texts)].filter((text) => !known.has(text))
+  // A session that is opened again may have thousands: the latest ones now, the rest in the next turns.
+  const fresh = [...new Set(texts)].filter((text) => !known.has(text)).slice(-1000)
   if (fresh.length > 0) {
     try {
       const lists = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout))

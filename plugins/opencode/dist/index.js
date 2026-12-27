@@ -1097,10 +1097,8 @@ ${clipped}`;
   }
   try {
     const memories = (await runPython("start_memories.py", [db.path, project], "", 5000)).trim();
-    if (!memories)
-      throw new Error("no memories of this project");
     const section = `## ${memories}`;
-    if (totalChars + section.length < CHAR_BUDGET) {
+    if (memories && totalChars + section.length < CHAR_BUDGET) {
       sections.push(section);
       totalChars += section.length;
     }
@@ -1870,7 +1868,7 @@ import { homedir as homedir8 } from "os";
 // src/lib/statements.ts
 var known = new Map;
 async function extractStatements(texts, timeout = 1e4) {
-  const fresh = [...new Set(texts)].filter((text) => !known.has(text));
+  const fresh = [...new Set(texts)].filter((text) => !known.has(text)).slice(-1000);
   if (fresh.length > 0) {
     try {
       const lists = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout));

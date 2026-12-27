@@ -11,7 +11,8 @@ All notable changes to B12 are documented in this file.
 ### Fixed
 - The start text no longer shows a memory twice.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
-- Projects with a dot, a space or an apostrophe in their name get their memories at the start.
+- Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
+- The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost.
 - Long OpenCode sessions: what is decided late is stored too. Once twenty statements were found, later ones of the same weight never were. And a turn reads only the new replies, not the whole session again.
 
 ## [v11.87.0] — 2026-12-27

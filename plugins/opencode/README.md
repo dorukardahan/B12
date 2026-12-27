@@ -14,6 +14,5 @@ default `~/.B12/hooks`), so that OpenCode does the same as the other tools:
 - `scripts/start_memories.py` lists the memories a session starts with: up to
   five that were stored on purpose for the project, the newest first.
 
-When a script fails, or a project has no memories to start with, the plugin goes
-on without that part and writes the reason to `memory-logs/memory-errors.log` in
-the B12 data directory.
+When a script fails, the plugin goes on without that part and writes the reason
+to `memory-logs/memory-errors.log` in the B12 data directory.

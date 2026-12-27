@@ -575,7 +575,7 @@ Failure modes are silent: API outage, rate limit, missing key, or malformed outp
 
 ### Context injection limits
 
-SessionStart injects behavioral instructions + variable data (profile, session summary, project memories, etc.). A hard cap of **6000 characters** prevents context bloat. Parts that do not fit are left out as a whole, the least valuable first: project memories, then likely files, cross-project hints and the feedback digest.
+SessionStart injects behavioral instructions + variable data (profile, session summary, project memories, etc.). A hard cap of **6000 characters** prevents context bloat. The optional parts are added in the order of their value (feedback digest, cross-project hints, Cursor rules, likely files, project memories), and one that does not fit is left out as a whole.
 
 ## How Memory Works
 

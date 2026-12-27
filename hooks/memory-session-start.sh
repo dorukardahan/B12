@@ -1,17 +1,9 @@
 #!/bin/bash
 # B12 Memory System - SessionStart Hook (v6 — Compact Context Rebuild)
-# Loads: setup context + compressed instructions + user profile (lazy)
-#        + session summary + cross-project hints + memory pre-fetch
-# Fires on: startup, resume, compact
+# Loads: setup context + memory policy + user profile (lazy) + last session + topics shared with other projects
+#        + what was stored on purpose for the project (scripts/start_memories.py)
+# Fires on: startup, resume, compact. After a compaction the same text comes with the notes of the session.
 #
-# v6 changes (2026-02-26):
-# - Behavioral instructions + memory pre-fetch now injected on BOTH startup AND compact
-# - Extracted BEHAVIORAL_INSTR as shared variable (DRY between paths)
-# - Compact path rebuilt to match startup path structure with progressive trimming
-# - Fixes: after context compression, LLM retains full B12 knowledge
-# v5 changes (2026-02-08):
-# - FTS5 + tag-based memory pre-fetch (project-relevant + universal)
-# - Direct SQLite queries (no embedding model needed)
 # v4 changes:
 # - Setup detection (personal vs work)
 # - Scope-aware tagging/search instructions
@@ -21,6 +13,12 @@
 # - Dual-layer deconfliction rule (MEMORY.md vs MCP memory)
 
 set -o pipefail 2>/dev/null || true
+
+# Bash counts bytes without a UTF-8 locale, and a program that was not started from a terminal has none.
+case "${LC_ALL:-${LC_CTYPE:-$LANG}}" in
+  *[Uu][Tt][Ff]*8*) ;;
+  *) unset LC_ALL; [ "$(uname -s)" = Darwin ] && LC_CTYPE=en_US.UTF-8 || LC_CTYPE=C.UTF-8 ;;
+esac
 
 # ── Orphan hook cleanup ──────────────────────────────────────
 # Kill memory hook processes that hang from previous sessions (PPID=1). A hook that works in the background
@@ -262,20 +260,9 @@ SUMMARY_DIR="$B12_BASE/memory-summaries"
 # ── Project hierarchy detection ──────────────────────────────────
 # Walk up to find project root (directory with .git, package.json, etc.)
 # This ensures /B12/benchmarks/locomo still finds proj:B12 memories
-PARENT_PROJECT=""
-_dir="$CWD"
-while [ "$_dir" != "/" ] && [ "$_dir" != "$HOME" ]; do
-  _parent=$(dirname "$_dir")
-  _pname=$(basename "$_parent" 2>/dev/null)
-  if [ -d "$_dir/.git" ] || [ -f "$_dir/package.json" ] || [ -f "$_dir/Cargo.toml" ] || [ -f "$_dir/go.mod" ] || [ -f "$_dir/pyproject.toml" ]; then
-    _root_name=$(basename "$_dir" 2>/dev/null)
-    if [ "$_root_name" != "$PROJECT_NAME" ]; then
-      PARENT_PROJECT="$_root_name"
-    fi
-    break
-  fi
-  _dir="$_parent"
-done
+# shellcheck source=./_b12_common.sh disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh" 2>/dev/null || true
+PARENT_PROJECT=$(b12_parent_project "$CWD")
 
 # Derive project memory directory (same path format as Claude Code uses)
 PROJECT_HASH=$(echo "$CWD" | sed 's|/|-|g')
@@ -365,8 +352,6 @@ fi
 # ═══════════════════════════════════════════════════════════════
 # DATABASE PATH — needed by guardrails, pre-fetch, and compat checks
 # ═══════════════════════════════════════════════════════════════
-# shellcheck source=./_b12_common.sh disable=SC1091
-. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh" 2>/dev/null || true
 if command -v b12_resolve_db_path >/dev/null 2>&1; then
   DB_PATH="$(b12_resolve_db_path)"
 else
@@ -428,12 +413,9 @@ if [ -f "$DB_PATH" ]; then
 fi
 
 # ═══════════════════════════════════════════════════════════════
-# JSON ESCAPE — single python3 call for all strings
+# THE ANSWER — --arg and not jq -R, which breaks a letter at every 4096th byte of a long line
 # ═══════════════════════════════════════════════════════════════
-escape_json() {
-  jq -Rs '.' 2>/dev/null | sed 's/^"//;s/"$//'
-}
-
+_answer() { jq -n --arg text "$1" '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $text}}'; }
 
 # ═══════════════════════════════════════════════════════════════
 # SHARED VARIABLES — used by both startup and compact paths
@@ -664,16 +646,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   _add_what_fits "MEMORY PRE-FETCH" "PRE-FETCH" "$MEMORY_PREFETCH"
   CONTEXT="${CONTEXT:0:$MAX_CONTEXT_CHARS}"
 
-  ESCAPED_CONTEXT=$(echo "$CONTEXT" | escape_json)
-
-  cat <<CONTEXT_EOF
-{
-  "hookSpecificOutput": {
-    "hookEventName": "SessionStart",
-    "additionalContext": "${ESCAPED_CONTEXT}"
-  }
-}
-CONTEXT_EOF
+  _answer "$CONTEXT"
 
 elif [ "$SOURCE" = "compact" ]; then
   # ═══════════════════════════════════════════════════════════
@@ -736,16 +709,7 @@ elif [ "$SOURCE" = "compact" ]; then
   _add_what_fits "CROSS-PROJECT" "CROSS-PROJECT" "$CROSS_PROJECT_HINT"
   CONTEXT="${CONTEXT:0:$MAX_CONTEXT_CHARS}"
 
-  ESCAPED_CONTEXT=$(echo "$CONTEXT" | escape_json)
-
-  cat <<CONTEXT_EOF
-{
-  "hookSpecificOutput": {
-    "hookEventName": "SessionStart",
-    "additionalContext": "${ESCAPED_CONTEXT}\n\nContinue where you left off."
-  }
-}
-CONTEXT_EOF
+  _answer "${CONTEXT}${_NL}${_NL}Continue where you left off."
 fi
 
 exit 0

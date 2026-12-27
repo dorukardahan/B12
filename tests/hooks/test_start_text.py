@@ -44,25 +44,26 @@ def test_text_of_the_user_stays_as_it_is(hooks_dir, hook_env):
 
 @pytest.mark.parametrize("source", ["startup", "compact"])
 def test_a_memory_is_shown_once(source, hooks_dir, hook_env):
+    long = "[Map] The photos lie on the new disk, " + "and so do the films " * 9
     text = _text(hooks_dir, hook_env, source=source, memories=[
-        ("The map after the move to the new disk, first form.", "proj:demo"), ("We moved to the new disk, an untyped note.", "proj:demo,user:universal"),
-        ("The map after the move to the new disk, with all folders.", "proj:demo,user:universal")])
-    assert _shown(text) == ["Project memories (demo), the newest first:", "- 2001-09-12 [decision] The map after the move to the new disk, with all folders.",
-                            "- 2001-09-11 [general] We moved to the new disk, an untyped note."]
+        (long + "of last year.", "proj:demo"), ("Decision of 26 December for the demo shop: port 80, an untyped note.", "proj:demo,user:universal"),
+        ("Decision of 26 December for the demo shop: backups at night.", "proj:demo"), (long + "of all years.", "proj:demo,user:universal")])
+    assert [line[13:60] for line in _shown(text)[1:]] == ["[Map] The photos lie on the new disk, and so do", "[decision] Decision of 26 December for the demo", "[general] Decision of 26 December for the demo "]
 
 
 @pytest.mark.parametrize("project", ["demo", "0g.ai", "my app", "john's_app"])
 def test_only_memories_of_this_project(project, hooks_dir, hook_env):
     """A memory that only mentions the name of the project belongs to another one."""
     text = _text(hooks_dir, hook_env, project, memories=[(f"The other shop uses {project} too.", "proj:shop"), ("The new version is out.", f"proj:{project}-2"),
-                                                         ("The backup runs at night.", f"backup, proj:{project}, user:personal"), ("Nothing of use.", f"proj:{project}x")])
+                                                         ("The backup runs at night.", f"backup, proj:{project.title()} ,user:personal"), ("Nothing of use.", f"proj:{project}x")])
     assert _shown(text) == [f"Project memories ({project}), the newest first:", "- 2001-09-12 [decision] The backup runs at night."]
 
 
 def test_only_what_was_stored_on_purpose(hooks_dir, hook_env):
     """A sentence a hook picked up reads like work going on now. A `source` the author wrote is no mark of a hook."""
     made = [(f"Rule {n} holds.", "proj:demo", {"source": "the docs"} if n else {"extraction_method": "macro_verbs", "source": "session_end"}) for n in range(7)]
-    picked = [("I am checking the PR.", "proj:demo", mark) for mark in ({"source": "checkpoint"}, {"source": "precompact"}, {"source": "completed"}, {"extraction_method": "regex_v2"})]
+    picked = [("I am checking the PR.", "proj:demo", mark) for mark in ({"source": "checkpoint"}, {"source": "precompact"}, {"source": "completed"}, {"source": "grok-session-end"}, {"extraction_method": "regex_v2"})]
+    picked.append(("Summary of the last session.", "proj:demo, session-summary"))
     assert [line[13:] for line in _shown(_text(hooks_dir, hook_env, memories=[*made, *picked]))[1:]] == [f"[decision] Rule {n} holds." for n in (6, 5, 4, 3, 2)]
     assert _shown(_text(hooks_dir, hook_env, memories=[*made[:1], *picked]))[1:] == ["- 2001-09-10 [decision] Rule 0 holds."]
     assert _shown(_text(hooks_dir, hook_env, memories=picked)) == []
@@ -82,3 +83,23 @@ def test_the_least_valuable_part_gives_way(hooks_dir, hook_env):
         text = _text(hooks_dir, hook_env, handoff=handoff, memories=memories, cross_project_index=topics)
         assert len(text) <= 6000 and handoff + "\n--- END LAST SESSION ---" in text
         assert text.count("\n--- END ") >= 1 and ("\n--- CROSS-PROJECT ---\nredis (in: shop)" in text or "\n--- MEMORY PRE-FETCH ---\n" not in text)
+
+
+@pytest.mark.parametrize("locale", ["C", "en_US.UTF-8", ""])
+def test_letters_count_and_not_bytes(locale, hooks_dir, hook_env):
+    """A program that was not started from a terminal has no locale. One long line comes through whole as well."""
+    env = {k: v for k, v in hook_env.items() if k not in ("LANG", "LC_CTYPE")} | {"LC_ALL": locale}
+    for handoff in ("漢" * 2500, "ş" * 2500, ("Ağır bir gün, çünkü yağmur yağdı. " * 5 + "\n") * 15):
+        text = _text(hooks_dir, env, handoff=handoff, memories=[("The backup runs at night.", "proj:demo")])
+        assert handoff.strip() in text and "The backup runs at night." in text and "\ufffd" not in text
+
+
+@pytest.mark.parametrize("hook", ["memory-session-start.sh", "memory-codex-session-start.sh"])
+def test_a_subfolder_shows_the_memories_of_its_project(hook, hooks_dir, hook_env):
+    folder = Path(hook_env["HOME"]) / "demo" / "src" / "parser"
+    folder.mkdir(parents=True)
+    (folder.parents[1] / "package.json").write_text("{}")
+    _text(hooks_dir, hook_env, memories=[("The backup runs at night.", "proj:demo"), ("The parser is slow.", "proj:parser")])
+    r = subprocess.run(["bash", str(hooks_dir / hook)], env=hook_env, check=True, capture_output=True, text=True, timeout=60, input=json.dumps({"session_id": "sub", "source": "startup", "cwd": str(folder)}))
+    text = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "- 2001-09-11 [decision] The parser is slow.\n- 2001-09-10 [decision] The backup runs at night." in text

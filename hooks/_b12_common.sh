@@ -228,6 +228,20 @@ else:
   esac
 }
 
+# ── b12_parent_project CWD ──────────────────────────────────
+# The name of the project that a subfolder belongs to; nothing at the top of a project.
+b12_parent_project() {
+  local _dir="$1" _mark
+  while [ -n "$_dir" ] && [ "$_dir" != "/" ] && [ "$_dir" != "." ] && [ "$_dir" != "$HOME" ]; do
+    for _mark in .git package.json Cargo.toml go.mod pyproject.toml; do
+      [ -e "$_dir/$_mark" ] || continue
+      [ "$(basename "$_dir")" = "$(basename "$1")" ] || basename "$_dir"
+      return 0
+    done
+    _dir=$(dirname "$_dir")
+  done
+}
+
 # ── b12_get_db_path ─────────────────────────────────────────
 # P3 hook-latency: cache the resolved DB path so high-frequency hooks don't
 # spawn python3 (via b12_resolve_db_path) on every single fire. The path only

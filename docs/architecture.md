@@ -120,20 +120,20 @@ On `startup` or `resume`:
 3. Loads `{project}-latest.md` session summary (or global fallback)
 4. Loads cross-project topic hints from the consolidation index: the topics (hand-written tags) this project shares with others, the most frequent first
 5. Loads feedback digest alerts (if recent)
-6. Adds up to five memories of this project (`scripts/start_memories.py`): what was stored on purpose, the newest first, each with its date and none twice. Sentences a hook picked up are left out, because without their context they read like work going on now. Blind readers compared this list with the former one (important memories that carry the tag or only mention the name of the project, and two for all projects) at 20 real starts: 17 votes to 2. The start hook of Codex and the OpenCode plugin show the same list
+6. Adds up to five memories of this project (`scripts/start_memories.py`): what was stored on purpose, the newest first, each with its date and none twice. Sentences a hook picked up are left out, because without their context they read like work going on now. Blind readers compared this list with the former one (important memories that carry the tag or only mention the name of the project, and two for all projects) at 20 real starts: 17 votes to 2. The start hook of Codex and the OpenCode plugin show the same list. In a subfolder the memories of the project it belongs to count as well
 7. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
-8. Leaves out whole parts when the text would grow over 6000 characters, the least valuable first: these memories, the likely next files, Cursor rules, topics of other projects, alerts
+8. Adds the optional parts in the order of their value: alerts, topics of other projects, Cursor rules, the likely next files, these memories. One that would make the text longer than 6000 characters is left out as a whole. After a compaction the memories come before the topics
 9. Outputs as `additionalContext` JSON
 
 On `compact`:
 1. Makes the notes of this session from its transcript (`scripts/session_note.py`): the last ten requests of the user, how the last reply opens, the work it names as open, the question it ends with, and the changed files that still exist. The latest three requests get most room (800, 500 and 400 characters), because a condition or the next step often stands at the end; older ones get 200, and all together 2,200. The middle of a request is never cut out: two halves read like one sentence the user never said, and two blind readers of 24 pairs found that form worse. This happens here and not in the PreCompact hook, because Claude Code may prepare a compaction long before it happens: in 10 of 222 real ones it did, up to 44 minutes, and 9 of these notes held an old reply
 2. Loads Working Memory (active/modified files, search patterns)
 3. If there are notes: injects them + Working Memory. When they do not fit into the 6000-char cap beside the instructions, whole lines are cut at their end. The most important lines stand first, the latest before older ones
-4. If not: only the policy, Working Memory and the pre-fetched memories
+4. Adds the memories of the project and the topics of other projects, if they fit
 
 `memory-codex-session-start.sh` puts the same notes first when Codex has compacted a session, before a goal and the recent memories, because Codex takes only about 9,000 bytes. When the notes cannot be made, the reason is in `memory-errors.log` or `codex-hook-errors.log`.
 
-**Performance**: Uses `jq` for JSON (no Python startup), a direct SQLite query for the memories (no embedding model needed). The notes of a transcript of 173 MB take 0.4 seconds.
+**Performance**: a direct SQLite query for the memories (0.1 s on a store of 20,000 rows, no embedding model needed). The notes of a transcript of 173 MB take 0.4 seconds.
 
 **Vector safety net**: a memory without a vector is found by keyword search only. That happens when a writer stores it while the embed daemon is down, or on a path that cannot embed: the checkpoint hook's `python3` has no sqlite-vec, so its flush hands the rows it inserted to the venv (`embedding_backfill.py --hashes`). SessionStart also starts `embedding_backfill.py --if-due 3600 --limit 200 --wait-daemon 120 --quiet` detached, with all stdio closed and in its own session. The run:
 - skips if `$B12_DATA_DIR/.embedding-backfill.last` is less than an hour old, and never runs twice at once (non-blocking `flock` on `.embedding-backfill.last.lock`)

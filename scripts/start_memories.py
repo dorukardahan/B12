@@ -13,27 +13,31 @@ import sqlite3
 import sys
 from contextlib import closing
 
+from shared_patterns import exact_tag_param, exact_tag_predicate
+
 _MARKS = "CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.{}'), '') ELSE '' END"
 _QUERY = f"""
     SELECT date(created_at, 'unixepoch', 'localtime'), COALESCE(memory_type, 'general'), content FROM memories
     WHERE deleted_at IS NULL AND (valid_until IS NULL OR valid_until > datetime('now'))
-      AND COALESCE(memory_type, '') NOT IN ('session_summary', 'system')
-      AND {_MARKS.format('source')} NOT IN ('checkpoint', 'completed', 'mcp_session_tracker', 'precompact')
+      AND COALESCE(memory_type, '') NOT IN ('session_summary', 'system') AND NOT {exact_tag_predicate()}
+      AND {_MARKS.format('source')} NOT IN ('checkpoint', 'completed', 'mcp_session_tracker', 'precompact', 'grok-precompact', 'grok-session-end')
       AND {_MARKS.format('extraction_method')} IN ('', 'macro_verbs')
-      AND (instr(:tags, ',proj:' || :project || ',') OR instr(:tags, ',proj:' || :parent || ','))
-    ORDER BY created_at DESC LIMIT 40""".replace(":tags", "',' || replace(COALESCE(tags, ''), ', ', ',') || ','")
+      AND ({exact_tag_predicate()} OR {exact_tag_predicate()})
+    ORDER BY created_at DESC LIMIT 40"""
 
 
 def start_memories(path: str, project: str, parent: str = "", limit: int = 5) -> list:
-    """One line for each memory. Two that begin alike tell the same."""
+    """One line for each memory, and one for all that look the same in it."""
     with closing(sqlite3.connect(path, timeout=2)) as db:
-        rows = db.execute(_QUERY, {"project": project, "parent": parent or project}).fetchall()
+        db.text_factory = lambda raw: raw.decode("utf-8", "replace")
+        rows = db.execute(_QUERY, [exact_tag_param(tag) for tag in ("session-summary", f"proj:{project}", f"proj:{parent or project}")]).fetchall()
     lines = {}
     for day, kind, content in rows:
         text = " ".join(content.split())
         if len(text) > 200:
             text = text[:text.rfind(" ", 160, 200) if " " in text[160:200] else 200] + " …"
-        lines.setdefault(text[:40], f"- {day} {'' if text.startswith('[') else f'[{kind}] '}{text}")
+        if text:
+            lines.setdefault(text, f"- {day} {'' if text.startswith('[') else f'[{kind}] '}{text}")
     return list(lines.values())[:limit]
 
 

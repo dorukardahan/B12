@@ -56,9 +56,8 @@ export async function sessionStart(
 
   try {
     const memories = (await runPython("start_memories.py", [db.path, project], "", 5_000)).trim()
-    if (!memories) throw new Error("no memories of this project")
     const section = `## ${memories}`
-    if (totalChars + section.length < CHAR_BUDGET) {
+    if (memories && totalChars + section.length < CHAR_BUDGET) {
       sections.push(section)
       totalChars += section.length
     }
