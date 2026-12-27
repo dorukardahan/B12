@@ -53,7 +53,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from shared_patterns import IS_PRIVATE
+from shared_patterns import IS_FORGOTTEN, IS_PRIVATE
 
 
 # Keep hook logs clean and prevent noisy tokenizer warnings.
@@ -952,6 +952,13 @@ def merge_or_insert(
 
         model_name = os.environ.get("MCP_EMBEDDING_MODEL", DEFAULT_MODEL_NAME)
         new_embedding = _encode_embedding_bytes(merged_content, model_name=model_name)
+
+        # The sentence goes into a row of another session, so the triggers of the store do not see whose it is.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")   # from here on memory_forget waits
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'b12_forgotten_sessions'").fetchone() and conn.execute(
+                f"SELECT 1 FROM (SELECT ? AS metadata) WHERE {IS_FORGOTTEN}", (metadata_str,)).fetchone():
+            return MergeResult(action="noop_duplicate", memory_id=int(best_id), reason="forgotten")
 
         cols = _get_table_columns(conn, "memories")
         has_strength = "strength" in cols

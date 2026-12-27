@@ -10,6 +10,7 @@ import gzip
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -215,6 +216,11 @@ def test_what_is_erased_is_out_of_the_file(before, tool, options, store):
     for n in range(0, 120, 7):
         store.call("memory_search", query=f"topic {n % 9}")
         store.call("memory_update", digests[n], {"tags": ["proj:demo", "seen-" * 40], "metadata": {"note": "x" * 700}})
+    with store.opened() as db:   # an edge of two memories that contradict quotes one of them. It can also have a hash from before an update
+        texts = [r[0] for r in db.execute("SELECT content FROM memories WHERE memory_type = 'decision' ORDER BY id")]
+        db.executemany("INSERT INTO memory_graph (source_hash, target_hash, similarity, relationship_type, created_at, metadata) VALUES (?, ?, 0.9, 'contradicts', 1, ?)",
+                       [(digests[1], digest, json.dumps({"snippet": text[:60]})) for text, digest in zip(texts, [*digests[:63], "an-older-hash", *digests[64:]])]
+                       + [(digests[2], digests[4], json.dumps({"snippet": ""})), (digests[4], digests[5], "")])
     files = lambda: b"".join(p.read_bytes() for p in store.path.parent.glob("store.db*"))
     for n in (3, 50, 63, 119):
         assert word(n).encode() in files()
@@ -222,7 +228,7 @@ def test_what_is_erased_is_out_of_the_file(before, tool, options, store):
             store.call(before, digests[n])
         assert "rased" in (answer := store.call(tool, digests[n], **options)) or "Hard-deleted" in answer
         assert word(n).encode() not in files() and word(n).lower().encode() not in files()
-    assert len(store.live()) == 116 and word(64) in store.call("memory_search", query=word(64))
+    assert len(store.live()) == 116 and word(64) in store.call("memory_search", query=word(64)) and store.rows("SELECT COUNT(*) FROM memory_graph") == [(118,)]
 
 
 @pytest.mark.parametrize("tool, options", ERASE)
@@ -265,9 +271,35 @@ def _session_rows(store):
     store.call("memory_delete", store.add("The pot was painted red.", source_session=SESSION[:12]))   # wrong, and deleted
 
 
+def test_every_kind_of_file_that_is_named_after_a_session_is_known():
+    """The hooks build these names. A new kind has to be in _FILE_OF_A_SESSION, or memory_forget leaves it."""
+    root = Path(server.__file__).resolve().parents[1]
+    sources = [*(root / "hooks").glob("*.sh"), *(root / "scripts").glob("*.py"), *(root / "plugins" / "opencode" / "src").rglob("*.ts")]
+    names = {name for path in sources for name in re.findall(
+        r"""([.\w-]+-)[$]?\{(?:SESSION_ID(?:12)?(?::0:12)?|SID|sid|sessionId|_sid12\(session_id\))\}([.\w]*)""", path.read_text(encoding="utf-8"))}
+    assert len(names) > 12
+    for before, after in names:
+        for session in (SESSION, "ses_1.b:c-2", f"my-{SESSION}"):
+            match = server._FILE_OF_A_SESSION.fullmatch(f"{before}{session}{after}")
+            assert match and match[1] == session, before
+
+
+def test_a_name_that_is_no_session_removes_nothing(store):
+    """An agent can mix up a session with a project, or with a file."""
+    data = store.notes.parent
+    kept = {data / "memory-staging" / "a-project-of-mine" / "ses_1" / "feedback.jsonl", data / "memory-logs" / "feedback.jsonl", data / "memory-staging" / "working-memory.json"}
+    for path in kept:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"session_id": "ses_1"}\n')
+    for name in ("a-project-of-mine", "feedback.jsonl", "working-memory.json"):
+        store.call("memory_forget", name, mode="forget_session")
+    assert all(path.read_text() for path in kept)
+
+
 @pytest.mark.parametrize("name", [SESSION, SESSION[:12]], ids=["whole id", "as the summary shows it"])
 def test_a_forgotten_session(name, store):
     _session_rows(store)
+    others = ["another-session", f"my-{SESSION}", f"{SESSION}.2", f"{SESSION}:b"]   # whose names hold the same words
     line = f"- **Session**: {SESSION[:12]}"
     for file, text in {"demo-latest.md": line, "demo-handoff.md": "**Asked last**: paint the pot", "demo-exec.md": "The pot.", "global-latest.md": line,
                        "shop-latest.md": f"- **Session**: another-sess\nIt went on with the work of Session: {SESSION}.", "shop-handoff.md": "**Asked last**: the roof",
@@ -277,13 +309,19 @@ def test_a_forgotten_session(name, store):
     data = store.notes.parent
     for file, session in {"memory-staging/checkpoint/.buffer-{}.jsonl": SESSION[:12], "memory-staging/precompact-{}.txt": SESSION, "state/active-goal-{}.txt": SESSION[:12],
                           "state/codex-goal-progress-{}.log": SESSION, "memory-staging/checkpoint/.buffer-{}2.jsonl": "another-sess",
-                          "memory-staging/demo/{}/feedback.jsonl": SESSION}.items():   # the last one is of OpenCode
+                          "memory-staging/demo/{}/feedback.jsonl": SESSION,   # of OpenCode
+                          "memory-logs/.search-seq-{}": SESSION, "state/session-tok-{}.lock": SESSION[:12]}.items():
         (data / file.format(session)).parent.mkdir(parents=True, exist_ok=True)
         (data / file.format(session)).write_text("The pot was painted.")
+    kept = {f"precompact-{o}.txt" for o in others} | {f"codex-goal-progress-{o}.log" for o in others}
+    for file in kept:
+        (data / "state" / file).write_text("The roof is new.")
     (data / "memory-staging" / "working-memory.json").write_text(json.dumps({"session_id": SESSION, "active_files": ["pot.md"]}))
-    (data / "state" / "team-1.json").write_text(json.dumps({"caller_session_id": "another-session"}))
-    log = "".join(json.dumps({"session_id": s, "query": q}, ensure_ascii=False) + "\n" for s, q in ((SESSION, "blue\u2028pot"), ("another-session", "new roof"), (SESSION[:12], "pot")))
-    (data / "memory-logs").mkdir()
+    for number, other in enumerate(others):
+        (data / "state" / f"team-{number}.json").write_text(json.dumps({"caller_session_id": other}))
+    (data / "state" / "team-of-it.json").write_text(json.dumps({"caller_session_id": SESSION}))
+    log = "".join(json.dumps({"session_id": s, "query": q}, ensure_ascii=False) + "\n" for s, q in ((SESSION, "blue\u2028pot"), *((o, "new roof") for o in others), (SESSION[:12], "pot")))
+    (data / "memory-logs" / "codex-post-tool.log").write_text("".join(f"[10:00] sid={s} tool=apply_patch\n" for s in (SESSION, *others)))
     logs = [data / "memory-logs" / "feedback.jsonl", data / "memory-staging" / "feedback.jsonl"]   # the second one is of OpenCode
     for path in logs:
         path.write_text(log)
@@ -293,8 +331,10 @@ def test_a_forgotten_session(name, store):
     assert store.live() == ["The roof is new."] and "restore" in answer
     assert sorted(p.name for p in store.notes.iterdir()) == ["demo-history.md", "shop-handoff.md", "shop-latest.md"]
     assert (store.notes / "demo-history.md").read_text() == "# First\n- **Session**: another-sess"
-    assert sorted(p.name for folder in ("memory-staging", "state") for p in (data / folder).rglob("*")) == [".buffer-another-sess2.jsonl", "checkpoint", "demo", "feedback.jsonl", "team-1.json"]
-    assert [path.read_text() for path in logs] == [log.split("\n")[1] + "\n"] * 2 and not (data / "memory-logs" / "feedback-digest.md").exists()
+    assert {p.name for folder in ("memory-staging", "state", "memory-logs") for p in (data / folder).rglob("*")} == kept | {
+        ".buffer-another-sess2.jsonl", "checkpoint", "demo", "feedback.jsonl", "codex-post-tool.log", *(f"team-{number}.json" for number in range(len(others)))}
+    assert [path.read_text() for path in logs] == ["".join(line + "\n" for line in log.split("\n")[1:-2])] * 2
+    assert (data / "memory-logs" / "codex-post-tool.log").read_text() == "".join(f"[10:00] sid={o} tool=apply_patch\n" for o in others)
     assert store.forgotten.read_text().split() == [SESSION]   # the hooks read this
     store.call("memory_forget", name, mode="restore")
     assert store.live() == everything and store.forgotten.read_text() == ""   # what was deleted before stays deleted
@@ -506,12 +546,53 @@ def test_the_store_refuses_late_rows_of_a_forgotten_session(listed, store):
         with pytest.raises(sqlite3.IntegrityError, match="told to forget"):
             upsert_session_summary(db, session_id=SESSION, content="The pot was painted.", tags="", metadata={}, embedding_bytes=None, now=1.0)
     assert _import(store, "merge", {"content": "The pot was imported.", "metadata": {"session_id": SESSION}}) == 2 and store.live() == [KEY]
+    with store.opened() as db:   # an old row of another session does not become one of it either
+        db.execute("INSERT INTO memories (content, content_hash, metadata, valid_until) VALUES ('The roof leaks.', 'h2', '{\"session_id\": \"another-session\"}', '2020-01-01')")
+        db.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="told to forget"):
+            merge_or_insert(db, "The roof leaks.", "h2", "", "decision", json.loads(row), b"\0\0\x80?" + b"\0" * 4092, datetime.now(timezone.utc))
     with pytest.raises(Exception, match="told to forget"):
         store.add("The pot is mine.", session_id=SESSION)
     store.call("memory_forget", listed, mode="restore")
     with store.opened() as db:
         db.execute(insert.format("OR IGNORE"), (row,))
     assert "The pot is blue." in [r[0] for r in store.rows("SELECT content FROM memories WHERE deleted_at IS NULL")]
+
+
+def test_what_was_deleted_of_a_forgotten_session_does_not_come_back(store):
+    """It is not private, so that it is erased a month later like all that is deleted. Until then nothing brings it back."""
+    def tell():
+        with store.opened() as db:
+            upsert_session_summary(db, session_id=SESSION, content="The pot was painted.", tags="", metadata={}, embedding_bytes=None, now=1.0)
+
+    tell()
+    summary, old, blue = store.rows("SELECT content_hash FROM memories")[0][0], *(store.add(f"The pot is {word}.", session_id=SESSION) for word in ("old", "blue"))
+    for digest in (summary, old):
+        store.call("memory_delete", digest)
+    store.call("memory_forget", SESSION, mode="forget_session")
+    for bring_back in (tell, lambda: store.call("memory_update", old, {"deleted_at": None})):
+        with pytest.raises(Exception, match="told to forget"):
+            bring_back()
+    assert _import(store, "merge", {"content": "The pot is old."}) == 2 and store.live() == [KEY]
+    store.call("memory_forget", blue, mode="restore")   # one of its memories, while the session stays forgotten
+    assert sorted(store.live()) == ["The pot is blue.", KEY]
+    assert store.forgotten.read_text().split() == [SESSION] == [r[0] for r in store.rows("SELECT id FROM b12_forgotten_sessions")]
+
+
+@pytest.mark.parametrize("session, merged", [(SESSION, False), ("another-session", True)])
+def test_a_forgotten_session_adds_nothing_to_a_memory_of_another_one(session, merged, store, monkeypatch):
+    """B12_WRITE_TIME_MERGE=1 puts a sentence into the memory that is most like it."""
+    store.call("memory_forget", SESSION, mode="forget_session")
+    store.add("The roof was mended in May.", session_id="another-session")
+    same = b"\0\0\x80?" + b"\0" * 4092
+    monkeypatch.setenv("B12_WRITE_TIME_MERGE", "1")
+    monkeypatch.setattr("write_time_merge._encode_embedding_bytes", lambda *a, **k: same)
+    with store.opened() as db:
+        db.execute("DELETE FROM memory_embeddings")
+        db.execute("INSERT INTO memory_embeddings (rowid, content_embedding) SELECT id, ? FROM memories WHERE content LIKE 'The roof%'", (same,))
+        db.commit()
+        merge_or_insert(db, "The roof was mended by the painter of the pot.", None, "proj:demo", "decision", {"session_id": session}, same, datetime.now(timezone.utc))
+    assert [("painter" in text) for text in store.live()] == [merged]
 
 
 def test_a_count_of_what_was_imported_leaves_out_what_stays_hidden(store):

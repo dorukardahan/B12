@@ -130,6 +130,10 @@ def get_db_path() -> str:
 # True for a row that memory_forget made private. It is hidden like a deleted one, and only memory_forget brings it back.
 IS_PRIVATE = "(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.b12_private.by') END IS NOT NULL)"
 
+# True for a row of a session that memory_forget was told to forget. It fills the table, and the server makes it.
+IS_FORGOTTEN = ("(CASE WHEN json_valid(metadata) THEN EXISTS (SELECT 1 FROM b12_forgotten_sessions WHERE id IN "
+                "(json_extract(metadata, '$.session_id'), substr(json_extract(metadata, '$.session_id'), 1, 12))) END)")
+
 
 def session_forgotten(session_id: str) -> bool:
     """Was memory_forget told to forget this session? As b12_session_forgotten in hooks/_b12_common.sh."""

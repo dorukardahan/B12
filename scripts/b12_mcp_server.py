@@ -27,7 +27,7 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:  # pragma: no cover — SDK v2, which CI starts too
     from mcp.server.mcpserver import MCPServer as FastMCP
-from shared_patterns import IS_PRIVATE, is_usable_identity_dimension, is_usable_session_id
+from shared_patterns import IS_FORGOTTEN, IS_PRIVATE, is_usable_identity_dimension, is_usable_session_id
 
 # Consolidation engine (lazy import path — scripts/ is on sys.path)
 try:
@@ -164,6 +164,13 @@ def _refill_text_index(db, table: str) -> None:
 
 
 _WIPE_WAITS_MS = 3000   # for a program that reads the store; the one writer of all sessions waits as long
+
+
+def _drop_edges_of(db, content_hash: str, content: str) -> None:
+    """The edges of a memory that is erased. An edge of two that contradict quotes the first words of one, and after an
+    update of that one it can still have the hash from before."""
+    db.execute("""DELETE FROM memory_graph WHERE ? IN (source_hash, target_hash) OR instr(?, CASE WHEN json_valid(metadata)
+                      THEN NULLIF(json_extract(metadata, '$.snippet'), '') END) = 1""", (content_hash, content))
 
 
 def _wipe_what_was_deleted(db) -> bool:
@@ -426,15 +433,20 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
     """)
     # A hook that waited for the model, or a plugin, can still bring a row when its session has been forgotten.
     db.execute("CREATE TABLE IF NOT EXISTS b12_forgotten_sessions (id TEXT PRIMARY KEY)")
-    db.execute("""
-        CREATE TRIGGER IF NOT EXISTS b12_forgotten_sessions_stay_out
-        BEFORE INSERT ON memories
-        WHEN CASE WHEN json_valid(NEW.metadata) THEN EXISTS (SELECT 1 FROM b12_forgotten_sessions
-            WHERE id IN (json_extract(NEW.metadata, '$.session_id'), substr(json_extract(NEW.metadata, '$.session_id'), 1, 12))) END
-        BEGIN
-            SELECT RAISE(ABORT, 'B12: memory_forget was told to forget this session');
-        END
-    """)
+    of_forgotten = IS_FORGOTTEN.replace("(metadata", "(NEW.metadata")
+    session = "CASE WHEN json_valid({0}.metadata) THEN json_extract({0}.metadata, '$.session_id') END".format
+    for name, event, when in (
+        ("b12_forgotten_sessions_stay_out", "INSERT", of_forgotten),
+        # Nor does a deleted row of it come back, or a row of another session become one of it.
+        ("b12_forgotten_sessions_stay_hidden", "UPDATE", f"NEW.deleted_at IS NULL AND {of_forgotten} AND "
+         f"(OLD.deleted_at IS NOT NULL OR {session('NEW')} IS NOT {session('OLD')})"),
+    ):
+        db.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS {name} BEFORE {event} ON memories WHEN {when}
+            BEGIN
+                SELECT RAISE(ABORT, 'B12: memory_forget was told to forget this session');
+            END
+        """)
     # Up to v11.87 memory_forget only set the tag `private`, and every search still showed the memory. The audit rows of
     # those versions name what they tagged and have a key that later ones do not. It is taken away here, so that this
     # happens once: a tag `private` that somebody chooses later hides nothing.
@@ -1906,7 +1918,7 @@ async def memory_delete(
 
     def _delete_op(db):
         row = db.execute(
-            f"SELECT id FROM memories WHERE content_hash = ? {'' if hard else 'AND deleted_at IS NULL'}",
+            f"SELECT id, content FROM memories WHERE content_hash = ? {'' if hard else 'AND deleted_at IS NULL'}",
             (content_hash,),
         ).fetchone()
         if not row:
@@ -1964,6 +1976,8 @@ async def memory_delete(
             # sensitive content is gone when it remains in `memories`.
             assert result is not None  # guarded by hard_error return above
             if int(result.get("deleted_memories", 0)) > 0:
+                _drop_edges_of(db, content_hash, row["content"])
+                db.commit()
                 summary = (
                     f"Hard-deleted memory {content_hash[:16]} "
                     f"(id={mem_id}, embedding={result.get('deleted_embeddings', 0)})"
@@ -2071,12 +2085,19 @@ def _names_of_session(db, session: str) -> list[str]:
     return [session] if alike else [session, session[:12]]
 
 
+# Each kind of file that the hooks name after a session. An id can hold "-" and ".", so only this list tells where it begins and ends.
+_FILE_OF_A_SESSION = re.compile(
+    r"(?:\.buffer|\.call-counter|\.last-flush|\.search-seq|active-codex-goal|active-goal|codex-goal-progress|embed|instr-loaded-dedup|precompact"
+    r"|session-injected|session-tok|session-turn-counter|spillover|topicshift)-(.+?)(?:\.(?:jsonl|log|md|py|txt))?(?:\.lock)?")
+
+
 def _drop_notes_of(names: list[str], everything: bool = True) -> None:
     """What the hooks wrote about a session outside the store: its summaries, with which the next session of the project
     would start, and with `everything` also what waits to be stored, its goals and its lines in the logs."""
     data = Path(os.environ.get("B12_DATA_DIR") or Path.home() / ".B12")
-    name = "(?:" + "|".join(re.escape(n) for n in names) + r")(?![\w-])"
-    names_it, is_of_it = re.compile(name).search, re.compile(rf"(?m)^(?:- \*\*Session\*\*|Project: .*\| Session): {name}").search
+    name = "(?:" + "|".join(re.escape(n) for n in names) + ")"
+    names_it = re.compile(rf'"{name}"|\bsid={name}(?!\S)').search   # a field of JSON, or the log of Codex
+    is_of_it = re.compile(rf"(?m)^(?:- \*\*Session\*\*|Project: .*\| Session): {name}(?!\S)").search
 
     def text(file: Path) -> str:
         return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else ""
@@ -2098,12 +2119,13 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
             history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
     if not everything:
         return
-    for path in [p for folder in ("memory-staging", "state", "staging") for p in (data / folder).rglob("*")]:
-        if names_it(str(path.relative_to(data))) or path.name.startswith(("working-memory.json", "team-")) and names_it(text(path)):
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
+    for folder in (data / "memory-staging").glob("*/*"):   # OpenCode has <project>/<session>
+        if folder.name in names and folder.is_dir():
+            shutil.rmtree(folder, ignore_errors=True)
+    for path in [p for folder in ("memory-staging", "memory-logs", "state", "staging") for p in (data / folder).rglob("*") if p.is_file()]:
+        of_session = _FILE_OF_A_SESSION.fullmatch(path.name)
+        if of_session and of_session[1] in names or path.name.startswith(("working-memory.json", "team-")) and names_it(text(path)):
+            path.unlink(missing_ok=True)
     for log in [*(data / "memory-logs").glob("*.jsonl"), data / "memory-logs" / "codex-post-tool.log", data / "memory-staging" / "feedback.jsonl"]:
         lines = text(log).split("\n")
         others = [line for line in lines if not names_it(line)]
@@ -2169,13 +2191,15 @@ async def memory_forget(
             found = db.execute(f"{rows} {IS_PRIVATE} AND (instr(content_hash, ?) = 1 OR {hidden_by} IN (?, ?))",
                                (target, f"session:{session}", f"session:{session[:12]}")).fetchall()
             others = [s for s in listed if s not in (session, session[:12])]
+            db.execute("DELETE FROM b12_forgotten_sessions")   # for the time of this, or its trigger would refuse a memory of a session that stays forgotten
             if len(others) < len(listed):
-                _forgotten_sessions(db, others)
                 more = " The hooks note again what happens in the session."
             elif not found:
                 return f"Nothing private found: {target[:16]}"
         else:
             found = db.execute(f"{rows} content_hash = ?", (target,)).fetchall()
+            if mode == "hard_delete":
+                _drop_edges_of(db, target, found[0]["content"] if found else "")
             if not found:
                 return f"Memory not found: {target[:16]}. Give the whole content_hash."
             if mode == "privatize" and found[0]["hidden_by"] == "memory" and found[0]["deleted_at"] is not None:
@@ -2199,6 +2223,8 @@ async def memory_forget(
                            "CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.b12_private', json(?)) WHERE id = ?",
                            (time.time(), json.dumps({"by": by, "deleted_at": before}), row["id"]))
             done += mode != "restore" or before is None
+        if mode == "restore":
+            _forgotten_sessions(db, others)
         if mode in ("privatize", "hard_delete"):
             row = found[0]
             if row["session"] and row["memory_type"] == "session_summary":
