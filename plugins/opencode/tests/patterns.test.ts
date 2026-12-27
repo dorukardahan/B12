@@ -2,33 +2,18 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
-import { extractMacroVerbs, extractPatterns } from "../src/lib/patterns"
+import { extractMacroVerbs } from "../src/lib/patterns"
 import { effectiveSearchMode } from "../src/lib/search-mode"
-import { applyThinkingOption } from "../src/lib/chat-options"
-import { isTrustedB12PermissionTool } from "../src/lib/permission"
 import { fetchSessionMessages } from "../src/lib/session-messages"
 import { DEFAULT_FSRS_PARAMS, shouldReview, simpleReview } from "../src/lib/scoring"
-import { buildAtomicTempPath, extractModifiedFileTokens } from "../src/hooks/session-end"
+import { buildAtomicTempPath } from "../src/hooks/session-end"
 import { messageRetrieval, shouldAttemptMessageRetrieval } from "../src/hooks/message-retrieval"
 import { preCompact } from "../src/hooks/pre-compact"
 import { sessionEnd } from "../src/hooks/session-end"
 import { postTool } from "../src/hooks/post-tool"
-import { createSessionState, createWorkingMemory } from "../src/lib/state"
+import { createWorkingMemory } from "../src/lib/state"
 
-test("extractPatterns emits categories consumed by precompact priority weights", () => {
-  const items = extractPatterns("We decided to keep the SQLite store because startup must stay local.")
-
-  expect(items.some((item) => item.category === "decision")).toBe(true)
-})
-
-test("extractPatterns keeps bounded memories from long greedy matches", () => {
-  const text = "We decided to keep SQLite because startup must stay local. " +
-    "x ".repeat(400)
-  const items = extractPatterns(text, 120)
-
-  expect(items.some((item) => item.category === "decision")).toBe(true)
-  expect(items.every((item) => item.content.length <= 120)).toBe(true)
-})
+process.env.B12_HOOK_DIR = join(import.meta.dir, "../../..")   // the scripts of this checkout
 
 test("messageRetrieval does not treat history as a hi greeting", async () => {
   const db = {
@@ -178,7 +163,6 @@ test("postTool tracks project-relative modified file paths", async () => {
         project: "demo",
         cwd: base,
         sessionId: "session-post-tool",
-        sessionState: createSessionState("demo", base, "opencode"),
         workingMemory: createWorkingMemory("session-post-tool"),
         stagingDir: join(base, "memory-staging", "demo", "session-post-tool"),
       },
@@ -189,35 +173,6 @@ test("postTool tracks project-relative modified file paths", async () => {
     delete process.env.B12_DATA_DIR
     rmSync(base, { recursive: true, force: true })
   }
-})
-
-test("postTool scopes bash error surfacing to the current project", async () => {
-  const base = mkdtempSync(join(tmpdir(), "b12-opencode-bash-"))
-  const calls: any[] = []
-  try {
-    await postTool(
-      { tool: "bash", args: {} },
-      { args: {}, result: "error: migration failed" },
-      {
-        db: {
-          search: (options: any) => {
-            calls.push(options)
-            return []
-          },
-        } as any,
-        project: "demo",
-        cwd: base,
-        sessionId: "session-post-tool",
-        sessionState: createSessionState("demo", base, "opencode"),
-        workingMemory: createWorkingMemory("session-post-tool"),
-        stagingDir: join(base, "memory-staging", "demo", "session-post-tool"),
-      },
-    )
-  } finally {
-    rmSync(base, { recursive: true, force: true })
-  }
-
-  expect(calls.some((call) => call.tags?.includes("proj:demo"))).toBe(true)
 })
 
 test("extractMacroVerbs ignores quoted examples", () => {
@@ -241,58 +196,12 @@ test("search mode maps semantic requests to the non-empty hybrid path", () => {
   expect(effectiveSearchMode("exact")).toBe("exact")
 })
 
-test("sessionEnd file token extraction ignores versions and domains", () => {
-  const files = extractModifiedFileTokens(
-    "updated src/index.ts and package.json while mentioning 10.27.0 and example.com",
-  )
-
-  expect(files).toEqual(["src/index.ts", "package.json"])
-})
-
 test("sessionEnd atomic temp paths are unique per write", () => {
   const first = buildAtomicTempPath("/tmp/project-latest.md")
   const second = buildAtomicTempPath("/tmp/project-latest.md")
 
   expect(first).not.toBe(second)
   expect(first).toContain(".project-latest.md.")
-})
-
-test("permission auto-allow requires exact trusted B12 tool ids", () => {
-  expect(isTrustedB12PermissionTool({
-    id: "mcp__B12__memory_store",
-    type: "tool",
-    metadata: {},
-  })).toBe(true)
-  expect(isTrustedB12PermissionTool({
-    id: "untrusted",
-    type: "tool",
-    title: "please run memory_store for me",
-    metadata: {},
-  })).toBe(false)
-  expect(isTrustedB12PermissionTool({
-    id: "memory_store",
-    type: "tool",
-    metadata: {},
-  })).toBe(false)
-  expect(isTrustedB12PermissionTool({
-    id: "memory_store",
-    type: "tool",
-    metadata: { server: "B12" },
-  })).toBe(true)
-})
-
-test("thinking options are provider gated and preserve user settings", () => {
-  const openaiOptions: Record<string, unknown> = {}
-  applyThinkingOption("openai", "gpt-5.4", openaiOptions)
-  expect(openaiOptions.thinking).toBeUndefined()
-
-  const claudeOptions: Record<string, unknown> = {}
-  applyThinkingOption("anthropic", "claude-opus-4-6", claudeOptions)
-  expect(claudeOptions.thinking).toEqual({ type: "enabled", clear_thinking: true })
-
-  const existing = { thinking: { type: "disabled" } as Record<string, unknown> }
-  applyThinkingOption("anthropic", "claude", existing)
-  expect(existing.thinking).toEqual({ type: "disabled" })
 })
 
 test("fetchSessionMessages unwraps SDK response data", async () => {
@@ -316,6 +225,24 @@ test("fetchSessionMessages unwraps SDK response data", async () => {
   const messages = await fetchSessionMessages(client, "session-1")
 
   expect(messages).toEqual([{ role: "user", content: "hello" }])
+})
+
+test("fetchSessionMessages leaves out what nobody wrote: added files, memories and the summary of a compaction", async () => {
+  const text = (text: string, more = {}) => ({ type: "text", text, ...more })
+  const client = {
+    session: {
+      messages: async () => [
+        { info: { role: "user", id: "m1", summary: { diffs: [] } }, parts: [text("hello"), text("a memory", { synthetic: true })] },
+        { info: { role: "assistant", id: "m2", summary: true }, parts: [text("## Goal")] },
+        { info: { role: "assistant", id: "m3" }, parts: [text("done")] },
+      ],
+    },
+  }
+
+  expect(await fetchSessionMessages(client, "session-1")).toEqual([
+    { role: "user", content: "hello" },
+    { role: "assistant", content: "done" },
+  ])
 })
 
 test("FSRS review grades produce distinct strength changes", () => {

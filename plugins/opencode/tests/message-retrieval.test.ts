@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "fs"
+import { tmpdir } from "os"
+import { join } from "path"
 import { messageRetrieval, shouldAttemptMessageRetrieval } from "../src/hooks/message-retrieval"
 
 test("messageRetrieval skips greetings, slash commands, and exact short commands", async () => {
@@ -65,4 +68,81 @@ test("messageRetrieval filters semantic candidates after a larger project-aware 
 
   expect(requestedLimit).toBeGreaterThan(5)
   expect(context).toContain("scoped auth memory")
+})
+
+test("messageRetrieval shows what the keywords found when the daemon hangs, and cuts a pasted text", async () => {
+  const hangs = () => new Promise<never>(() => {})
+  let query = ""
+  const db = {
+    search: (options: { query: string }) => {
+      query = options.query
+      return [{ id: 1, display: "[fact] first", score: 0.9 }, { id: 2, display: "[fact] second", score: 0.8 }]
+    },
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: () => {},
+  }
+  const start = Date.now()
+
+  const context = await messageRetrieval(
+    Array.from({ length: 5000 }, (_, n) => `word${n}`).join(" "), "demo", db as any,
+    { health: async () => ({ alive: true }), semanticSearch: hangs, rerank: hangs },
+  )
+
+  expect(Date.now() - start).toBeLessThan(1500)
+  expect(context).toContain("first")
+  expect(query.split(" ").length).toBeLessThanOrEqual(30)
+})
+
+test("messageRetrieval logs a search with the whole id of its session, and not at all without one", async () => {
+  const logged: any[] = []
+  const db = {
+    search: () => [{ id: 1, display: "[fact] first", score: 0.9 }],
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: (_dir: string, data: any) => logged.push(data),
+  }
+  const daemon = { health: async () => ({ alive: false }), semanticSearch: async () => [], rerank: async () => [] }
+
+  await messageRetrieval("auth bug", "demo", db as any, daemon, null)
+  await messageRetrieval("auth bug", "demo", db as any, daemon, "ses_0123456789abcdef")
+
+  expect(logged.map((data) => data.session_id)).toEqual(["ses_0123456789abcdef"])
+})
+
+test("messageRetrieval keeps a pasted password out of the search and its log", async () => {
+  const seen: unknown[] = []
+  const db = {
+    search: (options: unknown) => { seen.push(options); return [{ id: 1, display: "[fact] first", score: 0.9 }] },
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: (_dir: string, data: unknown) => { seen.push(data) },
+  }
+
+  const prompt = "x".repeat(178) + " auth password: ZebraZebra77ZebraZebra88 fails"
+  await messageRetrieval(prompt, "demo", db as any, { health: async () => ({ alive: false }), semanticSearch: async () => [], rerank: async () => [] }, "ses_1")
+
+  expect(seen).toHaveLength(2)
+  expect(JSON.stringify(seen)).not.toMatch(/ze/i)
+  expect((seen[1] as any).keywords).toEndWith(",auth,password,fails")
+})
+
+test("messageRetrieval logs nothing when the session is forgotten while the daemon is asked", async () => {
+  const base = mkdtempSync(join(tmpdir(), "b12-opencode-retrieval-"))
+  let logged = 0
+  const db = {
+    path: join(base, "store.db"),
+    search: () => [{ id: 1, display: "[fact] first", score: 0.9 }],
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: () => { logged++ },
+  }
+  const daemon = {
+    health: async () => { writeFileSync(join(base, "forgotten-sessions"), "ses_0123456789abcdef\n"); return { alive: false } },
+    semanticSearch: async () => [], rerank: async () => [],
+  }
+
+  expect(await messageRetrieval("auth bug", "demo", db as any, daemon, "ses_0123456789abcdef")).toContain("first")
+  expect(logged).toBe(0)
+  rmSync(base, { recursive: true })
 })

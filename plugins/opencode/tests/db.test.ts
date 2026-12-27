@@ -1,60 +1,9 @@
-import { expect, test, describe, beforeEach, afterEach, mock } from "bun:test"
-import { Database as BunSqlite } from "bun:sqlite"
+import { expect, test, describe, beforeEach, afterEach } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
-
-// better-sqlite3 is a native Node addon that Bun's test runner cannot load
-// (https://github.com/oven-sh/bun/issues/4290). The production plugin externalizes
-// it at build time so the host Bun runtime resolves it; for unit tests we swap it
-// for Bun's built-in bun:sqlite, whose Database API (prepare/all/get/run/exec/
-// transaction/pragma/close) is compatible with the subset B12Database uses.
-// This lets us exercise the real db.ts logic against a real SQLite engine.
-mock.module("better-sqlite3", () => ({
-  default: class Database {
-    private inner: BunSqlite
-    constructor(path: string, _opts?: Record<string, unknown>) {
-      this.inner = new BunSqlite(path)
-    }
-    prepare(sql: string) {
-      const statement = this.inner.prepare(sql)
-      return {
-        all: (...args: unknown[]) => statement.all(...args),
-        get: (...args: unknown[]) => statement.get(...args) ?? undefined,
-        run: (...args: unknown[]) => statement.run(...args),
-      }
-    }
-    exec(sql: string) {
-      return this.inner.exec(sql)
-    }
-    transaction(fn: (...args: never[]) => unknown) {
-      return this.inner.transaction(fn as (...args: never[]) => void)
-    }
-    pragma(str: string) {
-      // bun:sqlite has no .pragma() method; better-sqlite3 accepts both pragma
-      // strings ("journal_mode = WAL") and "key=value" forms, returning rows.
-      const normalized = str.includes("=") && !str.trim().startsWith("PRAGMA")
-        ? `PRAGMA ${str}`
-        : str.startsWith("PRAGMA")
-          ? str
-          : `PRAGMA ${str}`
-      try {
-        return this.inner.prepare(normalized).all()
-      } catch {
-        // some pragmas (e.g. journal_mode on :memory:) are write-style and
-        // return no rows — better-sqlite3 still returns []; emulate that.
-        this.inner.exec(normalized)
-        return []
-      }
-    }
-    close() {
-      return this.inner.close()
-    }
-  },
-}))
-
-const { B12Database, computeContentHash, normalizeTags, getDbPath } =
-  await import("../src/lib/db.js")
+import { B12Database, computeContentHash, normalizeTags, getDbPath } from "../src/lib/db"
 
 // Recreates the production schema for the tables/columns the plugin queries
 // touch (parity with scripts/b12_mcp_server.py _ensure_schema). The plugin
@@ -293,6 +242,38 @@ describe("B12Database.store", () => {
     expect(ctx.db.getById(a.id)).toBeDefined()
   })
 
+  test("an automatic capture leaves an existing row alone, whatever the user made of it", () => {
+    const text = "We decided to keep the queue in SQLite."
+    const a = ctx.db.store({ content: text, memory_type: "decision", tags: "proj:demo", metadata: { importance_score: 1.5 } })
+    const row = () => ctx.raw.prepare("SELECT * FROM memories").all()
+
+    for (const change of [
+      { memory_type: "learning", tags: "proj:demo,keep", valid_until: "2020-01-01", metadata: { importance_score: 0.2 } },
+      { deleted_at: 1, metadata: { private: true } },
+    ]) {
+      ctx.db.update(a.hash, change)
+      const before = row()
+      const again = ctx.db.store({ content: text, memory_type: "decision", tags: "proj:demo,session-end", metadata: { importance_score: 1.5 }, keepExisting: true })
+      expect(again.id).toBe(a.id)
+      expect(row()).toEqual(before)
+    }
+  })
+
+  test("waits at most about a second for another writer, and hardly at all to count a memory as used", () => {
+    const a = ctx.db.store({ content: "shared store" })
+    const other = new Database(ctx.db.path)
+    other.exec("BEGIN IMMEDIATE")
+    const took = (work: () => unknown) => { const start = Date.now(); work(); return Date.now() - start }
+
+    expect(took(() => ctx.db.search({ query: "shared store" }))).toBeLessThan(500)
+    expect(took(() => expect(() => ctx.db.store({ content: "second" })).toThrow("locked"))).toBeLessThan(2500)
+    other.exec("ROLLBACK")
+    other.close()
+
+    ctx.db.store({ content: "second" })
+    expect(ctx.db.getById(a.id)?.strength).toBe(1.0)
+  })
+
   test("defaults memory_type to general", () => {
     const a = ctx.db.store({ content: "no type" })
     expect(ctx.db.getById(a.id)?.memory_type).toBe("general")
@@ -462,6 +443,27 @@ describe("B12Database.getByTags", () => {
   })
 })
 
+describe("what a memory looks like", () => {
+  const show = (content: string) => {
+    const { id } = ctx.db.store({ content, tags: "proj:demo", memory_type: "decision" })
+    const [found] = ctx.db.search({ query: "museum" }), [byDaemon] = ctx.db.filterSearchResultsByTags([{ id, display: "cut som", score: 1 }], "proj:demo")
+    expect(byDaemon.display).toBe(found.display)
+    return found.display
+  }
+
+  test("a statement of full length is whole, with one label", () => {
+    const statement = `[decision] ${"The archive of the museum is on the second disk. ".repeat(10).slice(0, 449)}.`
+    expect(show(statement)).toBe(statement)
+  })
+
+  test("a longer memory ends after a word and says so", () => {
+    const shown = show("The archive\nof the museum is in the cellar. ".repeat(40))
+    expect(shown.length).toBeLessThan(530)
+    expect(shown).toStartWith("[decision] The archive of the museum")
+    expect(shown).toMatch(/ (The|archive|of|the|museum|is|in|cellar\.) …$/)
+  })
+})
+
 describe("B12Database.filterSearchResultsByTags", () => {
   test("narrows a result set to rows carrying the tag", () => {
     const a = ctx.db.store({ content: "keep", tags: "proj:demo" })
@@ -491,7 +493,7 @@ describe("B12Database.filterSearchResultsByTags", () => {
       ],
       ["proj:demo", "type:fact"],
     )
-    expect(filtered).toEqual([{ id: both.id, display: "both", score: 0.9 }])
+    expect(filtered).toEqual([{ id: both.id, display: "[general] both", score: 0.9 }])
   })
 
   test("passes through all results when no tags given", () => {
@@ -660,21 +662,6 @@ describe("B12Database.getGraphNeighbors", () => {
 
   test("returns empty for a hash with no edges", () => {
     expect(ctx.db.getGraphNeighbors("orphan-hash")).toEqual([])
-  })
-})
-
-// ── B12Database.getSessionContext ───────────────────────────────────────────
-
-describe("B12Database.getSessionContext", () => {
-  test("returns project + universal memories and nulls when absent", () => {
-    ctx.db.store({ content: "proj fact", tags: "proj:demo", memory_type: "fact" })
-    ctx.db.store({ content: "universal fact", memory_type: "fact" })
-
-    const c = ctx.db.getSessionContext("demo")
-    expect(c.projectMemories.length).toBeGreaterThan(0)
-    expect(c.projectMemories[0].content).toContain("proj fact")
-    expect(c.universalMemories.length).toBeGreaterThan(0)
-    expect(c.lastSessionSummary).toBeNull()
   })
 })
 

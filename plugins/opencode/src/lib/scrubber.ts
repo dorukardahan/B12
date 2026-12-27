@@ -1,8 +1,8 @@
 // PII / secret scrubber for the OpenCode plugin write path.
 //
 // FAITHFUL PORT of scripts/b12_pii_scrubber.py — KEEP THE TWO IN SYNC. Any pattern
-// added/changed there must be mirrored here (and vice-versa); scrubber.test.ts has
-// a parity-style suite over the same credential shapes. Like the Python module, this
+// added/changed there must be mirrored here (and vice-versa); scripts/tests/test_opencode_scrubber.py
+// runs the same examples through both. Like the Python module, this
 // redacts matches to `[REDACTED:<label>]` BEFORE a row is persisted, and honors the
 // `B12_DISABLE_PII_SCRUB=1` opt-out. Conservative by design — false positives beat
 // leaks.
@@ -60,13 +60,12 @@ const PATTERNS: SecretPattern[] = [
     // lookbehind for an ASCII word char is the faithful equivalent — it matches at
     // string start / after whitespace / after punctuation for ASCII *and* `ş`.
     //
-    // Turkish dotted-I: JS `/i` does NOT case-fold the uppercase dotted `İ`
-    // (U+0130) to ASCII `i`, so all-caps `ŞİFRE` / `GİZLİ ANAHTAR` would slip
-    // through (Python's Unicode `re.IGNORECASE` folds them). The `[iİ]` classes on
-    // the Turkish keywords restore that coverage. (`Ş`→`ş` and `İ`'s siblings the
-    // ASCII keywords need are already folded by `/i`.)
+    // Turkish i: JS `/i` folds neither `İ` (U+0130) nor `ı` (U+0131) to ASCII `i`,
+    // so `ŞİFRE`, `Şıfre` or a value with one of them would slip through (Python's
+    // Unicode `re.IGNORECASE` folds both). The `[iıİ]` classes on the keywords and
+    // `ıİ` in the value restore that coverage.
     label: "generic",
-    re: /(?<![A-Za-z0-9_])(api[_\-]?key|password|passwd|secret|token|parola|ş[iİ]fre|s[iİ]fre|g[iİ]zl[iİ][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9_\-+=/.]{12,})['"]?/gi,
+    re: /(?<![A-Za-z0-9_])(ap[iıİ][_\-]?key|password|passwd|secret|token|parola|ş[iıİ]fre|s[iıİ]fre|g[iıİ]zl[iıİ][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9ıİ_\-+=/.]{12,})['"]?/gi,
   },
 ];
 

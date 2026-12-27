@@ -345,9 +345,9 @@ TOOL_PREF_RE = re.compile(
     r'|(?:prefer\s+\S+\s+for)\s+.{5,}'
     # Turkish patterns
     r'|(?:hep\s+\S+\s+kullan)\s*.{5,}'
-    r'|(?:\S+.?[ıi]\s+tercih\s+et)\s*.{5,}'
+    r'|(?:(?<!\S)\S+.?[ıi]\s+tercih\s+et)\s*.{5,}'
     r'|(?:daha\s+iyi\s+çalışıyor)\s*.{3,}'
-    r'|(?:\S+\s+kullanma\s+çünkü)\s+.{5,}'
+    r'|(?:(?<!\S)\S+\s+kullanma\s+çünkü)\s+.{5,}'
     r')'
 )
 
@@ -480,7 +480,7 @@ _NOT_PROSE_RE = re.compile(
     r'^\s*(?:</?[a-zA-Z!]|\(\s*💊|[-=*_]{3,}\s*$|`?[─━═]*[^─━═]{0,60}[─━═]{3,}`?\s*$|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b.*[:;{(]\s*$)')
 _HEADING_RE = re.compile(r'^\s*(?:#{1,6}\s+(.*?)|\*\*([^*]*[^*.!…])\*\*)[:#\s]*$')
 _LIST_ITEM_RE = re.compile(r'^\s*(?:[-*•+]|(\d{1,2})[.)])\s+(?:\[[ xX]\]\s+)?')
-_EMOJI_RE = re.compile('^[→⇒►▶\\s]+|\\s*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')
+_EMOJI_RE = re.compile('^[→⇒►▶\\s]+|(?:(?<!\\s)\\s+)?[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')
 _OPENERS, _CLOSERS = '"“‘«([*_`', '"”’»)]*_`'
 _SENTENCE_END_RE = re.compile(
     r'(?<=[.!?…])([%s]*)\s+(?=[%s]*[A-ZÇĞİÖŞÜ0-9$@#~/%%]|[`(]|https?://)' % (re.escape(_CLOSERS), re.escape(_OPENERS)))

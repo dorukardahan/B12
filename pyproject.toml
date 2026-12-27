@@ -99,6 +99,7 @@ py-modules = [
     "migrate_stemmed_fts",
     "migrate_v10_13",
     "migrate_v12_3_contra_prune",
+    "opencode_extract",
     "prompt_recall",
     "session_note",
     "start_memories",

@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "fs"
+import { mkdtempSync, readFileSync, rmSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { postTool } from "../src/hooks/post-tool"
-import { createSessionState, createWorkingMemory } from "../src/lib/state"
+import { createWorkingMemory } from "../src/lib/state"
 
 const tempDirs: string[] = []
 
@@ -27,7 +27,6 @@ function deps(base: string, dbOverride?: any) {
     project: "demo",
     cwd: base,
     sessionId: "sess-post-tool",
-    sessionState: createSessionState("demo", base, "opencode"),
     workingMemory: createWorkingMemory("sess-post-tool"),
     stagingDir: join(base, "memory-staging", "demo", "sess-post-tool"),
   }
@@ -88,5 +87,55 @@ test("postTool surfaces related memories on read of a known file", async () => {
   )
 
   expect(result.workingMemory.active_files).toEqual(["src/router.ts"])
-  expect(result.surfaced).toContain("use sqlite")
+  expect(result.surfaced).toBe("## From B12: memories about router.ts (not part of the file)\n[decision] use sqlite for local index")
+})
+
+test("postTool stores nothing from file contents and command output", async () => {
+  const base = makeBase()
+  let stores = 0
+  let d = deps(base, { search: () => [], store: () => ({ id: ++stores }) })
+  const text = "We decided to keep the parser in a worker thread because the main loop was blocked."
+
+  for (let i = 0; i < 30; i++) {
+    const tool = i % 2 ? "bash" : "write"
+    d = { ...d, ...(await postTool({ tool, args: { content: text } }, { args: {}, result: text }, d)) }
+  }
+
+  expect(stores).toBe(0)
+})
+
+test("postTool records the files of a patch, and keeps every line of the usage log", async () => {
+  const base = makeBase()
+  const d = deps(base)
+  const metadata = { files: [{ filePath: join(base, "a.ts") }, { filePath: join(base, "b.ts"), movePath: join(base, "c.ts") }] }
+
+  const first = await postTool({ tool: "apply_patch", args: { patchText: "..." } }, { args: { metadata }, result: "Success" }, d)
+  await postTool({ tool: "bash", args: {} }, { args: {}, result: "ok" }, d)
+
+  expect(first.workingMemory.modified_files).toEqual(["c.ts", "a.ts"])
+  expect(JSON.parse(readFileSync(join(d.stagingDir, "working-memory.json"), "utf-8")).modified_files).toEqual(["c.ts", "a.ts"])
+  const log = readFileSync(join(d.stagingDir, "feedback.jsonl"), "utf-8").trim().split("\n").map((line) => JSON.parse(line).data.tool)
+  expect(log).toEqual(["apply_patch", "bash"])
+})
+
+test("postTool leaves no piece of a pasted password in a search pattern", async () => {
+  const base = makeBase()
+  const d = deps(base)
+
+  await postTool({ tool: "grep", args: { pattern: "x".repeat(60) + " password=ZebraZebra77ZebraZebra88" } }, { args: {} }, d)
+
+  for (const name of ["working-memory.json", "feedback.jsonl"]) {
+    const text = readFileSync(join(d.stagingDir, name), "utf-8")
+    expect(text).toContain("xxx")
+    expect(text).not.toContain("Ze")
+  }
+})
+
+test("postTool adds nothing to the output of a command, also when it names an error", async () => {
+  const base = makeBase()
+  const d = deps(base, { search: () => [{ id: 1, display: "[decision] about errors", score: 0.9 }] })
+
+  const result = await postTool({ tool: "bash", args: {} }, { args: { output: "error: migration failed" } }, d)
+
+  expect(result.surfaced).toBeUndefined()
 })

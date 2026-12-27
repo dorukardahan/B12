@@ -9,7 +9,8 @@ All notable changes to B12 are documented in this file.
 - The start text names the session, so that you can say "forget this session".
 
 ### Changed
-- A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex shows the same list.
+- A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex and OpenCode show the same list.
+- OpenCode stores whole sentences, picked the same way as in the other tools, and none from files and command output, which the agent never said. A session of any length keeps what was decided last.
 
 ### Fixed
 - The summary of a session keeps what was decided, learned and solved last. It took the first five matches of each kind and then threw out those that say too little, so a long session showed how it began, or nothing.
@@ -18,6 +19,10 @@ All notable changes to B12 are documented in this file.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
 - Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
 - The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost.
+- The OpenCode plugin did not load: no memory came up in a session, nothing of it was stored, and nothing said so. Now it works in OpenCode 1, in the terminal and with `opencode run`; OpenCode 2 has another plugin interface and does not run it. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too.
+- The OpenCode plugin needs neither Bun nor a native module on your machine, writes to `memory-logs/memory-errors.log` when it cannot open the memory store, and leaves the thinking settings of Claude models alone.
+- The health check no longer calls an OpenCode plugin fine whose `package.json` names a file that is not there.
+- One very long word in a reply, such as an image written as text, no longer keeps a hook busy for a second or more.
 - Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months.
 - Codex: the log of file changes names the files again. It said `files=` for every patch.
 - Codex does not wait any more for the log entry that a hook writes after a tool call. The hook kept an output open until the entry was written.

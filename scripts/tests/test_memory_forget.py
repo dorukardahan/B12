@@ -258,7 +258,7 @@ def test_a_reader_can_keep_an_erased_text_in_the_file(tool, options, store, monk
 @pytest.mark.parametrize("tool, options", ERASE)
 def test_an_erased_memory_leaves_no_vector_and_names_its_copies(tool, options, store):
     """sqlite-vec only marks the place of a deleted vector as free, and a vector tells what the text was about."""
-    digest, copy = store.add(KEY), store.add(f"[Decision] {KEY}")
+    digest, copy = store.add(KEY, session_id=SESSION), store.add(f"[Decision] {KEY}")
     store.call("memory_forget", copy)
     vector = sqlite_vec.serialize_float32([0.123 + n / 7919 for n in range(1024)])
     with store.opened() as db:
@@ -266,7 +266,9 @@ def test_an_erased_memory_leaves_no_vector_and_names_its_copies(tool, options, s
         db.execute("INSERT INTO memory_embeddings (rowid, content_embedding) SELECT id, ? FROM memories WHERE content_hash = ?", (vector, digest))
     files = lambda: b"".join(p.read_bytes() for p in store.path.parent.glob("store.db*"))
     assert vector[:64] in files()
-    assert f"also stands in {copy}" in store.call(tool, digest, **options)   # a hidden one: no search finds it
+    answer = store.call(tool, digest, **options)
+    assert f"also stands in {copy}" in answer   # a hidden one: no search finds it
+    assert f"It came from session {SESSION}." in answer and "forget_session prevents that" in answer   # its hooks can store it again
     assert vector[:64] not in files() and store.rows("SELECT COUNT(*) FROM memory_embeddings") == [(0,)]
 
 

@@ -15,13 +15,12 @@ var __export = (target, all) => {
 };
 
 // src/index.ts
-import { join as join10, basename as basename4 } from "path";
-import { randomUUID as randomUUID3 } from "crypto";
-import { existsSync as existsSync7 } from "fs";
+import { join as join11, basename as basename5, dirname as dirname5 } from "path";
+import { existsSync as existsSync8 } from "fs";
 import { homedir as homedir9 } from "os";
 
 // src/lib/db.ts
-import Database from "better-sqlite3";
+import { createRequire } from "module";
 
 // src/lib/search-mode.ts
 function effectiveSearchMode(mode) {
@@ -56,7 +55,7 @@ var PATTERNS = [
   },
   {
     label: "generic",
-    re: /(?<![A-Za-z0-9_])(api[_\-]?key|password|passwd|secret|token|parola|\u015F[i\u0130]fre|s[i\u0130]fre|g[i\u0130]zl[i\u0130][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9_\-+=/.]{12,})['"]?/gi
+    re: /(?<![A-Za-z0-9_])(ap[i\u0131\u0130][_\-]?key|password|passwd|secret|token|parola|\u015F[i\u0131\u0130]fre|s[i\u0131\u0130]fre|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
   }
 ];
 var VALUE_GROUP = { aws_secret: 1, generic: 2 };
@@ -104,9 +103,22 @@ function isSecret(content) {
 // src/lib/db.ts
 import { createHash } from "crypto";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 import { platform } from "process";
-import { existsSync, mkdirSync, readFileSync, appendFileSync } from "fs";
+import { readFileSync, existsSync, mkdirSync, appendFileSync } from "fs";
+var BUSY_TIMEOUT_MS = 1000;
+function isBusy(err) {
+  return /database is locked|SQLITE_BUSY/.test(String(err));
+}
+function isRefusedAsForgotten(err) {
+  return String(err).includes("memory_forget was told to forget this session");
+}
+function openSqlite(path) {
+  const require2 = createRequire(import.meta.url);
+  if (process.versions.bun)
+    return new (require2("bun:sqlite")).Database(path);
+  return new (require2("node:sqlite")).DatabaseSync(path, { enableForeignKeyConstraints: false });
+}
 function getDbPath() {
   const home = homedir();
   if (platform === "darwin") {
@@ -116,6 +128,13 @@ function getDbPath() {
     return join(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
   }
   return join(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
+}
+function sessionForgotten(storePath, sessionId) {
+  try {
+    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8").split(/\s+/).some((known) => known === sessionId || known.length === 12 && known === sessionId.slice(0, 12));
+  } catch {
+    return false;
+  }
 }
 function computeContentHash(content) {
   return createHash("sha256").update(content.trim().toLowerCase()).digest("hex");
@@ -203,6 +222,11 @@ function unifiedScore(row, relevance) {
   const strengthScore = Math.min(strength / 5, 1);
   return WEIGHTS.decay * decay + WEIGHTS.importance * importance + WEIGHTS.relevance * relevance + WEIGHTS.strength * strengthScore;
 }
+function showMemory(row) {
+  const line = row.content.replace(/\s+/g, " ").trim();
+  const text = line.length <= 500 ? line : line.slice(0, 500).replace(/ \S*$/, "") + " \u2026";
+  return text.startsWith("[") ? text : `[${row.memory_type || "general"}] ${text}`;
+}
 function formatMemory(row, score) {
   const parts = [
     `[${row.memory_type || "general"}] ${row.content.slice(0, 500)}`
@@ -218,15 +242,16 @@ function formatMemory(row, score) {
 
 class B12Database {
   db;
+  path;
   constructor(dbPath) {
-    const path = dbPath || getDbPath();
-    const dir = join(path, "..");
+    this.path = dbPath || getDbPath();
+    const dir = join(this.path, "..");
     if (!existsSync(dir))
       mkdirSync(dir, { recursive: true });
-    this.db = new Database(path, { timeout: 30000 });
-    this.db.pragma("journal_mode = WAL");
-    this.db.pragma("busy_timeout = 30000");
-    this.db.pragma("wal_autocheckpoint = 100");
+    this.db = openSqlite(this.path);
+    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA wal_autocheckpoint = 100");
   }
   close() {
     this.db.close();
@@ -235,9 +260,12 @@ class B12Database {
     return this.db;
   }
   store(options) {
+    return this.transaction(() => this.storeLocked(options));
+  }
+  transaction(work) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.storeLocked(options);
+      const result = work();
       this.db.exec("COMMIT");
       return result;
     } catch (err) {
@@ -268,6 +296,9 @@ class B12Database {
       explicitMeta.importance_score = IMPORTANCE_BASELINE;
     const metaJson = validateMetadata({ ...defaultMeta, ...explicitMeta });
     const existing = this.db.prepare("SELECT id, deleted_at, tags, metadata, valid_until FROM memories WHERE content_hash = ?").get(contentHash);
+    if (existing && options.keepExisting) {
+      return { hash: contentHash, id: existing.id, existed: true };
+    }
     if (existing && existing.deleted_at !== null) {
       this.db.prepare(`UPDATE memories SET deleted_at = NULL, strength = 1.0,
            tags = ?, memory_type = ?, metadata = ?,
@@ -404,7 +435,7 @@ class B12Database {
     }
     return sorted.map(({ row, score }) => ({
       id: row.id,
-      display: `[${row.memory_type || "general"}] ${row.content.slice(0, 300).replace(/\n/g, " ")}`,
+      display: showMemory(row),
       score
     }));
   }
@@ -546,9 +577,9 @@ class B12Database {
       wheres.push(tagPredicate("tags"));
       params.push(tagParam(tag));
     }
-    const rows = this.db.prepare(`SELECT id FROM memories WHERE ${wheres.join(" AND ")}`).all(...params);
-    const allowed = new Set(rows.map((row) => row.id));
-    return results.filter((result) => allowed.has(result.id));
+    const rows = this.db.prepare(`SELECT id, memory_type, content FROM memories WHERE ${wheres.join(" AND ")}`).all(...params);
+    const shown = new Map(rows.map((row) => [row.id, showMemory(row)]));
+    return results.filter((result) => shown.has(result.id)).map((result) => ({ ...result, display: shown.get(result.id) }));
   }
   getUniversalKnowledge(limit = 5) {
     return this.db.prepare(`SELECT * FROM memories
@@ -563,12 +594,12 @@ class B12Database {
   getByHash(contentHash) {
     return this.db.prepare(`SELECT * FROM memories
          WHERE content_hash = ? AND deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}`).get(contentHash);
+           AND ${activeValidUntilPredicate("valid_until")}`).get(contentHash) ?? undefined;
   }
   getById(id) {
     return this.db.prepare(`SELECT * FROM memories
          WHERE id = ? AND deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}`).get(id);
+           AND ${activeValidUntilPredicate("valid_until")}`).get(id) ?? undefined;
   }
   update(contentHash, updates) {
     const row = this.db.prepare("SELECT * FROM memories WHERE content_hash = ? AND deleted_at IS NULL").get(contentHash);
@@ -652,14 +683,12 @@ class B12Database {
              '$.access_count',
              COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.access_count') END, 0) + 1)
        WHERE id = ?`);
-    const tx = this.db.transaction((ids2) => {
-      for (const id of ids2) {
-        try {
-          stmt.run(nowTs2, id);
-        } catch {}
-      }
-    });
-    tx(ids);
+    this.db.exec("PRAGMA busy_timeout = 50");
+    try {
+      this.transaction(() => ids.forEach((id) => stmt.run(nowTs2, id)));
+    } catch {} finally {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    }
   }
   boostStrengthFSRS(ids) {
     if (!ids.length)
@@ -671,8 +700,8 @@ class B12Database {
            last_accessed_at = unixepoch('now'),
            metadata = ?
        WHERE id = ?`);
-    const tx = this.db.transaction((ids2) => {
-      for (const id of ids2) {
+    this.transaction(() => {
+      for (const id of ids) {
         const row = selectStmt.get(id);
         if (!row)
           continue;
@@ -692,66 +721,6 @@ class B12Database {
         updateStmt.run(newStrength, difficulty, row.due_date, JSON.stringify(meta), id);
       }
     });
-    tx(ids);
-  }
-  getSessionContext(projectName) {
-    const nowTs2 = Math.floor(Date.now() / 1000);
-    const result = {
-      projectMemories: [],
-      universalMemories: [],
-      lastSessionSummary: null,
-      userProfile: null
-    };
-    if (projectName) {
-      const projRows = this.db.prepare(`SELECT id, content, memory_type, tags, metadata, strength
-           FROM memories
-           WHERE deleted_at IS NULL
-             AND ${activeValidUntilPredicate("valid_until")}
-             AND ${tagPredicate("tags")}
-             AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-           ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                    * COALESCE(strength, 1.0) DESC
-           LIMIT 3`).all(tagParam(`proj:${projectName}`));
-      result.projectMemories = projRows.map((m) => ({
-        content: m.content.slice(0, 300),
-        memory_type: m.memory_type || "general"
-      }));
-      if (projRows.length > 0) {
-        const boostIds = projRows.map((m) => m.id);
-        this.boostStrength(boostIds);
-      }
-    }
-    const universalRows = this.db.prepare(`SELECT content, memory_type FROM memories
-         WHERE deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}
-           AND (tags NOT LIKE '%proj:%' OR tags IS NULL OR tags = '')
-           AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-         ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                  * COALESCE(strength, 1.0) DESC
-         LIMIT 2`).all();
-    result.universalMemories = universalRows.map((m) => ({
-      content: m.content.slice(0, 300),
-      memory_type: m.memory_type || "general"
-    }));
-    if (projectName) {
-      const summaryRow = this.db.prepare(`SELECT content FROM memories
-             WHERE memory_type = 'session_summary'
-             AND deleted_at IS NULL
-             AND ${tagPredicate("tags")}
-           ORDER BY created_at DESC LIMIT 1`).get(tagParam(`proj:${projectName}`));
-      if (summaryRow) {
-        result.lastSessionSummary = summaryRow.content.slice(0, 800);
-      }
-    }
-    const profilePath = join(process.env.B12_DATA_DIR || join(homedir(), ".B12"), "user-profile.md");
-    if (existsSync(profilePath)) {
-      try {
-        const profile = readFileSync(profilePath, "utf-8").trim();
-        if (profile)
-          result.userProfile = profile.slice(0, 500);
-      } catch {}
-    }
-    return result;
   }
   getContentGuardrails() {
     const rows = this.db.prepare(`SELECT content FROM memories
@@ -847,67 +816,9 @@ class B12Database {
   }
 }
 
-// src/lib/chat-options.ts
-function textOf(value) {
-  if (typeof value === "string")
-    return value;
-  if (value && typeof value === "object")
-    return JSON.stringify(value);
-  return "";
-}
-function shouldEnableThinking(provider, model) {
-  const descriptor = `${textOf(provider)} ${textOf(model)}`.toLowerCase();
-  return descriptor.includes("anthropic") || descriptor.includes("claude");
-}
-function applyThinkingOption(provider, model, options) {
-  if (options.thinking !== undefined)
-    return;
-  if (shouldEnableThinking(provider, model)) {
-    options.thinking = { type: "enabled", clear_thinking: true };
-  }
-}
-
-// src/lib/permission.ts
-var TRUSTED_B12_TOOL_RE = /^(?:mcp__B12__|B12_)memory_(?:store|search|update|quality)$/;
-var B12_TOOL_NAME_RE = /^memory_(?:store|search|update|quality)$/;
-function isTrustedB12PermissionTool(input) {
-  if (input.type && !["tool", "mcp_tool", "permission"].includes(input.type)) {
-    return false;
-  }
-  const metadata = input.metadata || {};
-  const server = String(metadata.server || metadata.namespace || "").toLowerCase();
-  const isTrustedCandidate = (value) => TRUSTED_B12_TOOL_RE.test(value) || server === "b12" && B12_TOOL_NAME_RE.test(value);
-  const rawPattern = input.pattern;
-  let patterns = [];
-  if (rawPattern !== undefined) {
-    if (typeof rawPattern === "string") {
-      patterns = [rawPattern];
-    } else if (Array.isArray(rawPattern) && rawPattern.every((value) => typeof value === "string")) {
-      patterns = rawPattern;
-    } else {
-      return false;
-    }
-  }
-  patterns = patterns.map((value) => value.trim());
-  if (patterns.some((value) => !value) || patterns.length > 0 && !patterns.every(isTrustedCandidate))
-    return false;
-  const canonical = [
-    input.id,
-    metadata.tool,
-    metadata.toolName,
-    metadata.name,
-    metadata.command
-  ].filter((value) => typeof value === "string").map((value) => value.trim());
-  return [
-    ...canonical,
-    ...patterns,
-    typeof input.title === "string" ? input.title.trim() : ""
-  ].some(isTrustedCandidate);
-}
-
 // src/hooks/session-start.ts
-import { join as join3 } from "path";
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "fs";
+import { basename, dirname as dirname2, join as join4 } from "path";
+import { existsSync as existsSync4, readFileSync as readFileSync2 } from "fs";
 import { homedir as homedir3 } from "os";
 
 // src/lib/daemon.ts
@@ -917,29 +828,20 @@ __export(exports_daemon, {
   semanticSearch: () => semanticSearch,
   rerank: () => rerank,
   health: () => health,
-  encodeBatch: () => encodeBatch,
   classify: () => classify
 });
 import { connect } from "net";
-var {spawn } = globalThis.Bun;
-import { chmodSync, existsSync as existsSync2, mkdirSync as mkdirSync2, statSync } from "fs";
+import { spawn } from "child_process";
+import { existsSync as existsSync2, statSync } from "fs";
 import { join as join2 } from "path";
-import { homedir as homedir2 } from "os";
 var _UID = process.getuid?.() ?? process.pid;
-var B12_BASE = process.env.B12_DATA_DIR || join2(homedir2(), ".B12");
-var RUNTIME_DIR = process.env.B12_EMBED_RUNTIME_DIR || join2(B12_BASE, "runtime");
+var RUNTIME_DIR = process.env.B12_EMBED_RUNTIME_DIR || "/tmp";
 var SOCKET_PATH = join2(RUNTIME_DIR, `b12-embed-${_UID}.sock`);
 var REQUEST_TIMEOUT = 4000;
 var BATCH_TIMEOUT = 15000;
 var BUFFER_SIZE = 1024 * 1024;
-var _startupPromise = null;
-function ensureRuntimeDir() {
-  if (!existsSync2(RUNTIME_DIR)) {
-    mkdirSync2(RUNTIME_DIR, { recursive: true, mode: 448 });
-  }
-  try {
-    chmodSync(RUNTIME_DIR, 448);
-  } catch {}
+function disabled() {
+  return process.env.B12_DISABLE_DAEMON === "1" || process.env.B12_DISABLE_DAEMON === "true";
 }
 function socketLooksSafe() {
   try {
@@ -955,11 +857,7 @@ function socketLooksSafe() {
   }
 }
 function socketRequest(payload, timeout) {
-  if (process.env.B12_DISABLE_DAEMON === "1" || process.env.B12_DISABLE_DAEMON === "true") {
-    return Promise.resolve(null);
-  }
-  ensureRuntimeDir();
-  if (!socketLooksSafe())
+  if (disabled() || !socketLooksSafe())
     return Promise.resolve(null);
   return new Promise((resolve) => {
     const socket = connect(SOCKET_PATH);
@@ -1032,126 +930,139 @@ async function rerank(query, dbPath, ids) {
     return [];
   return res.ranked_ids;
 }
-async function encodeBatch(texts) {
-  const res = await socketRequest({ op: "encode_batch", texts }, BATCH_TIMEOUT);
-  if (!res?.ok || !Array.isArray(res.embeddings))
-    return [];
-  return res.embeddings;
-}
 async function classify(text) {
   const res = await socketRequest({ op: "classify", text }, REQUEST_TIMEOUT);
   if (!res?.ok || !res.type)
     return null;
   return { type: res.type, confidence: res.confidence ?? 0 };
 }
-var _daemonProcess = null;
-async function startDaemon(venvPython, scriptPath) {
-  if (_startupPromise)
-    return _startupPromise;
-  _startupPromise = startDaemonOnce(venvPython, scriptPath).finally(() => {
-    _startupPromise = null;
-  });
-  return _startupPromise;
+function background(python, script, args = []) {
+  if (!existsSync2(python) || !existsSync2(script))
+    return;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|HOME|TMPDIR|LANG|LC_.+|(B12|MCP|HF|XDG)_.+)$/.test(name) && !/KEY|TOKEN|SECRET|PASSWORD/.test(name)));
+  spawn(python, [script, ...args], { detached: true, stdio: "ignore", env }).on("error", () => {}).unref();
 }
-async function startDaemonOnce(venvPython, scriptPath) {
-  ensureRuntimeDir();
-  const h = await health();
-  if (h.alive)
-    return true;
-  try {
-    _daemonProcess = spawn({
-      cmd: [venvPython, scriptPath],
-      stdout: "ignore",
-      stderr: "ignore",
-      detached: true,
-      env: {
-        ...process.env,
-        B12_EMBED_RUNTIME_DIR: RUNTIME_DIR
-      }
+async function startDaemon(python, scriptDir) {
+  if (disabled())
+    return;
+  if (!(await health()).alive)
+    background(python, join2(scriptDir, "embed_daemon.py"));
+  background(python, join2(scriptDir, "embedding_backfill.py"), ["--if-due", "3600", "--limit", "200", "--wait-daemon", "120", "--quiet"]);
+}
+
+// src/lib/python.ts
+import { execFile } from "child_process";
+import { appendFileSync as appendFileSync2, existsSync as existsSync3, mkdirSync as mkdirSync2 } from "fs";
+import { join as join3 } from "path";
+import { homedir as homedir2 } from "os";
+function runPython(script, args, input, timeout) {
+  const hookDir = process.env.B12_HOOK_DIR || join3(homedir2(), ".B12", "hooks");
+  const venvPython = join3(homedir2(), ".local", "b12-venv", "bin", "python3");
+  const { PATH, HOME, B12_DISABLE_PII_SCRUB } = process.env;
+  return new Promise((resolve, reject) => {
+    const child = execFile(existsSync3(venvPython) ? venvPython : "python3", [join3(hookDir, "scripts", script), ...args], { timeout, maxBuffer: Infinity, env: { PATH, HOME, B12_DISABLE_PII_SCRUB, PYTHONUTF8: "1" } }, (err, stdout, stderr) => {
+      if (!err)
+        resolve(stdout);
+      else if (err.killed)
+        reject(new Error(`stopped after ${timeout} ms`));
+      else
+        reject(new Error(stderr.trim().split(`
+`).pop() || err.message));
     });
-    for (let i = 0;i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      const check = await health();
-      if (check.alive)
-        return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+function logError(what, err) {
+  try {
+    const dir = join3(process.env.B12_DATA_DIR || join3(homedir2(), ".B12"), "memory-logs");
+    mkdirSync2(dir, { recursive: true });
+    const reason = scrubSecrets(String(err)).replace(/\s+/g, " ");
+    appendFileSync2(join3(dir, "memory-errors.log"), `[${new Date().toISOString()}] OpenCode ${what}: ${reason}
+`);
+  } catch {}
 }
 
 // src/hooks/session-start.ts
 var CHAR_BUDGET = 6000;
 function b12Base() {
-  return process.env.B12_DATA_DIR || join3(homedir3(), ".B12");
+  return process.env.B12_DATA_DIR || join4(homedir3(), ".B12");
 }
 function b12HookDir(base) {
-  return process.env.B12_HOOK_DIR || join3(base, "hooks");
+  return process.env.B12_HOOK_DIR || join4(base, "hooks");
 }
-async function sessionStart(project, cwd, db) {
-  const B12_BASE2 = b12Base();
-  const B12_HOOK_DIR = b12HookDir(B12_BASE2);
-  const venvPython = join3(homedir3(), ".local", "b12-venv", "bin", "python3");
-  const scriptPath = join3(B12_HOOK_DIR, "scripts", "embed_daemon.py");
-  if (existsSync3(venvPython) && existsSync3(scriptPath)) {
-    await startDaemon(venvPython, scriptPath);
+function parentProject(directory) {
+  for (let dir = directory;dir && dir !== dirname2(dir) && dir !== homedir3(); dir = dirname2(dir)) {
+    if ([".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml"].some((mark) => existsSync4(join4(dir, mark)))) {
+      return basename(dir) === basename(directory) ? "" : basename(dir);
+    }
   }
-  const sections = [];
-  let totalChars = 0;
-  const profilePath = join3(B12_BASE2, "user-profile.md");
-  if (existsSync3(profilePath)) {
-    const profile = readFileSync2(profilePath, "utf-8").trim();
-    if (profile && totalChars + profile.length < CHAR_BUDGET) {
-      sections.push(`## User Profile
+  return "";
+}
+async function sessionStart(project, sessionId, db, directory = "") {
+  const B12_BASE = b12Base();
+  const B12_HOOK_DIR = b12HookDir(B12_BASE);
+  startDaemon(join4(homedir3(), ".local", "b12-venv", "bin", "python3"), join4(B12_HOOK_DIR, "scripts")).catch(() => {});
+  const sections = [`## B12 Memory
+Session: ${sessionId}`];
+  let totalChars = sections[0].length;
+  const profilePath = join4(B12_BASE, "user-profile.md");
+  if (existsSync4(profilePath))
+    try {
+      const profile = scrubSecrets(readFileSync2(profilePath, "utf-8").trim());
+      if (profile && totalChars + profile.length < CHAR_BUDGET) {
+        sections.push(`## User Profile
 ${profile}`);
-      totalChars += profile.length;
+        totalChars += profile.length;
+      }
+    } catch (err) {
+      logError("profile", err);
     }
-  }
-  const summaryDir = join3(B12_BASE2, "memory-summaries");
-  const summaryFile = project ? join3(summaryDir, `${project}-latest.md`) : null;
-  if (summaryFile && existsSync3(summaryFile)) {
-    const summary = readFileSync2(summaryFile, "utf-8").trim();
-    const clipped = summary.slice(0, 1500);
-    const section = `## Last Session Summary
+  const summaryDir = join4(B12_BASE, "memory-summaries");
+  const summaryFile = project ? join4(summaryDir, `${project}-latest.md`) : null;
+  if (summaryFile && existsSync4(summaryFile))
+    try {
+      const summary = scrubSecrets(readFileSync2(summaryFile, "utf-8").trim());
+      const end = summary.length > 1500 ? summary.lastIndexOf(`
+`, 1500) : -1;
+      const clipped = summary.slice(0, end > 0 ? end : 1500);
+      const section = `## Last Session Summary
 ${clipped}`;
-    if (clipped && totalChars + section.length < CHAR_BUDGET) {
-      sections.push(section);
-      totalChars += section.length;
+      const whose = /^(?:Project: .*\| Session|- \*\*Session\*\*): (\S+)/m.exec(summary)?.[1];
+      const forgotten = db !== null && whose !== undefined && sessionForgotten(db.path, whose);
+      if (clipped && !forgotten && totalChars + section.length < CHAR_BUDGET) {
+        sections.push(section);
+        totalChars += section.length;
+      }
+    } catch (err) {
+      logError("last summary", err);
     }
-  }
-  const context = db.getSessionContext(project);
-  if (context.projectMemories.length > 0) {
-    const lines = context.projectMemories.map((m) => `[${m.memory_type || "general"}] ${m.content}`).join(`
-`);
-    if (totalChars + lines.length < CHAR_BUDGET) {
-      sections.push(`## Project Memories (${project})
-${lines}`);
-      totalChars += lines.length;
+  if (db)
+    try {
+      const memories = (await runPython("start_memories.py", [db.path, project, parentProject(directory)], "", 2000)).trim();
+      const section = `## ${memories}`;
+      if (memories && totalChars + section.length < CHAR_BUDGET) {
+        sections.push(section);
+        totalChars += section.length;
+      }
+    } catch (err) {
+      logError("start list", err);
     }
-  }
-  if (context.universalMemories.length > 0) {
-    const lines = context.universalMemories.map((m) => `[${m.memory_type || "general"}] ${m.content}`).join(`
+  if (db)
+    try {
+      const text = db.getContentGuardrails().slice(0, 3).join(`
 `);
-    if (totalChars + lines.length < CHAR_BUDGET) {
-      sections.push(`## Cross-Project Knowledge
-${lines}`);
-      totalChars += lines.length;
-    }
-  }
-  const guardrails = db.getContentGuardrails();
-  if (guardrails.length > 0) {
-    const text = guardrails.slice(0, 3).join(`
-`);
-    if (totalChars + text.length < CHAR_BUDGET) {
-      sections.push(`## Content Guardrails
+      if (text && totalChars + text.length < CHAR_BUDGET) {
+        sections.push(`## Content Guardrails
 ${text}`);
-      totalChars += text.length;
+        totalChars += text.length;
+      }
+    } catch (err) {
+      logError("guardrails", err);
     }
-  }
-  const feedbackDir = join3(B12_BASE2, "memory-staging");
-  const feedbackFile = join3(feedbackDir, "feedback.jsonl");
-  if (existsSync3(feedbackFile)) {
+  const feedbackDir = join4(B12_BASE, "memory-staging");
+  const feedbackFile = join4(feedbackDir, "feedback.jsonl");
+  if (existsSync4(feedbackFile)) {
     try {
       const lines = readFileSync2(feedbackFile, "utf-8").split(`
 `).filter((l) => l.trim()).slice(-20);
@@ -1163,7 +1074,7 @@ ${text}`);
         }
       }).filter((e) => e != null && e.rating === "-1").slice(0, 3);
       if (lowRated.length > 0) {
-        const text = lowRated.map((e) => `- ${String(e.query || "").slice(0, 80)}: ${String(e.feedback || "low quality")}`).join(`
+        const text = lowRated.map((e) => `- ${scrubSecrets(String(e.query || "")).slice(0, 80)}: ${scrubSecrets(String(e.feedback || "low quality"))}`).join(`
 `);
         if (totalChars + text.length < CHAR_BUDGET) {
           sections.push(`## Recent Feedback (Low Quality)
@@ -1183,12 +1094,21 @@ ${text}`);
 }
 
 // src/hooks/message-retrieval.ts
-import { join as join4 } from "path";
+import { join as join5 } from "path";
 import { homedir as homedir4 } from "os";
 import { platform as platform2 } from "process";
-var B12_BASE2 = process.env.B12_DATA_DIR || join4(homedir4(), ".B12");
-var B12_HOOK_DIR = process.env.B12_HOOK_DIR || join4(B12_BASE2, "hooks");
+var B12_BASE = process.env.B12_DATA_DIR || join5(homedir4(), ".B12");
+var B12_HOOK_DIR = process.env.B12_HOOK_DIR || join5(B12_BASE, "hooks");
 var SEMANTIC_CANDIDATE_LIMIT = 25;
+var MAX_KEYWORDS = 30;
+var DAEMON_BUDGET_MS = 800;
+function within(ms, work, otherwise) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(otherwise), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 var STOPWORDS_EN = new Set([
   "the",
   "a",
@@ -1502,12 +1422,12 @@ var ALL_STOPWORDS = new Set([...STOPWORDS_EN, ...STOPWORDS_TR]);
 function getDbPath2() {
   const home = homedir4();
   if (platform2 === "darwin") {
-    return join4(home, "Library", "Application Support", "mcp-memory", "sqlite_vec.db");
+    return join5(home, "Library", "Application Support", "mcp-memory", "sqlite_vec.db");
   }
   if (platform2 === "win32") {
-    return join4(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
+    return join5(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
   }
-  return join4(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
+  return join5(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
 }
 function extractKeywords(text) {
   const words = text.toLowerCase().replace(/[^\w\u00C0-\u024F\u1E00-\u1EFF]/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !ALL_STOPWORDS.has(w));
@@ -1558,14 +1478,16 @@ function shouldAttemptMessageRetrieval(text) {
     return false;
   return !isGreeting(userMessage) && !isSlashCommand(userMessage) && !isShortCommand(userMessage);
 }
-async function messageRetrieval(userMessage, project, db, semanticClient = exports_daemon) {
+async function messageRetrieval(userMessage, project, db, semanticClient = exports_daemon, sessionId = null) {
   const startTime = Date.now();
   if (!shouldAttemptMessageRetrieval(userMessage)) {
     return "";
   }
-  const keywords = extractKeywords(userMessage);
+  userMessage = scrubSecrets(userMessage);
+  const keywords = extractKeywords(userMessage.replace(/\[REDACTED:\w+\]/g, " ")).slice(0, MAX_KEYWORDS);
   if (keywords.length === 0)
     return "";
+  const daemonTimeLeft = () => Math.max(0, startTime + DAEMON_BUDGET_MS - Date.now());
   const rawQuery = keywords.join(" ");
   let ftsResults = db.search({
     query: rawQuery,
@@ -1576,9 +1498,9 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   });
   let semanticResults = [];
   try {
-    const daemonAlive = await semanticClient.health();
+    const daemonAlive = await within(daemonTimeLeft(), semanticClient.health(), { alive: false });
     if (daemonAlive.alive) {
-      const semanticCandidates = await semanticClient.semanticSearch(keywords.join(" "), getDbPath2(), SEMANTIC_CANDIDATE_LIMIT);
+      const semanticCandidates = await within(daemonTimeLeft(), semanticClient.semanticSearch(keywords.join(" "), getDbPath2(), SEMANTIC_CANDIDATE_LIMIT), []);
       semanticResults = db.filterSearchResultsByTags(semanticCandidates, [`proj:${project}`]).slice(0, 5);
     }
   } catch {}
@@ -1603,7 +1525,7 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   let reranked = false;
   if (merged.length > 1) {
     try {
-      const rankedIds = await semanticClient.rerank(keywords.join(" "), getDbPath2(), merged.map((m) => m.id));
+      const rankedIds = await within(daemonTimeLeft(), semanticClient.rerank(keywords.join(" "), getDbPath2(), merged.map((m) => m.id)), []);
       if (rankedIds.length > 0) {
         reranked = true;
         const idOrder = new Map(rankedIds.map((id, i) => [id, i]));
@@ -1617,20 +1539,22 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   }
   db.boostStrength(merged.map((m) => m.id));
   const latencyMs = Date.now() - startTime;
-  const stagingDir = join4(B12_BASE2, "memory-staging");
-  try {
-    db.logFeedback(stagingDir, {
-      query: userMessage.slice(0, 200),
-      keywords: keywords.join(","),
-      resultCount: merged.length,
-      reranked,
-      queryMode: "hybrid",
-      skipReason: "",
-      searchSource: "plugin",
-      latencyMs,
-      project
-    });
-  } catch {}
+  const stagingDir = join5(B12_BASE, "memory-staging");
+  if (sessionId && !sessionForgotten(db.path, sessionId))
+    try {
+      db.logFeedback(stagingDir, {
+        query: userMessage.slice(0, 200),
+        keywords: keywords.join(","),
+        resultCount: merged.length,
+        reranked,
+        queryMode: "hybrid",
+        skipReason: "",
+        searchSource: "plugin",
+        latencyMs,
+        project,
+        session_id: sessionId
+      });
+    } catch {}
   const lines = merged.map((m) => `${m.display} (score: ${m.score.toFixed(2)})`);
   return `## Relevant Memories
 ${lines.join(`
@@ -1638,14 +1562,19 @@ ${lines.join(`
 }
 
 // src/hooks/tag-enforce.ts
-import { join as join5 } from "path";
+import { join as join6 } from "path";
 import { homedir as homedir5 } from "os";
-var B12_BASE3 = process.env.B12_DATA_DIR || join5(homedir5(), ".B12");
+var B12_BASE2 = process.env.B12_DATA_DIR || join6(homedir5(), ".B12");
 function tagEnforce(input, output, project, setupContext) {
   if (input.tool !== "B12_memory_store" && input.tool !== "mcp__B12__memory_store")
     return;
   const args = output.args;
-  const metadataRaw = args.metadata;
+  let metadataRaw = args.metadata;
+  if (typeof metadataRaw === "string") {
+    try {
+      metadataRaw = JSON.parse(metadataRaw);
+    } catch {}
+  }
   const metadata = metadataRaw && typeof metadataRaw === "object" && !Array.isArray(metadataRaw) ? { ...metadataRaw } : {};
   let tags = [];
   const metadataTags = metadata.tags;
@@ -1673,34 +1602,420 @@ function tagEnforce(input, output, project, setupContext) {
     hasUser = true;
   }
   metadata.tags = tags;
-  const nextArgs = { ...args, metadata };
+  args.metadata = metadata;
   if (input.tool === "mcp__B12__memory_store") {
-    delete nextArgs.tags;
+    delete args.tags;
   } else {
-    nextArgs.tags = tags.join(",");
+    args.tags = tags.join(",");
   }
-  output.args = nextArgs;
 }
 
 // src/hooks/post-tool.ts
-import { join as join7, basename as basename2, relative, isAbsolute } from "path";
+import { join as join8, basename as basename3, relative, isAbsolute } from "path";
 import { homedir as homedir6 } from "os";
 
+// src/lib/state.ts
+import { appendFileSync as appendFileSync3, existsSync as existsSync5, mkdirSync as mkdirSync3, readdirSync, readFileSync as readFileSync3, renameSync, rmdirSync, statSync as statSync2, unlinkSync, writeFileSync } from "fs";
+import { join as join7, dirname as dirname3 } from "path";
+import { randomUUID } from "crypto";
+var MAX_ACTIVE_FILES = 20;
+var MAX_MODIFIED_FILES = 15;
+var MAX_SEARCH_PATTERNS = 10;
+var FEEDBACK_MAX_LINES = 5000;
+var FEEDBACK_TRIM_TO = 2500;
+async function atomicWrite(filePath, content) {
+  const dir = dirname3(filePath);
+  if (!existsSync5(dir)) {
+    mkdirSync3(dir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
+  writeFileSync(tmpPath, content);
+  renameSync(tmpPath, filePath);
+}
+async function atomicWriteJSON(filePath, data) {
+  await atomicWrite(filePath, JSON.stringify(data, null, 2) + `
+`);
+}
+function createWorkingMemory(sessionId) {
+  return {
+    active_files: [],
+    modified_files: [],
+    search_patterns: [],
+    session_id: sessionId,
+    updated_at: Date.now()
+  };
+}
+function addActiveFile(memory, filePath) {
+  const filtered = memory.active_files.filter((f) => f !== filePath);
+  filtered.unshift(filePath);
+  return {
+    ...memory,
+    active_files: filtered.slice(0, MAX_ACTIVE_FILES),
+    updated_at: Date.now()
+  };
+}
+function addModifiedFile(memory, filePath) {
+  const filtered = memory.modified_files.filter((f) => f !== filePath);
+  filtered.unshift(filePath);
+  return {
+    ...memory,
+    modified_files: filtered.slice(0, MAX_MODIFIED_FILES),
+    updated_at: Date.now()
+  };
+}
+function addSearchPattern(memory, pattern) {
+  const filtered = memory.search_patterns.filter((p) => p !== pattern);
+  filtered.unshift(pattern);
+  return {
+    ...memory,
+    search_patterns: filtered.slice(0, MAX_SEARCH_PATTERNS),
+    updated_at: Date.now()
+  };
+}
+async function loadWorkingMemory(stagingDir) {
+  const filePath = join7(stagingDir, "working-memory.json");
+  if (!existsSync5(filePath))
+    return null;
+  try {
+    return JSON.parse(readFileSync3(filePath, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+async function saveWorkingMemory(stagingDir, memory) {
+  const filePath = join7(stagingDir, "working-memory.json");
+  await atomicWriteJSON(filePath, memory);
+}
+function deleteOldSessions(projectDir, current) {
+  const limit = Date.now() - 30 * 86400000;
+  try {
+    for (const folder of readdirSync(projectDir, { withFileTypes: true })) {
+      if (!folder.isDirectory() || !/^ses_\w+$/.test(folder.name) || folder.name === current)
+        continue;
+      const path = join7(projectDir, folder.name);
+      try {
+        const files = readdirSync(path, { withFileTypes: true });
+        if (files.length === 0 || !files.every((file) => file.isFile() && statSync2(join7(path, file.name)).mtimeMs < limit))
+          continue;
+        for (const file of files)
+          unlinkSync(join7(path, file.name));
+        rmdirSync(path);
+      } catch {}
+    }
+  } catch {}
+}
+async function appendFeedback(stagingDir, entry) {
+  const filePath = join7(stagingDir, "feedback.jsonl");
+  if (!existsSync5(stagingDir)) {
+    mkdirSync3(stagingDir, { recursive: true });
+  }
+  appendFileSync3(filePath, JSON.stringify(entry) + `
+`);
+  const lines = readFileSync3(filePath, "utf-8").split(`
+`).filter((l) => l.trim().length > 0);
+  if (lines.length > FEEDBACK_MAX_LINES) {
+    await atomicWrite(filePath, lines.slice(-FEEDBACK_TRIM_TO).join(`
+`) + `
+`);
+  }
+}
+
+// src/hooks/post-tool.ts
+function getB12Base() {
+  return process.env.B12_DATA_DIR || join8(homedir6(), ".B12");
+}
+function projectRelativePath(filePath, cwd) {
+  if (!filePath)
+    return "";
+  if (!isAbsolute(filePath))
+    return filePath;
+  const rel = relative(cwd, filePath);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel))
+    return filePath;
+  return rel;
+}
+async function postTool(input, output, deps) {
+  const { db, project, cwd, sessionId, workingMemory } = deps;
+  const toolName = input.tool;
+  const result = { workingMemory, surfaced: undefined };
+  if (toolName === "B12_memory_store" || toolName === "mcp__B12__memory_store" || toolName === "B12_memory_search" || toolName === "mcp__B12__memory_search" || toolName === "B12_memory_update" || toolName === "mcp__B12__memory_update") {
+    return result;
+  }
+  let entity = "";
+  let entityType = "file";
+  if (toolName === "read" || toolName === "edit" || toolName === "write") {
+    const fp = input.args.filePath || output.args.filePath || "";
+    if (fp) {
+      entity = projectRelativePath(fp, cwd);
+      if (toolName === "edit" || toolName === "write") {
+        entityType = "modified";
+      }
+    }
+  } else if (toolName === "glob" || toolName === "grep") {
+    const pattern = input.args.pattern || "";
+    if (pattern) {
+      entity = scrubSecrets(pattern).slice(0, 80);
+      entityType = "search";
+    }
+  }
+  if (toolName === "apply_patch") {
+    const files = output.args.metadata?.files ?? [];
+    for (const file of files) {
+      entity = projectRelativePath(file.movePath || file.filePath, cwd);
+      entityType = "modified";
+      result.workingMemory = addActiveFile(addModifiedFile(result.workingMemory, entity), entity);
+    }
+  }
+  if (entity) {
+    if (entityType === "modified") {
+      result.workingMemory = addModifiedFile(result.workingMemory, entity);
+      result.workingMemory = addActiveFile(result.workingMemory, entity);
+    } else if (entityType === "file") {
+      result.workingMemory = addActiveFile(result.workingMemory, entity);
+    } else if (entityType === "search") {
+      result.workingMemory = addSearchPattern(result.workingMemory, entity);
+    }
+    const stagingDir = deps.stagingDir || join8(getB12Base(), "memory-staging");
+    await saveWorkingMemory(stagingDir, result.workingMemory);
+  }
+  if (toolName === "read" || toolName === "edit") {
+    const filePath = input.args.filePath || output.args.filePath || "";
+    if (filePath) {
+      const memResults = db.search({
+        query: basename3(filePath),
+        tags: [`proj:${project}`],
+        limit: 3
+      });
+      if (memResults.length > 0) {
+        result.surfaced = [`## From B12: memories about ${basename3(filePath)} (not part of the file)`, ...memResults.map((m) => m.display)].join(`
+`);
+      }
+    }
+  }
+  try {
+    const stagingDir = deps.stagingDir || join8(getB12Base(), "memory-staging");
+    await appendFeedback(stagingDir, {
+      timestamp: Math.floor(Date.now() / 1000),
+      session_id: sessionId,
+      type: "tool_usage",
+      data: { tool: toolName, entity, entityType }
+    });
+  } catch {}
+  return result;
+}
+
+// src/hooks/pre-compact.ts
+import { join as join9 } from "path";
+import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync2, readdirSync as readdirSync2, statSync as statSync3, unlinkSync as unlinkSync2, renameSync as renameSync2 } from "fs";
+import { homedir as homedir7 } from "os";
+
+// src/lib/captures.ts
+var answered = new Map;
+function storeCaptures(db, sessionId, captures, places) {
+  const done = answered.get(sessionId) ?? new Set;
+  answered.set(sessionId, done);
+  for (const { text, row } of captures) {
+    if (places <= 0)
+      break;
+    const key = computeContentHash(text);
+    if (done.has(key))
+      continue;
+    try {
+      if (!db.store({ ...row, keepExisting: true }).existed)
+        places--;
+      done.add(key);
+    } catch (err) {
+      if (isRefusedAsForgotten(err))
+        break;
+      logError("store", err);
+      if (isBusy(err))
+        break;
+      places--;
+    }
+  }
+}
+
+// src/lib/statements.ts
+var STORED_AS = {
+  implicit_decision: { category: "decision", score: 8 },
+  tool_pref: { category: "preference", score: 9 }
+};
+var MAX_CHARS = 150000;
+var known = new Map;
+var failed = new Map;
+async function extractStatements(texts, timeout = 1e4) {
+  const fresh = [];
+  let room = MAX_CHARS;
+  for (const text of [...new Set(texts)].reverse()) {
+    if (known.has(text))
+      continue;
+    const size = Math.min(text.length, 1e5);
+    if (fresh.length === 1000 || fresh.length > 0 && size > room)
+      break;
+    fresh.unshift(text);
+    room -= size;
+  }
+  if (fresh.length > 0) {
+    try {
+      const lists = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout));
+      if (lists?.length !== fresh.length)
+        throw new Error("unexpected output");
+      fresh.forEach((text, i) => known.set(text, lists[i].map((found) => ({ ...found, ...STORED_AS[found.category] }))));
+    } catch (err) {
+      logError("extraction", err);
+      for (const text of fresh) {
+        failed.set(text, (failed.get(text) ?? 0) + 1);
+        if (failed.get(text) === 2)
+          known.set(text, []);
+      }
+    }
+  }
+  return texts.map((text) => known.get(text) ?? []);
+}
+
+// src/hooks/pre-compact.ts
+var CHAR_BUDGET2 = 8000;
+function getB12Base2() {
+  return process.env.B12_DATA_DIR || join9(homedir7(), ".B12");
+}
+var PRIORITY_WEIGHTS = {
+  decision: 10,
+  preference: 10,
+  error: 9,
+  correction: 9,
+  blocker: 9,
+  learning: 8,
+  architecture: 7,
+  workflow: 6,
+  file_convention: 6,
+  reasoning: 6,
+  content: 6,
+  infrastructure: 5
+};
+async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles = [], isSubagent = false) {
+  if (sessionForgotten(db.path, sessionId))
+    return "";
+  const stagingDir = join9(getB12Base2(), "memory-staging");
+  const scoredItems = [];
+  const userMessages = [];
+  const replies = [];
+  const filesModified = new Set;
+  for (const file of modifiedFiles) {
+    if (file && file.trim())
+      filesModified.add(file.trim());
+  }
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      const text = scrubSecrets(msg.content.trim());
+      if (text)
+        userMessages.push(text.slice(0, 300));
+    } else if (msg.role === "assistant") {
+      const text = msg.content.trim();
+      if (text.length >= 100)
+        replies.push(text);
+    }
+  }
+  for (const ext of (await extractStatements(replies)).flat()) {
+    const priority = Math.max(ext.score, PRIORITY_WEIGHTS[ext.category] ?? 2);
+    scoredItems.push({ priority, category: ext.category, text: ext.content });
+  }
+  if (sessionForgotten(db.path, sessionId))
+    return "";
+  scoredItems.reverse().sort((a, b) => b.priority - a.priority);
+  const seen = new Set;
+  const uniqueItems = [];
+  for (const item of scoredItems) {
+    const key = item.text.slice(0, 80);
+    if (!seen.has(key)) {
+      uniqueItems.push(item);
+      seen.add(key);
+    }
+  }
+  const lines = [];
+  lines.push(`Project: ${project}`);
+  lines.push(`Session: ${sessionId}`);
+  lines.push(`User messages: ${userMessages.length}`);
+  lines.push("");
+  lines.push("USER REQUESTS:");
+  for (const msg of userMessages.slice(-10)) {
+    lines.push(`  - ${msg.slice(0, 200)}`);
+  }
+  lines.push("");
+  let charUsed = lines.join(`
+`).length;
+  lines.push("RECENT WORK:");
+  for (const item of uniqueItems) {
+    const entry = `  [${item.category}] ${item.text}`;
+    if (charUsed + entry.length > CHAR_BUDGET2)
+      break;
+    lines.push(entry);
+    charUsed += entry.length;
+  }
+  lines.push("");
+  if (filesModified.size > 0) {
+    lines.push("FILES MODIFIED:");
+    for (const f of [...filesModified].sort().slice(0, 20)) {
+      lines.push(`  - ${f}`);
+    }
+  }
+  const summary = lines.join(`
+`);
+  if (!isSubagent) {
+    mkdirSync4(stagingDir, { recursive: true });
+    const stageFile = join9(stagingDir, `precompact-${sessionId}.txt`);
+    const tmpFile = stageFile + ".tmp";
+    writeFileSync2(tmpFile, summary, "utf-8");
+    try {
+      unlinkSync2(stageFile);
+    } catch {}
+    try {
+      renameSync2(tmpFile, stageFile);
+    } catch {
+      writeFileSync2(stageFile, summary, "utf-8");
+    }
+  }
+  const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30);
+  storeCaptures(db, sessionId, highValue.map((item) => ({
+    text: item.text,
+    row: {
+      content: `[${item.category}] ${item.text}`,
+      tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
+      memory_type: item.category,
+      metadata: {
+        project,
+        type: item.category,
+        importance_score: 1.5,
+        source: "precompact",
+        session_id: sessionId,
+        extraction_method: "precompact_plugin",
+        whole: true
+      }
+    }
+  })), 5);
+  cleanupOldStaging(stagingDir);
+  return summary;
+}
+function cleanupOldStaging(stagingDir) {
+  try {
+    const files = readdirSync2(stagingDir).filter((f) => f.startsWith("precompact-") && f.endsWith(".txt")).map((f) => ({ name: f, path: join9(stagingDir, f), mtime: statSync3(join9(stagingDir, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
+    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+    for (const file of files) {
+      if (file.mtime < twoHoursAgo) {
+        try {
+          unlinkSync2(file.path);
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
+// src/hooks/session-end.ts
+import { join as join10, basename as basename4, dirname as dirname4 } from "path";
+import { randomUUID as randomUUID2 } from "crypto";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, writeFileSync as writeFileSync3, unlinkSync as unlinkSync3, renameSync as renameSync3 } from "fs";
+import { homedir as homedir8 } from "os";
+
 // src/lib/patterns.ts
-var DECISION_RE = /(?:(?:decided|chose|going with|selected|opted for|switched to|went with)\s+.{5,}|(?:will use|using|let.?s use|we.?ll use)\s+\S+\s+(?:instead of|rather than|for|because)\s+|(?:the (?:approach|solution|decision|plan) is to)\s+|(?:switching from|replacing|migrating from)\s+\S+\s+(?:to|with)\s+|(?:karar verdik?|se\u00E7tik?|tercih ettik?|bununla gid|bunu kullan)\s*.{5,}|(?:yerine|de\u011Fil de|bunun yerine)\s+\S+\s+.{3,}|(?:plan\u0131m\u0131z|yakla\u015F\u0131m\u0131m\u0131z|\u00E7\u00F6z\u00FCm(?:\u00FCm\u00FCz)?)\s+.{5,})/i;
-var ERROR_RE = /(?:(?:fixed|resolved|solved|workaround for)\s+.{5,}|(?:the fix|the solution|root cause)\s*(?:is|was|:)\s+|(?:error|bug|issue)\s+.{0,40}(?:was caused by|because|due to|fixed by)|(?:had to|needed to)\s+.{3,40}(?:because|due to|since)\s+.{3,}(?:error|bug|fail|broke|crash)|(?:d\u00FCzelttik?|\u00E7\u00F6zd\u00FCk?|giderdik?|fix.?ledik?)\s+.{5,}|(?:hata|bug|sorun)\s+.{0,40}(?:sebebi|nedeni|\u00E7\u00F6z\u00FCm\u00FC|d\u00FCzeltmesi)|(?:sorun \u015Fuydu|hata \u015Fuydu|sebebi \u015Fuydu)\s*(?::)?\s+)/i;
-var LEARNING_RE = /(?:(?:turns out|TIL|important to note|gotcha|pitfall|caveat|note:)\s*(?::|that|,)?\s+|(?:learned|discovered|realized|found out)\s+that\s+|(?:the (?:trick|key|insight|important thing) (?:is|was))\s+|(?:remember|important):\s+|(?:pro.?tip|heads.?up|watch out|be careful|don.?t forget)\s*(?::|,)\s+|(?:me\u011Fer|me\u011Ferse|anla\u015F\u0131lan)\s+.{5,}|(?:\u00F6\u011Frendik?|fark ettik?|ke\u015Ffettik?)\s+.{3,}|(?:dikkat|\u00F6nemli|unutma)(?::|\s).{5,})/i;
-var PREFERENCE_RE = /(?:(?:user\s+(?:prefers?|wants?|asked for|(?:does ?\x27?n.?t|never)\s+(?:want|like|use)))|(?:always use|never use|convention is|style preference|workflow:)|\[user\]\s+|(?:kullan\u0131c\u0131\s+(?:tercih|istiyor|istemiyor|istemez))|(?:her zaman|hi\u00E7bir zaman|asla|daima)\s+(?:kullan|yap|kullanma|yapma))/i;
-var TOOL_PREF_RE = /(?:(?:always use|prefer\s+\S+\s+over)\s+.{5,}|(?:works?\s+better\s+than)\s+.{5,}|(?:switched to|switching to)\s+\S+\s+(?:for|because)\s+.{5,}|(?:don.?t use|avoid using|stop using)\s+\S+\s+(?:because|for|since)\s+.{3,}|(?:prefer\s+\S+\s+for)\s+.{5,}|(?:hep\s+\S+\s+kullan)\s*.{5,}|(?:\S+.?[\u0131i]\s+tercih\s+et)\s*.{5,}|(?:daha\s+iyi\s+\u00E7al\u0131\u015F\u0131yor)\s*.{3,}|(?:\S+\s+kullanma\s+\u00E7\u00FCnk\u00FC)\s+.{5,})/i;
-var ARCH_RE = /(?:(?:the\s+architecture\s+is)\s+.{5,}|(?:we\s+structured\s+it\s+as)\s+.{5,}|(?:the\s+pattern\s+we\s+use\s+is)\s+.{5,}|(?:built\s+on\s+top\s+of)\s+.{5,}|(?:the\s+design\s+is)\s+.{5,}|(?:using\s+\S+\s+(?:pattern|approach|architecture))\s+.{3,}|(?:the\s+(?:system|service|module|component)\s+(?:is structured|is designed|follows))\s+.{5,}|(?:mimari(?:si|miz)?\s+(?:\u015F\u00F6yle|b\u00F6yle|olarak))\s*.{5,}|(?:yap\u0131(?:s\u0131|m\u0131z)?\s+(?:\u015F\u00F6yle|b\u00F6yle|olarak))\s*.{5,}|(?:tasar\u0131m(?:\u0131|\u0131m\u0131z)?\s+(?:\u015F\u00F6yle|b\u00F6yle|olarak))\s*.{5,}|(?:bunun\s+\u00FCzerine\s+kurduk)\s*.{5,}|(?:yakla\u015F\u0131m\s+olarak)\s+.{5,})/i;
-var WORKFLOW_RE = /(?:(?:the\s+workflow\s+is)\s*(?::)?\s+.{5,}|(?:the\s+process\s+is)\s*(?::)?\s+.{5,}|(?:first\s+\S+\s+then)\s+.{5,}|(?:deploy\s+with)\s+.{5,}|(?:run\s+\S+\s+before)\s+.{5,}|(?:the\s+pipeline\s+is)\s*(?::)?\s+.{5,}|(?:the\s+(?:build|release|test|ci)\s+(?:process|pipeline|flow)\s+(?:is|goes|works))\s+.{5,}|(?:step\s+\d+\s*(?::|is|,))\s+.{5,}|(?:i\u015F\s*ak\u0131\u015F\u0131(?:m\u0131z)?\s*(?::|\u015F\u00F6yle|b\u00F6yle))\s*.{5,}|(?:s\u00FCre\u00E7\s*(?::|\u015F\u00F6yle|b\u00F6yle))\s*.{5,}|(?:\u00F6nce\s+\S+\s+sonra)\s+.{5,}|(?:deploy\s+i\u00E7in)\s+.{5,}|(?:s\u0131ras\u0131yla)\s+.{5,})/i;
-var FILE_CONV_RE = /(?:(?:files?\s+go\s+in)\s+.{5,}|(?:naming\s+convention\s+(?:is|for))\s+.{5,}|(?:put\s+\S+\s+in\s+(?:the\s+)?\S+\s+directory)\s*.{3,}|(?:file\s+structure\s+(?:is|looks))\s+.{5,}|(?:organized\s+as)\s+.{5,}|(?:(?:directory|folder)\s+(?:structure|layout|convention)\s+(?:is|for))\s+.{5,}|(?:dosyalar\s+\S+.?[ea]\s+konur)\s*.{3,}|(?:isimlendirme\s+kural\u0131)\s*.{5,}|(?:dosya\s+yap\u0131s\u0131)\s*.{5,}|(?:d\u00FCzen\s+olarak)\s+.{5,})/i;
-var CORRECTION_RE = /(?:(?:not\s+.{3,30}(?:,\s*|\s+but\s+)(?:it.?s|actually)\s+.{3,30})|(?:(?:wrong|incorrect)\s+.{0,20}(?:should be|is actually)\s+.{3,30})|(?:changed?\s+(?:from|my)\s+.{3,30}\s+to\s+.{3,30})|(?:(?:yanl\u0131\u015F|hatal\u0131)\s+.{3,30}(?:asl\u0131nda|art\u0131k|olarak)\s+.{3,30})|(?:(?:de\u011Fil)\s+.{3,30}(?:art\u0131k|\u015Fimdi)\s+.{3,30}))/i;
-var INFRA_RE = /(?:(?:(?:server|host|ip|vps|ssh)\s+.{0,30}(?:\d{1,3}\.){3}\d{1,3})|(?:ssh\s+[-\w]+@[\w.-]+)|(?:(?:version|s\u00FCr\u00FCm)\s+.{0,10}v?\d+\.\d+)|(?:port\s+\d{2,5}))/i;
-var CONTENT_RE = /(?:(?:(?:blog|article)\s+.{0,30}(?:published|approved|rejected|haz\u0131r|onayland\u0131))|(?:(?:editorial|content)\s+decision\s*:\s+.{5,})|(?:(?:do not|never|asla)\s+(?:write|post|publish|mention)\s+.{5,})|(?:(?:review|feedback)\s*:\s+.{5,}))/i;
-var IMPLICIT_DECISION_RE = /(?:(?:let.?s\s+(?:go\s+with|use|try|pick|choose|stick with)\s+.{3,80})|(?:going\s+to\s+use\s+.{3,80})|(?:plan\s+is\s+to\s+.{3,80})|(?:(?:I|we).?(?:ll|will)\s+(?:go with|use|try|pick)\s+.{3,80})|(?:(?:better|best)\s+to\s+(?:use|go with|try)\s+.{3,80})|(?:(?:yapaca\u011F\u0131z|kullanal\u0131m|ge\u00E7elim|deneyelim|se\u00E7elim)\s+.{3,80})|(?:(?:bununla|bunu|\u015Funu)\s+(?:gidelim|deneyelim|kullanal\u0131m)\s*.{0,80})|(?:(?:en iyisi|daha iyi)\s+.{3,80}))/i;
-var REASON_RE = /(?:(?:because\s+.{10,200})|(?:since\s+.{10,200})|(?:the\s+reason\s+(?:is|was|being)\s+.{10,200})|(?:due\s+to\s+.{10,200})|(?:this\s+is\s+(?:because|since|due to)\s+.{10,200})|(?:\u00E7\u00FCnk\u00FC\s+.{10,200})|(?:(?:nedeni|sebebi|sebebiyle)\s+.{10,200})|(?:(?:bunun\s+nedeni|bunun\s+sebebi)\s+.{10,200}))/i;
-var BLOCKER_RE = /(?:(?:blocked\s+by\s+.{5,150})|(?:waiting\s+for\s+.{5,150})|(?:can.?t\s+proceed\s+.{5,150})|(?:stuck\s+on\s+.{5,150})|(?:(?:depends|dependent)\s+on\s+.{5,150})|(?:need\s+to\s+(?:wait|resolve|fix)\s+.{5,150})|(?:(?:bekliyor|tak\u0131ld\u0131k|t\u0131kand\u0131k)\s+.{5,150})|(?:(?:buna\s+ba\u011Fl\u0131|bundan\s+\u00F6nce)\s+.{5,150})|(?:(?:\u00E7\u00F6zmemiz|d\u00FCzeltmemiz)\s+(?:laz\u0131m|gerek)\s*.{0,150}))/i;
 var SUMMARY_MARKERS = [
   "# Session Summary",
   "## Decisions Made",
@@ -1724,169 +2039,6 @@ function summaryFilter(text) {
     }
   }
   return false;
-}
-var PREFIX_RE = /^\[([^\]]{2,30})\]/;
-var PREFIX_MAP = {
-  decision: "decision",
-  "error fix": "error_fix",
-  error: "error_fix",
-  gotcha: "learning",
-  learning: "learning",
-  preference: "preference",
-  progress: "observation",
-  observation: "observation",
-  architecture: "knowledge",
-  pattern: "knowledge",
-  reference: "knowledge",
-  review: "knowledge",
-  note: "knowledge",
-  handoff: "session_summary",
-  audit: "knowledge",
-  test: "knowledge"
-};
-function classifyByPrefix(content) {
-  if (!content)
-    return null;
-  const m = content.trim().match(PREFIX_RE);
-  if (!m)
-    return null;
-  const tag = m[1].trim().toLowerCase();
-  for (const [key, typ] of Object.entries(PREFIX_MAP)) {
-    if (tag.includes(key))
-      return { type: typ, confidence: 1 };
-  }
-  return null;
-}
-function scoreExtraction(text, category) {
-  let score = 0;
-  const tl = text.toLowerCase();
-  const hasAny = (words) => words.some((w) => tl.includes(w));
-  switch (category) {
-    case "decision":
-      if (hasAny(["instead of", "over", "rather than", "because", "tradeoff", "yerine", "\xE7\xFCnk\xFC", "sebebiyle", "nedeniyle"]))
-        score += 2;
-      if (hasAny(["chose", "decided", "selected", "opted", "karar", "se\xE7tik", "tercih", "gidelim"]))
-        score += 1;
-      break;
-    case "error": {
-      const hasProblem = hasAny(["error", "bug", "crash", "fail", "broke", "hata", "sorun", "\xE7\xF6kt\xFC", "bozuldu"]);
-      const hasResolution = hasAny(["fixed", "resolved", "solved", "workaround", "caused by", "root cause", "d\xFCzelttik", "\xE7\xF6zd\xFCk", "giderdik", "sebebi", "nedeni"]);
-      if (hasProblem && hasResolution)
-        score += 3;
-      break;
-    }
-    case "learning":
-      if (hasAny(["turns out", "gotcha", "pitfall", "caveat", "important to note", "me\u011Fer", "me\u011Ferse", "anla\u015F\u0131lan", "dikkat", "\xF6nemli"]))
-        score += 2;
-      if (hasAny(["because", "so that", "\xE7\xFCnk\xFC", "dolay\u0131"]))
-        score += 1;
-      break;
-    case "preference":
-      if (hasAny(["always", "never", "prefer", "convention", "her zaman", "asla", "hi\xE7bir zaman", "tercih"]))
-        score += 1;
-      if (hasAny(["user", "[user]", "kullan\u0131c\u0131"]))
-        score += 2;
-      break;
-    case "tool_pref":
-      if (hasAny(["always", "never", "prefer", "better", "works better", "hep", "asla", "tercih", "daha iyi"]))
-        score += 2;
-      if (hasAny(["because", "instead of", "over", "\xE7\xFCnk\xFC", "yerine"]))
-        score += 1;
-      break;
-    case "arch":
-    case "architecture":
-      if (hasAny(["architecture", "pattern", "design", "structure", "layer", "mimari", "tasar\u0131m", "yap\u0131", "katman"]))
-        score += 1;
-      if (hasAny(["because", "so that", "enables", "\xE7\xFCnk\xFC", "sa\u011Flar"]))
-        score += 1;
-      break;
-    case "workflow":
-      if (hasAny(["first", "then", "before", "after", "step", "pipeline", "\xF6nce", "sonra", "ad\u0131m", "s\u0131ras\u0131yla"]))
-        score += 2;
-      break;
-    case "file_conv":
-    case "file_convention":
-      if (hasAny(["directory", "folder", "path", "naming", "convention", "dizin", "klas\xF6r", "dosya", "isimlendirme"]))
-        score += 2;
-      break;
-    case "correction":
-      if (hasAny(["not", "actually", "wrong", "incorrect", "should be", "de\u011Fil", "yanl\u0131\u015F", "hatal\u0131", "asl\u0131nda"]))
-        score += 2;
-      if (hasAny(["changed", "updated", "renamed", "de\u011Fi\u015Ftirdik"]))
-        score += 1;
-      break;
-    case "infra":
-    case "infrastructure":
-      if (/(?:\d{1,3}\.){3}\d{1,3}/.test(text))
-        score += 2;
-      if (/port\s+\d{2,5}/.test(tl))
-        score += 1;
-      if (/v?\d+\.\d+/.test(text))
-        score += 1;
-      if (hasAny(["trying", "test", "debug", "attempt"]))
-        score -= 2;
-      break;
-    case "content":
-      if (hasAny(["approved", "published", "onayland\u0131", "yay\u0131nland\u0131"]))
-        score += 2;
-      if (hasAny(["never", "always", "asla", "her zaman"]))
-        score += 1;
-      break;
-  }
-  if (text.length < 40)
-    score -= 1;
-  if (/[/\\][\w.-]+\.\w+/.test(text))
-    score += 1;
-  if (/v?\d+\.\d+/.test(text))
-    score += 1;
-  if (/(?:npm|pip|brew|cargo|go|docker|git|kubectl|yarn|bun)\s/.test(tl))
-    score += 1;
-  return score;
-}
-var PATTERN_TABLE = [
-  [DECISION_RE, "decision", 8],
-  [IMPLICIT_DECISION_RE, "implicit_decision", 7],
-  [ERROR_RE, "error", 8],
-  [LEARNING_RE, "learning", 7],
-  [PREFERENCE_RE, "preference", 9],
-  [TOOL_PREF_RE, "tool_pref", 7],
-  [ARCH_RE, "architecture", 7],
-  [WORKFLOW_RE, "workflow", 6],
-  [CORRECTION_RE, "correction", 8],
-  [REASON_RE, "reasoning", 6],
-  [BLOCKER_RE, "blocker", 8],
-  [FILE_CONV_RE, "file_convention", 6],
-  [INFRA_RE, "infrastructure", 5],
-  [CONTENT_RE, "content", 6]
-];
-function extractPatterns(text, maxLen = 500) {
-  if (!text || text.length < 20)
-    return [];
-  if (summaryFilter(text.slice(0, 2000)))
-    return [];
-  const prefixResult = classifyByPrefix(text);
-  if (prefixResult) {
-    return [{ content: text.slice(0, 300), category: prefixResult.type, score: 9 }];
-  }
-  const matches = [];
-  const seen = new Set;
-  for (const [regex, category, baseScore] of PATTERN_TABLE) {
-    const flags = regex.flags.includes("g") ? regex.flags : regex.flags + "g";
-    const globalRegex = new RegExp(regex.source, flags);
-    let m;
-    while ((m = globalRegex.exec(text)) !== null) {
-      const matchText = m[0].trim();
-      const boundedText = matchText.length > maxLen ? matchText.slice(0, maxLen).trim() : matchText;
-      if (boundedText.length < 15)
-        continue;
-      const key = boundedText.slice(0, 80);
-      if (seen.has(key))
-        continue;
-      seen.add(key);
-      matches.push({ content: boundedText, category, score: baseScore });
-    }
-  }
-  return matches;
 }
 var MACRO_VERB_RE = /^[ \t]*\[M#([a-zA-Z_][a-zA-Z0-9_-]{0,31})(?::([123]))?\]\s+([^\n]{4,400})/;
 var MACRO_TYPE_ALIASES = {
@@ -1952,473 +2104,24 @@ function extractMacroVerbs(messages, maxCount = 20) {
 function dedup(items, maxCount = 5) {
   const seen = new Set;
   const result = [];
-  for (const item of items) {
+  for (const item of [...items].reverse()) {
     const short = item.slice(0, 80);
     if (!seen.has(short) && result.length < maxCount) {
-      result.push(item);
+      result.unshift(item);
       seen.add(short);
     }
   }
   return result;
 }
 
-// src/lib/state.ts
-import { renameSync, existsSync as existsSync4, mkdirSync as mkdirSync3 } from "fs";
-import { join as join6, dirname } from "path";
-import { randomUUID } from "crypto";
-var MAX_ACTIVE_FILES = 20;
-var MAX_MODIFIED_FILES = 15;
-var MAX_SEARCH_PATTERNS = 10;
-var FEEDBACK_MAX_LINES = 5000;
-var FEEDBACK_TRIM_TO = 2500;
-async function atomicWrite(filePath, content) {
-  const dir = dirname(filePath);
-  if (!existsSync4(dir)) {
-    mkdirSync3(dir, { recursive: true });
-  }
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
-  await Bun.write(tmpPath, content);
-  renameSync(tmpPath, filePath);
-}
-async function atomicWriteJSON(filePath, data) {
-  await atomicWrite(filePath, JSON.stringify(data, null, 2) + `
-`);
-}
-function createWorkingMemory(sessionId) {
-  return {
-    active_files: [],
-    modified_files: [],
-    search_patterns: [],
-    session_id: sessionId,
-    updated_at: Date.now()
-  };
-}
-function createSessionState(project, cwd, setupContext) {
-  return {
-    startTime: Date.now(),
-    project,
-    cwd,
-    setupContext,
-    callCount: 0,
-    lastCheckpoint: Date.now()
-  };
-}
-function addActiveFile(memory, filePath) {
-  const filtered = memory.active_files.filter((f) => f !== filePath);
-  filtered.unshift(filePath);
-  return {
-    ...memory,
-    active_files: filtered.slice(0, MAX_ACTIVE_FILES),
-    updated_at: Date.now()
-  };
-}
-function addModifiedFile(memory, filePath) {
-  const filtered = memory.modified_files.filter((f) => f !== filePath);
-  filtered.unshift(filePath);
-  return {
-    ...memory,
-    modified_files: filtered.slice(0, MAX_MODIFIED_FILES),
-    updated_at: Date.now()
-  };
-}
-function addSearchPattern(memory, pattern) {
-  const filtered = memory.search_patterns.filter((p) => p !== pattern);
-  filtered.unshift(pattern);
-  return {
-    ...memory,
-    search_patterns: filtered.slice(0, MAX_SEARCH_PATTERNS),
-    updated_at: Date.now()
-  };
-}
-async function loadWorkingMemory(stagingDir) {
-  const filePath = join6(stagingDir, "working-memory.json");
-  if (!existsSync4(filePath))
-    return null;
-  try {
-    const file = Bun.file(filePath);
-    const text = await file.text();
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-async function saveWorkingMemory(stagingDir, memory) {
-  const filePath = join6(stagingDir, "working-memory.json");
-  await atomicWriteJSON(filePath, memory);
-}
-async function appendFeedback(stagingDir, entry) {
-  const filePath = join6(stagingDir, "feedback.jsonl");
-  if (!existsSync4(stagingDir)) {
-    mkdirSync3(stagingDir, { recursive: true });
-  }
-  const line = JSON.stringify(entry) + `
-`;
-  const file = Bun.file(filePath);
-  let existing = "";
-  if (existsSync4(filePath)) {
-    existing = await file.text();
-  }
-  const combined = existing + line;
-  const lines = combined.split(`
-`).filter((l) => l.trim().length > 0);
-  if (lines.length > FEEDBACK_MAX_LINES) {
-    const trimmed = lines.slice(-FEEDBACK_TRIM_TO);
-    await atomicWrite(filePath, trimmed.join(`
-`) + `
-`);
-  } else {
-    await Bun.write(filePath, line, { create: true, append: true });
-  }
-}
-
-// src/hooks/post-tool.ts
-var CHECKPOINT_CALL_INTERVAL = 15;
-var CHECKPOINT_TIME_INTERVAL = 600000;
-function getB12Base() {
-  return process.env.B12_DATA_DIR || join7(homedir6(), ".B12");
-}
-function projectRelativePath(filePath, cwd) {
-  if (!filePath)
-    return "";
-  if (!isAbsolute(filePath))
-    return filePath;
-  const rel = relative(cwd, filePath);
-  if (!rel || rel.startsWith("..") || isAbsolute(rel))
-    return filePath;
-  return rel;
-}
-async function postTool(input, output, deps) {
-  const { db, project, cwd, sessionId, sessionState, workingMemory } = deps;
-  const toolName = input.tool;
-  const result = { sessionState, workingMemory, surfaced: undefined };
-  if (toolName === "B12_memory_store" || toolName === "mcp__B12__memory_store" || toolName === "B12_memory_search" || toolName === "mcp__B12__memory_search" || toolName === "B12_memory_update" || toolName === "mcp__B12__memory_update") {
-    return result;
-  }
-  let entity = "";
-  let entityType = "file";
-  if (toolName === "read" || toolName === "edit" || toolName === "write") {
-    const fp = input.args.filePath || output.args.filePath || "";
-    if (fp) {
-      entity = projectRelativePath(fp, cwd);
-      if (toolName === "edit" || toolName === "write") {
-        entityType = "modified";
-      }
-    }
-  } else if (toolName === "glob" || toolName === "grep") {
-    const pattern = input.args.pattern || "";
-    if (pattern) {
-      entity = pattern.slice(0, 80);
-      entityType = "search";
-    }
-  }
-  if (entity) {
-    if (entityType === "modified") {
-      result.workingMemory = addModifiedFile(result.workingMemory, entity);
-      result.workingMemory = addActiveFile(result.workingMemory, entity);
-    } else if (entityType === "file") {
-      result.workingMemory = addActiveFile(result.workingMemory, entity);
-    } else if (entityType === "search") {
-      result.workingMemory = addSearchPattern(result.workingMemory, entity);
-    }
-    const stagingDir = deps.stagingDir || join7(getB12Base(), "memory-staging");
-    await saveWorkingMemory(stagingDir, result.workingMemory);
-  }
-  if (toolName === "read" || toolName === "edit") {
-    const filePath = input.args.filePath || output.args.filePath || "";
-    if (filePath) {
-      const memResults = db.search({
-        query: basename2(filePath),
-        tags: [`proj:${project}`],
-        limit: 3
-      });
-      if (memResults.length > 0) {
-        result.surfaced = memResults.map((m) => m.display).join(`
-`);
-      }
-    }
-  }
-  if (toolName === "bash") {
-    const cmdOutput = output.result || "";
-    const errorIndicators = [
-      "error",
-      "failed",
-      "exception",
-      "traceback",
-      "errno",
-      "permission denied",
-      "not found",
-      "command not found",
-      "hata",
-      "ba\u015Far\u0131s\u0131z"
-    ];
-    const hasError = errorIndicators.some((ind) => cmdOutput.toLowerCase().includes(ind));
-    if (hasError) {
-      const errorMemories = db.search({
-        query: cmdOutput.slice(0, 200),
-        mode: "hybrid",
-        tags: [`proj:${project}`],
-        limit: 3
-      });
-      if (errorMemories.length > 0) {
-        const surfaceText = errorMemories.map((m) => m.display).join(`
-`);
-        result.surfaced = result.surfaced ? `${result.surfaced}
-
-## Related Error Memories
-${surfaceText}` : `## Related Error Memories
-${surfaceText}`;
-      }
-    }
-  }
-  result.sessionState = {
-    ...result.sessionState,
-    callCount: result.sessionState.callCount + 1
-  };
-  const elapsed = Date.now() - result.sessionState.lastCheckpoint;
-  if (result.sessionState.callCount % CHECKPOINT_CALL_INTERVAL === 0 || elapsed >= CHECKPOINT_TIME_INTERVAL) {
-    await runCheckpoint(input, output, db, project);
-    result.sessionState = {
-      ...result.sessionState,
-      lastCheckpoint: Date.now()
-    };
-  }
-  try {
-    const stagingDir = deps.stagingDir || join7(getB12Base(), "memory-staging");
-    await appendFeedback(stagingDir, {
-      timestamp: Math.floor(Date.now() / 1000),
-      session_id: sessionId,
-      type: "tool_usage",
-      data: { tool: toolName, entity, entityType }
-    });
-  } catch {}
-  return result;
-}
-async function runCheckpoint(input, output, db, project) {
-  const parts = [];
-  const inputContent = [
-    typeof input.args.content === "string" ? input.args.content : "",
-    typeof input.args.command === "string" ? input.args.command : "",
-    typeof input.args.filePath === "string" ? input.args.filePath : "",
-    typeof input.args.pattern === "string" ? input.args.pattern : ""
-  ].filter(Boolean).join(`
-`);
-  const outputContent = typeof output.result === "string" ? output.result : "";
-  const scanText = (inputContent + `
-` + outputContent).slice(0, 4000);
-  if (scanText.length < 20)
-    return;
-  if (summaryFilter(scanText.slice(0, 2000)))
-    return;
-  const extractions = extractPatterns(scanText);
-  if (extractions.length === 0)
-    return;
-  const scored = extractions.filter((e) => e.score >= 6).slice(0, 5);
-  if (scored.length === 0)
-    return;
-  for (const item of scored) {
-    try {
-      const content = `[${item.category}] ${item.content.slice(0, 300)}`;
-      const tags = `proj:${project},checkpoint,${item.category}`;
-      const meta = {
-        type: item.category,
-        source: "checkpoint",
-        importance_score: 0.7,
-        project
-      };
-      db.store({
-        content,
-        tags,
-        memory_type: item.category,
-        metadata: meta
-      });
-    } catch {}
-  }
-}
-
-// src/hooks/pre-compact.ts
-import { join as join8 } from "path";
-import { mkdirSync as mkdirSync4, writeFileSync, readdirSync as readdirSync2, statSync as statSync2, unlinkSync, renameSync as renameSync2 } from "fs";
-import { homedir as homedir7 } from "os";
-var CHAR_BUDGET2 = 8000;
-function getB12Base2() {
-  return process.env.B12_DATA_DIR || join8(homedir7(), ".B12");
-}
-var PRIORITY_WEIGHTS = {
-  decision: 10,
-  preference: 10,
-  error_fix: 9,
-  error: 9,
-  correction: 9,
-  blocker: 9,
-  learning: 8,
-  tool_pref: 8,
-  implicit_decision: 7,
-  architecture: 7,
-  knowledge: 7,
-  workflow: 6,
-  file_convention: 6,
-  reasoning: 6,
-  content: 6,
-  observation: 5,
-  infrastructure: 5,
-  session_summary: 1
-};
-async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles = []) {
-  const stagingDir = join8(getB12Base2(), "memory-staging");
-  mkdirSync4(stagingDir, { recursive: true });
-  const scoredItems = [];
-  const userMessages = [];
-  const filesModified = new Set;
-  for (const file of modifiedFiles) {
-    if (file && file.trim())
-      filesModified.add(file.trim());
-  }
-  for (const msg of messages) {
-    if (msg.role === "user") {
-      const text = msg.content.trim();
-      if (text)
-        userMessages.push(text.slice(0, 300));
-    } else if (msg.role === "assistant") {
-      const text = msg.content.trim();
-      if (!text || text.length < 100)
-        continue;
-      const snippet = text.slice(0, 400);
-      if (summaryFilter(text.slice(0, 2000)))
-        continue;
-      const extractions = extractPatterns(snippet);
-      for (const ext of extractions) {
-        const priority = Math.max(ext.score, PRIORITY_WEIGHTS[ext.category] ?? 2);
-        scoredItems.push({ priority, category: ext.category, text: ext.content.slice(0, 200) });
-      }
-    }
-  }
-  scoredItems.sort((a, b) => b.priority - a.priority);
-  const seen = new Set;
-  const uniqueItems = [];
-  for (const item of scoredItems) {
-    const key = item.text.slice(0, 80);
-    if (!seen.has(key)) {
-      uniqueItems.push(item);
-      seen.add(key);
-    }
-  }
-  const lines = [];
-  lines.push(`Project: ${project}`);
-  lines.push(`Session: ${sessionId.slice(0, 12)}`);
-  lines.push(`User messages: ${userMessages.length}`);
-  lines.push("");
-  lines.push("USER REQUESTS:");
-  for (const msg of userMessages.slice(-10)) {
-    lines.push(`  - ${msg.slice(0, 200)}`);
-  }
-  lines.push("");
-  let charUsed = lines.join(`
-`).length;
-  lines.push("RECENT WORK:");
-  for (const item of uniqueItems) {
-    const entry = `  [${item.category}] ${item.text.slice(0, 300)}`;
-    if (charUsed + entry.length > CHAR_BUDGET2)
-      break;
-    lines.push(entry);
-    charUsed += entry.length;
-  }
-  lines.push("");
-  if (filesModified.size > 0) {
-    lines.push("FILES MODIFIED:");
-    for (const f of [...filesModified].sort().slice(0, 20)) {
-      lines.push(`  - ${f}`);
-    }
-  }
-  const summary = lines.join(`
-`);
-  const stageFile = join8(stagingDir, `precompact-${sessionId}.txt`);
-  const tmpFile = stageFile + ".tmp";
-  writeFileSync(tmpFile, summary, "utf-8");
-  try {
-    unlinkSync(stageFile);
-  } catch {}
-  try {
-    renameSync2(tmpFile, stageFile);
-  } catch {
-    writeFileSync(stageFile, summary, "utf-8");
-  }
-  const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30).slice(0, 5);
-  if (highValue.length > 0) {
-    await storeHighValue(highValue, project, cwd, db);
-  }
-  cleanupOldStaging(stagingDir);
-  return summary;
-}
-async function storeHighValue(items, project, cwd, db) {
-  const texts = items.map((item) => `[${item.category}] ${item.text}`);
-  let embeddings = null;
-  try {
-    embeddings = await encodeBatch(texts);
-  } catch {}
-  for (let i = 0;i < items.length; i++) {
-    const item = items[i];
-    const prefixed = texts[i];
-    try {
-      const stored = db.store({
-        content: prefixed,
-        tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
-        memory_type: item.category,
-        embedding: embeddings?.[i] ?? null,
-        metadata: {
-          project,
-          type: item.category,
-          importance_score: 1.5,
-          source: "precompact",
-          extraction_method: "precompact_plugin"
-        }
-      });
-      if (embeddings?.[i])
-        db.storeEmbedding(stored.id, embeddings[i]);
-    } catch {}
-  }
-}
-function cleanupOldStaging(stagingDir) {
-  try {
-    const files = readdirSync2(stagingDir).filter((f) => f.startsWith("precompact-") && f.endsWith(".txt")).map((f) => ({ name: f, path: join8(stagingDir, f), mtime: statSync2(join8(stagingDir, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
-    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
-    for (const file of files) {
-      if (file.mtime < twoHoursAgo) {
-        try {
-          unlinkSync(file.path);
-        } catch {}
-      }
-    }
-  } catch {}
-}
-
 // src/hooks/session-end.ts
-import { join as join9, basename as basename3, dirname as dirname2 } from "path";
-import { randomUUID as randomUUID2 } from "crypto";
-import { existsSync as existsSync6, mkdirSync as mkdirSync5, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, renameSync as renameSync3 } from "fs";
-import { homedir as homedir8 } from "os";
 function getB12Base3() {
-  return process.env.B12_DATA_DIR || join9(homedir8(), ".B12");
+  return process.env.B12_DATA_DIR || join10(homedir8(), ".B12");
 }
-var FILE_TOKEN_RE = /(?:^|\s)(\.{0,2}\/[\w./-]+\.\w{1,10}|[\w./-]+\/[\w./-]+\.\w{1,10}|[\w.-]+\.(?:py|ts|tsx|js|jsx|json|md|toml|yaml|yml|sql|html|css|scss|sh|zsh|bash|txt))(?:\s|$)/g;
-function extractModifiedFileTokens(text) {
-  const out = [];
-  let match;
-  FILE_TOKEN_RE.lastIndex = 0;
-  while ((match = FILE_TOKEN_RE.exec(text)) !== null) {
-    const token = match[1].trim();
-    if (/^\d+(?:\.\d+)+$/.test(token))
-      continue;
-    if (/^[\w.-]+\.(?:com|org|net|io|ai|dev)$/i.test(token))
-      continue;
-    out.push(token);
-  }
-  return out;
-}
-async function sessionEnd(messages, sessionId, project, cwd, db) {
-  if (!messages.some((msg) => msg.content.trim()))
+async function sessionEnd(messages, sessionId, project, cwd, db, modifiedFiles = [], isSubagent = false) {
+  if (!messages.some((msg) => msg.content.trim()) || sessionForgotten(db.path, sessionId))
     return;
-  const summaryDir = join9(getB12Base3(), "memory-summaries");
-  mkdirSync5(summaryDir, { recursive: true });
+  const summaryDir = join10(getB12Base3(), "memory-summaries");
   const decisions = [];
   const errors = [];
   const learnings = [];
@@ -2427,14 +2130,12 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   const workflows = [];
   const fileConventions = [];
   const corrections = [];
-  const infrastructure = [];
-  const contentItems = [];
   const extractedItems = [];
   const userRequests = [];
-  const filesModified = [];
+  const replies = [];
   for (const msg of messages) {
     if (msg.role === "user") {
-      const text2 = msg.content.trim();
+      const text2 = scrubSecrets(msg.content.trim());
       if (text2 && text2.length > 5) {
         userRequests.push(text2.slice(0, 300));
       }
@@ -2447,57 +2148,44 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
       continue;
     if (summaryFilter(text.slice(0, 2000)))
       continue;
-    const extractions = extractPatterns(text);
-    for (const ext of extractions) {
-      const categoryMap = {
-        implicit_decision: "decision",
-        error_fix: "error",
-        tool_pref: "preference"
-      };
-      const category = categoryMap[ext.category] || ext.category;
-      const score = Math.max(ext.score, scoreExtraction(ext.content, category));
-      if (score < 2)
-        continue;
-      extractedItems.push({ content: ext.content.slice(0, 300), category, score });
-      switch (category) {
+    replies.push(text);
+  }
+  for (const statements of await extractStatements(replies)) {
+    for (const ext of statements) {
+      extractedItems.push(ext);
+      switch (ext.category) {
         case "decision":
-          decisions.push(ext.content.slice(0, 300));
+          decisions.push(ext.content);
           break;
         case "error":
-          errors.push(ext.content.slice(0, 300));
+          errors.push(ext.content);
           break;
         case "learning":
-          learnings.push(ext.content.slice(0, 300));
+          learnings.push(ext.content);
           break;
         case "preference":
-        case "tool_pref":
-          preferences.push(ext.content.slice(0, 300));
+          preferences.push(ext.content);
           break;
         case "architecture":
-          architecture.push(ext.content.slice(0, 300));
+          architecture.push(ext.content);
           break;
         case "workflow":
-          workflows.push(ext.content.slice(0, 300));
+          workflows.push(ext.content);
           break;
         case "file_convention":
-          fileConventions.push(ext.content.slice(0, 300));
+          fileConventions.push(ext.content);
           break;
         case "correction":
-          corrections.push(ext.content.slice(0, 300));
-          break;
-        case "infrastructure":
-          infrastructure.push(ext.content.slice(0, 300));
-          break;
-        case "content":
-          contentItems.push(ext.content.slice(0, 300));
+          corrections.push(ext.content);
           break;
       }
     }
-    filesModified.push(...extractModifiedFileTokens(text));
   }
+  if (sessionForgotten(db.path, sessionId))
+    return;
   const summaryLines = [];
   summaryLines.push(`# Session Summary (${new Date().toISOString().slice(0, 10)})`);
-  summaryLines.push(`Project: ${project} | Session: ${sessionId.slice(0, 12)}`);
+  summaryLines.push(`Project: ${project} | Session: ${sessionId}`);
   summaryLines.push("");
   if (decisions.length > 0) {
     summaryLines.push("## Decisions Made");
@@ -2553,113 +2241,76 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
       summaryLines.push(`- ${r}`);
     summaryLines.push("");
   }
-  if (filesModified.length > 0) {
-    const unique = [...new Set(filesModified)].sort().slice(0, 30);
+  if (modifiedFiles.length > 0) {
     summaryLines.push("## Files Modified");
-    for (const f of unique)
+    for (const f of [...modifiedFiles].sort())
       summaryLines.push(`- ${f}`);
     summaryLines.push("");
   }
   const summary = summaryLines.join(`
 `);
-  const projectSummaryFile = join9(summaryDir, `${project}-latest.md`);
-  atomicWrite2(projectSummaryFile, summary);
-  const globalSummaryFile = join9(summaryDir, "global-latest.md");
-  atomicWrite2(globalSummaryFile, summary.slice(0, 2000));
-  const handoffFile = join9(summaryDir, `${project}-handoff.md`);
-  atomicWrite2(handoffFile, summary);
-  const allItems = [
-    ...decisions.map((d) => ({ content: d, category: "decision", score: 8 })),
-    ...errors.map((e) => ({ content: e, category: "error", score: 8 })),
-    ...learnings.map((l) => ({ content: l, category: "learning", score: 7 })),
-    ...preferences.map((p) => ({ content: p, category: "preference", score: 9 })),
-    ...architecture.map((a) => ({ content: a, category: "architecture", score: 7 })),
-    ...workflows.map((w) => ({ content: w, category: "workflow", score: 6 })),
-    ...fileConventions.map((f) => ({ content: f, category: "file_convention", score: 6 })),
-    ...corrections.map((c) => ({ content: c, category: "correction", score: 8 })),
-    ...infrastructure.map((i) => ({ content: i, category: "infrastructure", score: 5 })),
-    ...contentItems.map((c) => ({ content: c, category: "content", score: 6 })),
-    ...extractedItems.filter((item) => ![
-      "decision",
-      "error",
-      "learning",
-      "preference",
-      "architecture",
-      "workflow",
-      "file_convention",
-      "correction",
-      "infrastructure",
-      "content"
-    ].includes(item.category))
-  ];
-  allItems.sort((a, b) => b.score - a.score);
-  const topItems = allItems.filter((item) => item.score >= 6).slice(0, 20);
-  let embeddings = null;
-  if (topItems.length > 0) {
-    const texts = topItems.map((item) => `[${item.category}] ${item.content}`);
-    try {
-      embeddings = await encodeBatch(texts);
-    } catch {}
+  if (!isSubagent) {
+    const projectSummaryFile = join10(summaryDir, `${project}-latest.md`);
+    atomicWrite2(projectSummaryFile, summary);
+    const globalSummaryFile = join10(summaryDir, "global-latest.md");
+    atomicWrite2(globalSummaryFile, summary.length > 2000 ? summary.slice(0, summary.lastIndexOf(`
+`, 2000)) : summary);
+    const handoffFile = join10(summaryDir, `${project}-handoff.md`);
+    atomicWrite2(handoffFile, summary);
   }
-  for (let i = 0;i < topItems.length; i++) {
-    const item = topItems[i];
-    const prefixed = `[${item.category}] ${item.content}`;
-    try {
-      const stored = db.store({
-        content: prefixed,
-        tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
-        memory_type: item.category,
-        embedding: embeddings?.[i] ?? null,
-        metadata: {
-          type: item.category,
-          source: "session_end",
-          importance_score: item.score >= 8 ? 1.5 : 1,
-          project,
-          session_id: sessionId.slice(0, 12),
-          extraction_method: "session_end_plugin"
-        }
-      });
-      if (embeddings?.[i])
-        db.storeEmbedding(stored.id, embeddings[i]);
-    } catch {}
-  }
+  const topItems = extractedItems.filter((item) => item.score >= 6).reverse().sort((a, b) => b.score - a.score);
+  storeCaptures(db, sessionId, topItems.map((item) => ({
+    text: item.content,
+    row: {
+      content: `[${item.category}] ${item.content}`,
+      tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
+      memory_type: item.category,
+      metadata: {
+        type: item.category,
+        source: "session_end",
+        importance_score: item.score >= 8 ? 1.5 : 1,
+        project,
+        session_id: sessionId,
+        extraction_method: "session_end_plugin",
+        whole: true
+      }
+    }
+  })), 20);
   const macroFlag = (process.env.B12_OPENCODE_MACRO_INGEST || "false").toLowerCase();
   if (["1", "true", "yes"].includes(macroFlag)) {
-    const macros = extractMacroVerbs(messages);
-    for (const mv of macros) {
-      try {
-        db.store({
-          content: mv.content,
-          tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
-          memory_type: mv.type,
-          metadata: {
-            type: mv.type,
-            source: "session_end",
-            importance_score: mv.importance,
-            project,
-            session_id: sessionId.slice(0, 12),
-            extraction_method: "macro_verbs",
-            source_role: mv.source
-          }
-        });
-      } catch {}
-    }
+    storeCaptures(db, sessionId, extractMacroVerbs(messages).map((mv) => ({
+      text: mv.content,
+      row: {
+        content: mv.content,
+        tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
+        memory_type: mv.type,
+        metadata: {
+          type: mv.type,
+          source: "session_end",
+          importance_score: mv.importance,
+          project,
+          session_id: sessionId,
+          extraction_method: "macro_verbs",
+          source_role: mv.source
+        }
+      }
+    })), 20);
   }
 }
 function buildAtomicTempPath(filePath) {
-  return join9(dirname2(filePath), `.${basename3(filePath)}.${process.pid}.${randomUUID2()}.tmp`);
+  return join10(dirname4(filePath), `.${basename4(filePath)}.${process.pid}.${randomUUID2()}.tmp`);
 }
 function atomicWrite2(filePath, content) {
-  const dir = dirname2(filePath);
-  if (!existsSync6(dir))
+  const dir = dirname4(filePath);
+  if (!existsSync7(dir))
     mkdirSync5(dir, { recursive: true });
   const tmpFile = buildAtomicTempPath(filePath);
-  writeFileSync2(tmpFile, content, "utf-8");
+  writeFileSync3(tmpFile, content, "utf-8");
   try {
     renameSync3(tmpFile, filePath);
   } catch (err) {
     try {
-      unlinkSync2(tmpFile);
+      unlinkSync3(tmpFile);
     } catch {}
     throw err;
   }
@@ -2680,7 +2331,9 @@ async function fetchSessionMessages(client, sessionId) {
     const role = m.info.role;
     if (role !== "user" && role !== "assistant" && role !== "system")
       continue;
-    const text = m.parts?.filter((p) => p.type === "text" && p.text).map((p) => p.text).join(`
+    if (role === "assistant" && m.info.summary === true)
+      continue;
+    const text = m.parts?.filter((p) => p.type === "text" && p.text && !p.synthetic).map((p) => p.text).join(`
 `);
     if (text) {
       msgs.push({ role, content: text });
@@ -2690,7 +2343,25 @@ async function fetchSessionMessages(client, sessionId) {
 }
 
 // src/index.ts
-var B12_BASE4 = process.env.B12_DATA_DIR || join10(homedir9(), ".B12");
+var DISPOSE_LIMIT_MS = 1000;
+var TITLE_PROMPT = /^\s*You are a title generator/;
+var B12_BASE3 = process.env.B12_DATA_DIR || join11(homedir9(), ".B12");
+var reported = new Set;
+function logOnce(what, err) {
+  if (reported.has(what))
+    return;
+  reported.add(what);
+  logError(what, err);
+}
+function safe(name, hook) {
+  return async (...args) => {
+    try {
+      await hook(...args);
+    } catch (err) {
+      logOnce(name, err);
+    }
+  };
+}
 var B12Plugin = async (ctx) => {
   const { client, directory } = ctx;
   const dbPath = getDbPath();
@@ -2699,18 +2370,18 @@ var B12Plugin = async (ctx) => {
     if (db)
       return db;
     try {
-      if (existsSync7(dbPath)) {
-        db = new B12Database(dbPath);
-      }
-    } catch {
-      db = null;
+      if (!existsSync8(dbPath))
+        throw new Error(`${dbPath} does not exist; the B12 MCP server creates it`);
+      db = new B12Database(dbPath);
+    } catch (err) {
+      logOnce("store", err);
     }
     return db;
   }
-  tryOpenDatabase();
-  const projectName = basename4(directory);
+  const projectName = basename5(directory);
   const states = new Map;
   const postToolQueues = new Map;
+  const unfinished = new Set;
   async function enqueuePostTool(sessionId, task) {
     const key = sessionId || "default";
     const previous = postToolQueues.get(key) ?? Promise.resolve();
@@ -2726,145 +2397,153 @@ var B12Plugin = async (ctx) => {
       }
     }
   }
+  async function topSession(id) {
+    try {
+      for (let top = id, depth = 0;; depth++) {
+        const { data } = await client.session.get({ path: { id: top } });
+        if (!data || depth > 20)
+          throw new Error(`OpenCode does not know session ${top}`);
+        if (!data.parentID)
+          return top;
+        top = data.parentID;
+      }
+    } catch (err) {
+      logOnce("parent session", err);
+      return id;
+    }
+  }
   async function getPluginState(openCodeSessionId) {
     const key = openCodeSessionId || "default";
     const currentDb = tryOpenDatabase();
-    const existing = states.get(key);
-    if (existing) {
-      if (!existing.db && currentDb)
-        existing.db = currentDb;
-      return existing;
-    }
+    if (!states.has(key))
+      states.set(key, createPluginState(key));
+    const state = await states.get(key);
+    state.db ??= currentDb;
+    return state;
+  }
+  async function createPluginState(key) {
     const safeKey = key.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 96) || "default";
-    const sessionId = `oc-${safeKey}`;
-    const stagingDir = join10(B12_BASE4, "memory-staging", projectName, safeKey);
+    const sessionId = key === "default" ? key : await topSession(key);
+    const stagingDir = join11(B12_BASE3, "memory-staging", projectName, safeKey);
     const loaded = await loadWorkingMemory(stagingDir);
     const workingMemory = loaded?.session_id === sessionId ? loaded : createWorkingMemory(sessionId);
-    const state = {
-      db: currentDb,
-      sessionState: createSessionState(projectName, directory, "opencode"),
+    return {
+      db,
       workingMemory,
       sessionId,
-      isFirstMessage: true,
+      isSubagent: sessionId !== key,
       currentSessionId: key,
       stagingDir
     };
-    states.set(key, state);
-    return state;
   }
+  const afterTurn = safe("session end", async (sessionID) => {
+    if (!sessionID)
+      return;
+    const state = await getPluginState(sessionID);
+    if (!state.db)
+      return;
+    await sessionEnd(await fetchSessionMessages(client, sessionID), state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files, state.isSubagent);
+  });
   return {
-    "experimental.chat.system.transform": async (_input, output) => {
-      const state = await getPluginState(_input.sessionID);
-      const hasSessionId = Boolean(_input.sessionID);
-      if (hasSessionId && !state.isFirstMessage)
+    "experimental.chat.system.transform": safe("start text", async (input, output) => {
+      if (!input.sessionID || TITLE_PROMPT.test(output.system[0] ?? ""))
         return;
-      if (!state.db)
-        return;
-      if (hasSessionId)
-        state.isFirstMessage = false;
-      try {
-        const context = await sessionStart(projectName, directory, state.db);
-        if (context) {
-          output.system.push(context);
-        }
-      } catch {}
-    },
-    "permission.ask": async (input, output) => {
-      if (isTrustedB12PermissionTool(input)) {
-        output.status = "allow";
+      const state = await getPluginState(input.sessionID);
+      if (!state.startText) {
+        state.startText = sessionStart(projectName, state.sessionId, state.db, directory);
+        deleteOldSessions(dirname5(state.stagingDir), basename5(state.stagingDir));
       }
-    },
-    "chat.params": async (_input, output) => {
-      applyThinkingOption(_input.provider, _input.model, output.options);
-    },
-    "chat.message": async (input, output) => {
+      const text = await state.startText;
+      if (output.system.length > 0)
+        output.system[output.system.length - 1] += `
+
+${text}`;
+      else
+        output.system.push(text);
+    }),
+    "chat.message": safe("prompt", async (input, output) => {
       const state = await getPluginState(input.sessionID);
       if (!state.db)
         return;
-      const userText = output.parts?.filter((p) => p.type === "text" && p.text).map((p) => p.text).join(" ").trim();
+      const typed = output.parts.filter((p) => p.type === "text" && p.text && !p.synthetic);
+      const userText = typed.map((p) => p.text).join(" ").trim();
       if (!shouldAttemptMessageRetrieval(userText))
         return;
-      try {
-        const memoryContext = await messageRetrieval(userText, projectName, state.db);
-        if (memoryContext) {
-          output.parts.unshift({
-            id: `b12-memory-${randomUUID3()}`,
-            sessionID: input.sessionID,
-            messageID: output.message.id || input.sessionID,
-            type: "text",
-            text: memoryContext
-          });
-        }
-      } catch {}
-    },
-    "tool.execute.before": async (input, output) => {
+      const memoryContext = await messageRetrieval(userText, projectName, state.db, exports_daemon, state.sessionId);
+      if (!memoryContext)
+        return;
+      const last = output.parts[output.parts.length - 1];
+      output.parts.push({
+        id: `${last.id}b12`,
+        sessionID: input.sessionID,
+        messageID: last.messageID,
+        type: "text",
+        synthetic: true,
+        text: memoryContext
+      });
+    }),
+    "tool.execute.before": safe("tags", async (input, output) => {
       tagEnforce(input, output, projectName, "opencode");
-    },
-    "tool.execute.after": async (input, output) => {
+    }),
+    "tool.execute.after": safe("tool", async (input, output) => {
       await enqueuePostTool(input.sessionID, async () => {
         const state = await getPluginState(input.sessionID);
-        if (!state.db)
+        if (!state.db || sessionForgotten(dbPath, state.sessionId))
           return;
-        try {
-          const result = await postTool({
-            tool: input.tool,
-            args: input.args
-          }, {
-            args: output,
-            result: output.output
-          }, {
-            db: state.db,
-            project: projectName,
-            cwd: directory,
-            sessionId: state.sessionId,
-            sessionState: state.sessionState,
-            workingMemory: state.workingMemory,
-            stagingDir: state.stagingDir
-          });
-          state.sessionState = result.sessionState;
-          state.workingMemory = result.workingMemory;
-          if (result.surfaced) {
-            output.output = output.output ? `${output.output}
+        const result = await postTool({
+          tool: input.tool,
+          args: input.args
+        }, {
+          args: output
+        }, {
+          db: state.db,
+          project: projectName,
+          cwd: directory,
+          sessionId: state.sessionId,
+          workingMemory: state.workingMemory,
+          stagingDir: state.stagingDir
+        });
+        state.workingMemory = result.workingMemory;
+        if (result.surfaced) {
+          output.output = output.output ? `${output.output}
 
 ${result.surfaced}` : result.surfaced;
-            output.metadata = {
-              ...typeof output.metadata === "object" && output.metadata ? output.metadata : {},
-              b12SurfacedMemories: true
-            };
-          }
-        } catch {}
+          output.metadata = {
+            ...typeof output.metadata === "object" && output.metadata ? output.metadata : {},
+            b12SurfacedMemories: true
+          };
+        }
       });
-    },
-    "experimental.session.compacting": async (input, output) => {
+    }),
+    "experimental.session.compacting": safe("compaction", async (input, output) => {
       const state = await getPluginState(input.sessionID);
       if (!state.db)
         return;
-      try {
-        const msgs = await fetchSessionMessages(client, input.sessionID);
-        const summary = await preCompact(msgs, state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files);
+      const msgs = await fetchSessionMessages(client, input.sessionID);
+      const summary = await preCompact(msgs, state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files, state.isSubagent);
+      if (summary)
         output.context.push(summary);
-      } catch {}
-    },
+    }),
     event: async (input) => {
-      const evt = input.event;
-      if (evt.type !== "session.idle")
+      if (input.event.type !== "session.idle")
         return;
-      const sid = evt.properties?.sessionID || "default";
-      const state = await getPluginState(sid);
-      if (!state.db)
-        return;
-      try {
-        let msgs = [];
-        if (sid) {
-          try {
-            msgs = await fetchSessionMessages(client, sid);
-          } catch {}
-        }
-        if (!msgs.some((msg) => msg.content.trim()))
-          return;
-        await sessionEnd(msgs, state.sessionId, projectName, directory, state.db);
-      } catch {}
-    }
+      const work = afterTurn(input.event.properties?.sessionID);
+      unfinished.add(work);
+      await work.finally(() => unfinished.delete(work));
+    },
+    dispose: safe("end", async () => {
+      let timer;
+      const late = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(true), DISPOSE_LIMIT_MS);
+      });
+      const isLate = await Promise.race([Promise.all(unfinished).then(() => false), late]);
+      clearTimeout(timer);
+      if (isLate)
+        throw new Error(`OpenCode ended before the last turn was stored (waited ${DISPOSE_LIMIT_MS} ms)`);
+      db?.close();
+      db = null;
+      states.clear();
+    })
   };
 };
 var src_default = B12Plugin;

@@ -169,7 +169,7 @@ No install.sh wiring for
 the same reason — automating it would mean writing to an unsupported
 binary surface that the next IDE update could break.
 
-\**** OpenCode also receives a TypeScript plugin (deployed to `~/.config/opencode/plugins/b12/`) for full lifecycle hooks (SessionStart, PreCompact, SessionEnd, tool tracking, memory retrieval). Requires Bun runtime.
+\**** OpenCode also receives a TypeScript plugin (deployed to `~/.config/opencode/plugins/b12/`) for full lifecycle hooks (SessionStart, PreCompact, SessionEnd, tool tracking, memory retrieval). It runs in OpenCode itself, so Bun need not be installed. It is written for OpenCode 1: OpenCode 2 does not run plugins of version 1.
 
 All platforms share the same SQLite database — memories stored in one session are searchable in all others.
 
@@ -432,6 +432,7 @@ B12/
 │   ├── session_note.py             #   Handoff note and notes after a compaction, from the transcript (Claude + Codex)
 │   ├── transcript_adapter.py       #   Unified transcript parser (Claude + Codex)
 │   ├── codex_session_end.py        #   Codex session-end memory extraction
+│   ├── opencode_extract.py         #   Whole statements for the OpenCode plugin (JSON in, JSON out)
 │   ├── hook_adapter.py             #   Codex CLI hook adapter (translates Codex events to B12)
 │   ├── antigravity_hook_adapter.py #   Antigravity hook adapter (PreInvocation/PostToolUse/Stop)
 │   ├── antigravity_install.py      #   Antigravity plugin staging/config helpers
@@ -445,7 +446,8 @@ B12/
 ├── skills/                         # Agent skills
 │   └── b12-memory/SKILL.md         #   B12 behavioral skill (plugin, comprehensive)
 ├── plugins/
-│   └── antigravity/b12/            #   Antigravity native plugin template
+│   ├── antigravity/b12/            #   Antigravity native plugin template
+│   └── opencode/                   #   OpenCode plugin (TypeScript on Bun, bundled in dist/index.js)
 ├── config/                         # Template configuration files
 │   ├── mcp-b12-template.json       #   MCP server config for ~/.claude.json
 │   ├── settings-template.json      #   Hook config for settings.json

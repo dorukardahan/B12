@@ -1,11 +1,40 @@
-import Database from "better-sqlite3";
+import { createRequire } from "node:module";
 import { effectiveSearchMode, type SearchMode } from "./search-mode.js";
 import { scrubSecrets, isSecret, IMPORTANCE_BASELINE } from "./scrubber.js";
 import { createHash } from "crypto";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 import { platform } from "process";
-import { readdirSync, existsSync, mkdirSync, readFileSync, appendFileSync } from "fs";
+import { readFileSync, existsSync, mkdirSync, appendFileSync } from "fs";
+
+/** Every call blocks OpenCode as a whole while another program writes to the store. */
+const BUSY_TIMEOUT_MS = 1000;
+
+export function isBusy(err: unknown): boolean {
+  return /database is locked|SQLITE_BUSY/.test(String(err));
+}
+
+/** The store of a newer B12 takes no row that names a forgotten session (trigger b12_forgotten_sessions_stay_out). */
+export function isRefusedAsForgotten(err: unknown): boolean {
+  return String(err).includes("memory_forget was told to forget this session");
+}
+
+interface Sqlite {
+  prepare(sql: string): {
+    run(...params: unknown[]): unknown;
+    get(...params: unknown[]): any;   // no row: null in Bun, undefined in Node
+    all(...params: unknown[]): any[];
+  };
+  exec(sql: string): unknown;
+  close(): void;
+}
+
+/** The SQLite of the runtime: a native module would have to be installed and built beside the plugin. */
+function openSqlite(path: string): Sqlite {
+  const require = createRequire(import.meta.url);
+  if (process.versions.bun) return new (require("bun:sqlite").Database)(path);
+  return new (require("node:sqlite").DatabaseSync)(path, { enableForeignKeyConstraints: false });
+}
 
 export interface MemoryRow {
   id: number;
@@ -54,6 +83,8 @@ export interface StoreOptions {
   metadata?: Record<string, unknown>;
   embedding?: string | Uint8Array | null;
   valid_until?: string | null;
+  /** Leave a row with this text as it is. For what is stored without being asked: the user may have changed or hidden it. */
+  keepExisting?: boolean;
 }
 
 export interface SearchOptions {
@@ -68,13 +99,6 @@ export interface SearchOptions {
   boost?: boolean;
 }
 
-export interface SessionContextResult {
-  projectMemories: Array<{ content: string; memory_type: string }>;
-  universalMemories: Array<{ content: string; memory_type: string }>;
-  lastSessionSummary: string | null;
-  userProfile: string | null;
-}
-
 export function getDbPath(): string {
   const home = homedir();
   if (platform === "darwin") {
@@ -84,6 +108,19 @@ export function getDbPath(): string {
     return join(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
   }
   return join(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
+}
+
+/**
+ * Was memory_forget told to forget this session? As session_forgotten in scripts/shared_patterns.py: each line of the
+ * list beside the store is a whole id or the first twelve characters of one.
+ */
+export function sessionForgotten(storePath: string, sessionId: string): boolean {
+  try {
+    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8")
+      .split(/\s+/).some((known) => known === sessionId || (known.length === 12 && known === sessionId.slice(0, 12)));
+  } catch {
+    return false;   // no list
+  }
 }
 
 export function computeContentHash(content: string): string {
@@ -201,6 +238,13 @@ export function unifiedScore(row: MemoryRow, relevance: number): number {
   );
 }
 
+/** In one line, with one label. A statement may have 450 characters; what is longer ends after a word. */
+function showMemory(row: { memory_type: string | null; content: string }): string {
+  const line = row.content.replace(/\s+/g, " ").trim();
+  const text = line.length <= 500 ? line : line.slice(0, 500).replace(/ \S*$/, "") + " …";
+  return text.startsWith("[") ? text : `[${row.memory_type || "general"}] ${text}`;
+}
+
 function formatMemory(row: MemoryRow, score?: number): string {
   const parts = [
     `[${row.memory_type || "general"}] ${row.content.slice(0, 500)}`,
@@ -214,31 +258,36 @@ function formatMemory(row: MemoryRow, score?: number): string {
 }
 
 export class B12Database {
-  private db: Database.Database;
+  private db: Sqlite;
+  readonly path: string;
 
   constructor(dbPath?: string) {
-    const path = dbPath || getDbPath();
-    const dir = join(path, "..");
+    this.path = dbPath || getDbPath();
+    const dir = join(this.path, "..");
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
-    this.db = new Database(path, { timeout: 30000 });
-    this.db.pragma("journal_mode = WAL");
-    this.db.pragma("busy_timeout = 30000");
-    this.db.pragma("wal_autocheckpoint = 100");
+    this.db = openSqlite(this.path);
+    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA wal_autocheckpoint = 100");
   }
 
   close(): void {
     this.db.close();
   }
 
-  get raw(): Database.Database {
+  get raw(): Sqlite {
     return this.db;
   }
 
-  store(options: StoreOptions): { hash: string; id: number } {
+  store(options: StoreOptions): { hash: string; id: number; existed?: boolean } {
+    return this.transaction(() => this.storeLocked(options));
+  }
+
+  private transaction<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.storeLocked(options);
+      const result = work();
       this.db.exec("COMMIT");
       return result;
     } catch (err) {
@@ -249,7 +298,7 @@ export class B12Database {
     }
   }
 
-  private storeLocked(options: StoreOptions): { hash: string; id: number } {
+  private storeLocked(options: StoreOptions): { hash: string; id: number; existed?: boolean } {
     const { valid_until } = options;
     // Secret hygiene (parity with the Python write paths): detect on the RAW
     // content (so the importance cap applies even under the B12_DISABLE_PII_SCRUB
@@ -280,8 +329,11 @@ export class B12Database {
 
     const existing = this.db
       .prepare("SELECT id, deleted_at, tags, metadata, valid_until FROM memories WHERE content_hash = ?")
-      .get(contentHash) as { id: number; deleted_at: number | null; tags?: string; metadata?: string; valid_until?: string | null } | undefined;
+      .get(contentHash) as { id: number; deleted_at: number | null; tags?: string; metadata?: string; valid_until?: string | null } | null;
 
+    if (existing && options.keepExisting) {
+      return { hash: contentHash, id: existing.id, existed: true };
+    }
     if (existing && existing.deleted_at !== null) {
       this.db
         .prepare(
@@ -510,7 +562,7 @@ export class B12Database {
 
     return sorted.map(({ row, score }) => ({
       id: row.id,
-      display: `[${row.memory_type || "general"}] ${row.content.slice(0, 300).replace(/\n/g, " ")}`,
+      display: showMemory(row),
       score,
     }));
   }
@@ -699,10 +751,10 @@ export class B12Database {
       params.push(tagParam(tag));
     }
     const rows = this.db
-      .prepare(`SELECT id FROM memories WHERE ${wheres.join(" AND ")}`)
-      .all(...params) as Array<{ id: number }>;
-    const allowed = new Set(rows.map((row) => row.id));
-    return results.filter((result) => allowed.has(result.id));
+      .prepare(`SELECT id, memory_type, content FROM memories WHERE ${wheres.join(" AND ")}`)
+      .all(...params) as Array<Pick<MemoryRow, "id" | "memory_type" | "content">>;
+    const shown = new Map(rows.map((row) => [row.id, showMemory(row)]));
+    return results.filter((result) => shown.has(result.id)).map((result) => ({ ...result, display: shown.get(result.id)! }));
   }
 
   getUniversalKnowledge(limit: number = 5): MemoryRow[] {
@@ -727,7 +779,7 @@ export class B12Database {
          WHERE content_hash = ? AND deleted_at IS NULL
            AND ${activeValidUntilPredicate("valid_until")}`,
       )
-      .get(contentHash) as MemoryRow | undefined;
+      .get(contentHash) ?? undefined;
   }
 
   getById(id: number): MemoryRow | undefined {
@@ -737,7 +789,7 @@ export class B12Database {
          WHERE id = ? AND deleted_at IS NULL
            AND ${activeValidUntilPredicate("valid_until")}`,
       )
-      .get(id) as MemoryRow | undefined;
+      .get(id) ?? undefined;
   }
 
   update(
@@ -865,16 +917,14 @@ export class B12Database {
              COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.access_count') END, 0) + 1)
        WHERE id = ?`,
     );
-    const tx = this.db.transaction((ids: number[]) => {
-      for (const id of ids) {
-        try {
-          stmt.run(nowTs, id);
-        } catch {
-          // non-critical
-        }
-      }
-    });
-    tx(ids);
+    // Not worth a wait: a prompt or a file that was read stands behind it, and the memories are shown all the same.
+    this.db.exec("PRAGMA busy_timeout = 50");
+    try {
+      this.transaction(() => ids.forEach((id) => stmt.run(nowTs, id)));
+    } catch {
+    } finally {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    }
   }
 
   boostStrengthFSRS(ids: number[]): void {
@@ -892,7 +942,7 @@ export class B12Database {
        WHERE id = ?`,
     );
 
-    const tx = this.db.transaction((ids: number[]) => {
+    this.transaction(() => {
       for (const id of ids) {
         const row = selectStmt.get(id) as {
           strength: number;
@@ -931,96 +981,6 @@ export class B12Database {
         );
       }
     });
-    tx(ids);
-  }
-
-  getSessionContext(projectName: string): SessionContextResult {
-    const nowTs = Math.floor(Date.now() / 1000);
-    const result: SessionContextResult = {
-      projectMemories: [],
-      universalMemories: [],
-      lastSessionSummary: null,
-      userProfile: null,
-    };
-
-    if (projectName) {
-      const projRows = this.db
-        .prepare(
-          `SELECT id, content, memory_type, tags, metadata, strength
-           FROM memories
-           WHERE deleted_at IS NULL
-             AND ${activeValidUntilPredicate("valid_until")}
-             AND ${tagPredicate("tags")}
-             AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-           ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                    * COALESCE(strength, 1.0) DESC
-           LIMIT 3`,
-        )
-        .all(tagParam(`proj:${projectName}`)) as Array<{
-        id: number;
-        content: string;
-        memory_type: string | null;
-      }>;
-
-      result.projectMemories = projRows.map((m) => ({
-        content: m.content.slice(0, 300),
-        memory_type: m.memory_type || "general",
-      }));
-
-      if (projRows.length > 0) {
-        const boostIds = projRows.map((m) => m.id);
-        this.boostStrength(boostIds);
-      }
-    }
-
-    const universalRows = this.db
-      .prepare(
-        `SELECT content, memory_type FROM memories
-         WHERE deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}
-           AND (tags NOT LIKE '%proj:%' OR tags IS NULL OR tags = '')
-           AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-         ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                  * COALESCE(strength, 1.0) DESC
-         LIMIT 2`,
-      )
-      .all() as Array<{ content: string; memory_type: string | null }>;
-
-    result.universalMemories = universalRows.map((m) => ({
-      content: m.content.slice(0, 300),
-      memory_type: m.memory_type || "general",
-    }));
-
-    if (projectName) {
-      const summaryRow = this.db
-        .prepare(
-          `SELECT content FROM memories
-             WHERE memory_type = 'session_summary'
-             AND deleted_at IS NULL
-             AND ${tagPredicate("tags")}
-           ORDER BY created_at DESC LIMIT 1`,
-        )
-        .get(tagParam(`proj:${projectName}`)) as { content: string } | undefined;
-
-      if (summaryRow) {
-        result.lastSessionSummary = summaryRow.content.slice(0, 800);
-      }
-    }
-
-    const profilePath = join(
-      process.env.B12_DATA_DIR || join(homedir(), ".B12"),
-      "user-profile.md",
-    );
-    if (existsSync(profilePath)) {
-      try {
-        const profile = readFileSync(profilePath, "utf-8").trim();
-        if (profile) result.userProfile = profile.slice(0, 500);
-      } catch {
-        // leave null
-      }
-    }
-
-    return result;
   }
 
   getContentGuardrails(): string[] {
@@ -1108,6 +1068,7 @@ export class B12Database {
       searchSource: string;
       latencyMs: number;
       project: string;
+      session_id: string;   // memory_forget drops the lines of a session
     },
   ): void {
     if (!existsSync(feedbackDir)) mkdirSync(feedbackDir, { recursive: true });

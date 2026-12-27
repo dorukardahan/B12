@@ -1,4 +1,4 @@
-import { renameSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -16,15 +16,6 @@ export interface WorkingMemory {
   updated_at: number;
 }
 
-export interface SessionState {
-  startTime: number;
-  project: string;
-  cwd: string;
-  setupContext: string;
-  callCount: number;
-  lastCheckpoint: number;
-}
-
 export interface FeedbackEntry {
   timestamp: number;
   session_id: string;
@@ -38,7 +29,7 @@ async function atomicWrite(filePath: string, content: string): Promise<void> {
     mkdirSync(dir, { recursive: true });
   }
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
-  await Bun.write(tmpPath, content);
+  writeFileSync(tmpPath, content);
   renameSync(tmpPath, filePath);
 }
 
@@ -53,21 +44,6 @@ export function createWorkingMemory(sessionId: string): WorkingMemory {
     search_patterns: [],
     session_id: sessionId,
     updated_at: Date.now(),
-  };
-}
-
-export function createSessionState(
-  project: string,
-  cwd: string,
-  setupContext: string,
-): SessionState {
-  return {
-    startTime: Date.now(),
-    project,
-    cwd,
-    setupContext,
-    callCount: 0,
-    lastCheckpoint: Date.now(),
   };
 }
 
@@ -109,21 +85,11 @@ export function addSearchPattern(memory: WorkingMemory, pattern: string): Workin
   };
 }
 
-export function bumpCallCount(session: SessionState): SessionState {
-  return {
-    ...session,
-    callCount: session.callCount + 1,
-    lastCheckpoint: Date.now(),
-  };
-}
-
 export async function loadWorkingMemory(stagingDir: string): Promise<WorkingMemory | null> {
   const filePath = join(stagingDir, "working-memory.json");
   if (!existsSync(filePath)) return null;
   try {
-    const file = Bun.file(filePath);
-    const text = await file.text();
-    return JSON.parse(text) as WorkingMemory;
+    return JSON.parse(readFileSync(filePath, "utf-8")) as WorkingMemory;
   } catch {
     return null;
   }
@@ -137,6 +103,23 @@ export async function saveWorkingMemory(
   await atomicWriteJSON(filePath, memory);
 }
 
+/** The folders of other sessions of the project (ses_...) in which every file is older than 30 days. Never throws. */
+export function deleteOldSessions(projectDir: string, current: string): void {
+  const limit = Date.now() - 30 * 86_400_000;
+  try {
+    for (const folder of readdirSync(projectDir, { withFileTypes: true })) {
+      if (!folder.isDirectory() || !/^ses_\w+$/.test(folder.name) || folder.name === current) continue;
+      const path = join(projectDir, folder.name);
+      try {
+        const files = readdirSync(path, { withFileTypes: true });
+        if (files.length === 0 || !files.every((file) => file.isFile() && statSync(join(path, file.name)).mtimeMs < limit)) continue;
+        for (const file of files) unlinkSync(join(path, file.name));
+        rmdirSync(path);
+      } catch {}   // another process was faster, or a new file came in
+    }
+  } catch {}   // no session of the project yet
+}
+
 export async function appendFeedback(
   stagingDir: string,
   entry: FeedbackEntry,
@@ -145,19 +128,10 @@ export async function appendFeedback(
   if (!existsSync(stagingDir)) {
     mkdirSync(stagingDir, { recursive: true });
   }
-  const line = JSON.stringify(entry) + "\n";
-  const file = Bun.file(filePath);
-  let existing = "";
-  if (existsSync(filePath)) {
-    existing = await file.text();
-  }
-  const combined = existing + line;
-  const lines = combined.split("\n").filter((l) => l.trim().length > 0);
+  appendFileSync(filePath, JSON.stringify(entry) + "\n");
+  const lines = readFileSync(filePath, "utf-8").split("\n").filter((l) => l.trim().length > 0);
   if (lines.length > FEEDBACK_MAX_LINES) {
-    const trimmed = lines.slice(-FEEDBACK_TRIM_TO);
-    await atomicWrite(filePath, trimmed.join("\n") + "\n");
-  } else {
-    await Bun.write(filePath, line, { create: true, append: true });
+    await atomicWrite(filePath, lines.slice(-FEEDBACK_TRIM_TO).join("\n") + "\n");
   }
 }
 
@@ -167,8 +141,7 @@ export async function loadFeedback(
 ): Promise<FeedbackEntry[]> {
   const filePath = join(stagingDir, "feedback.jsonl");
   if (!existsSync(filePath)) return [];
-  const file = Bun.file(filePath);
-  const text = await file.text();
+  const text = readFileSync(filePath, "utf-8");
   const lines = text.split("\n").filter((l) => l.trim().length > 0);
   const selected = limit ? lines.slice(-limit) : lines;
   const entries: FeedbackEntry[] = [];
@@ -178,20 +151,6 @@ export async function loadFeedback(
     } catch {}
   }
   return entries;
-}
-
-export function getSessionDuration(session: SessionState): number {
-  return Date.now() - session.startTime;
-}
-
-export function getSessionDurationFormatted(session: SessionState): string {
-  const ms = getSessionDuration(session);
-  const seconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  if (hours > 0) return `${hours}h ${minutes % 60}m`;
-  if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
-  return `${seconds}s`;
 }
 
 export function isMemoryStale(memory: WorkingMemory, thresholdMs: number): boolean {

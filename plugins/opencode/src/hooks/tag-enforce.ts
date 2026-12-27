@@ -22,7 +22,10 @@ export function tagEnforce(
   if (input.tool !== "B12_memory_store" && input.tool !== "mcp__B12__memory_store") return
 
   const args = output.args
-  const metadataRaw = args.metadata as Record<string, unknown> | undefined
+  let metadataRaw = args.metadata as Record<string, unknown> | undefined
+  if (typeof metadataRaw === "string") {   // the server takes it as JSON text too
+    try { metadataRaw = JSON.parse(metadataRaw) } catch {}
+  }
   const metadata =
     metadataRaw && typeof metadataRaw === "object" && !Array.isArray(metadataRaw)
       ? { ...metadataRaw }
@@ -58,11 +61,11 @@ export function tagEnforce(
   }
 
   metadata.tags = tags
-  const nextArgs: Record<string, unknown> = { ...args, metadata }
+  // Changed in place: OpenCode calls the tool with the object it passed, whatever output.args holds afterwards.
+  args.metadata = metadata
   if (input.tool === "mcp__B12__memory_store") {
-    delete nextArgs.tags
+    delete args.tags
   } else {
-    nextArgs.tags = tags.join(",")
+    args.tags = tags.join(",")
   }
-  output.args = nextArgs
 }
