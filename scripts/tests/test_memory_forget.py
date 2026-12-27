@@ -385,14 +385,14 @@ def test_sessions_that_begin_alike(store):
     assert store.live() == [text for text in everything if "pot" not in text] and store.forgotten.read_text().split() == [one]
 
 
-@pytest.mark.parametrize("known", ["by its rows", "by a tag", "by the list"])
+@pytest.mark.parametrize("known", ["by its rows", "by an older row", "by a tag", "by the list"])
 def test_twelve_characters_are_not_enough_for_two(known, store):
     """A row or a file that names a session only by them can be of the other one."""
     one, two = "01900000-0001-7000-aaaa-000000000001", "01900000-0002-7000-bbbb-000000000002"
     store.add("The pot is blue.", session_id=one)
     store.add("The gate is green.", source_session=one[:12])
-    if known == "by its rows":
-        store.add("The roof is red.", session_id=two)
+    if known in ("by its rows", "by an older row"):
+        store.add("The roof is red.", **{"session_id" if known == "by its rows" else "session": two})
     elif known == "by a tag":
         store.call("memory_store", "The roof is red.", {"tags": ["proj:demo", f"session:{two}"]})
     else:
@@ -446,11 +446,12 @@ def test_an_id_that_only_begins_like_another(store):
     for name in ("release-notes", "release-notes-2"):
         store.call("memory_store", f"Tag: written in {name}.", {"tags": ["proj:demo", f"session:{name}", "text"]})
         store.add(f"Id: written in {name}.", session_id=name)
-    store.add("A number as id.", session_id=20261227)
+    store.add("A number as id.", session_id=20261227101500)
     store.call("memory_forget", "release-notes", mode="forget_session")
     assert store.live() == ["Tag: written in release-notes-2.", "Id: written in release-notes-2.", "A number as id."]
     assert store.forgotten.read_text().split() == ["release-notes"]
     assert "Nothing private" in store.call("memory_forget", "some-session", mode="restore")   # it compares the first 12 characters of all ids
+    assert "1 memory private" in store.call("memory_forget", "20261227101500", mode="forget_session")
 
 
 @pytest.mark.parametrize("part", ["0aa0b0c0-1111", "0aa0b0c0-1111-4222-8333", "0aa0b0c0-1111-4222-8333-44445555666"])
@@ -472,6 +473,12 @@ def test_an_id_of_twelve_characters_and_a_longer_one(store):
         store.call("memory_store", f"Written in {name}.", {"tags": ["proj:demo", f"session:{name}"]})
     answer = store.call("memory_forget", "release-note", mode="forget_session")
     assert "Nothing done" in answer and "release-note, release-note-2" in answer and len(store.live()) == 2
+    goal = store.notes.parent / "state" / "active-goal-release-note.txt"
+    goal.parent.mkdir(exist_ok=True)
+    goal.write_text("Write it.")
+    store.call("memory_forget", "release-note-2", mode="forget_session")   # nothing of the other one goes with it
+    store.add("Written later.", session_id="release-note")
+    assert store.live() == ["Written in release-note.", "Written later."] and goal.exists()
 
 
 def test_a_delete_of_a_private_memory_says_that_it_is_private(store):
@@ -608,8 +615,39 @@ def test_what_was_deleted_of_a_forgotten_session_does_not_come_back(store):
     assert _import(store, "merge", {"content": "The pot is old."}) == 2 and store.live() == [KEY]
     store.call("memory_forget", blue, mode="restore")   # one of its memories, while the session stays forgotten
     assert sorted(store.live()) == ["The pot is blue.", KEY] and store.forgotten.read_text().split() == [SESSION]
+    store.call("memory_forget", "another-session", mode="forget_session")   # which does not hide it again
+    assert sorted(store.live()) == ["The pot is blue.", KEY]
+    store.call("memory_forget", "another-session", mode="restore")
     assert "Nothing private" in store.call("memory_forget", blue, mode="restore")
     assert "Nothing private" in store.call("memory_forget", "f" * 64, mode="restore") and store.forgotten.read_text().split() == [SESSION]
+
+
+@pytest.mark.parametrize("ids, hidden", [
+    (["abcdefabcdef-one", "zyxwvutsrqpo-one"], [5, 5]),
+    (["abcdefabcdef-one", "abcdefabcdef-two", "zyxwvutsrqpo-one", "zyxwvutsrqpo"], [3, 3, 3, 0]),   # the last one fits two sessions
+], ids=["apart", "alike"])
+def test_what_is_hidden_is_what_the_store_refuses(ids, hidden, store):
+    """Whichever way a row names its session. Short names count only where they are clear."""
+    rows = [(json.dumps(metadata), tags) for i in ids for metadata, tags in (
+        ({"session_id": i}, ""), ({"session_id": i[:12]}, ""), ({"source_session": i[:12]}, ""), ({"session": i}, ""), ({}, f"proj:demo, session:{i}"), ({"note": i}, f"about:{i}"))]
+    insert = "INSERT INTO memories (content, content_hash, metadata, tags) VALUES (?, ?, ?, ?)"
+    with store.opened() as db:
+        db.executemany(insert, [(f"Row {n}.", f"h{n}", *row) for n, row in enumerate(rows)])
+
+    def refuses(db, n):
+        try:
+            db.execute(insert, (KEY, f"p{n}", *rows[n]))
+        except sqlite3.IntegrityError:
+            return 1
+        return db.execute("DELETE FROM memories WHERE content = ?", (KEY,)).rowcount - 1
+
+    for session, count in zip(ids, hidden):
+        store.call("memory_forget", session, mode="forget_session")
+        now = [r[0] for r in store.rows("SELECT deleted_at IS NOT NULL FROM memories WHERE content LIKE 'Row %' ORDER BY id")]
+        with store.opened() as db:
+            assert now == [refuses(db, n) for n in range(len(rows))] and sum(now) == count, session
+        store.call("memory_forget", session, mode="restore")
+        assert len(store.live()) == len(rows)
 
 
 @pytest.mark.parametrize("listed", [SESSION, SESSION[:12]])

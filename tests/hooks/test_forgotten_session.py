@@ -53,7 +53,7 @@ def _list(home, *sessions):
     path = next(home.rglob("sqlite_vec.db"))
     with closing(sqlite3.connect(path, timeout=20)) as db, db:
         db.execute("DELETE FROM b12_forgotten_sessions")
-        db.executemany("INSERT INTO b12_forgotten_sessions VALUES (?)", [(s,) for s in sessions])
+        db.executemany("INSERT INTO b12_forgotten_sessions (id) VALUES (?)", [(s,) for s in sessions])
         path.with_name("forgotten-sessions").write_text("".join(f"{s}\n" for s in sessions))
 
 

@@ -130,17 +130,14 @@ def get_db_path() -> str:
 # True for a row that memory_forget made private. It is hidden like a deleted one, and only memory_forget brings it back.
 IS_PRIVATE = "(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.b12_private.by') END IS NOT NULL)"
 
-# True for a row of a session that memory_forget was told to forget. The table holds the id of each, or the first twelve
-# characters of it. A row names its session by a tag, by the id, or in older versions by those characters, which count as
-# long as no other session is known that begins with them.
+# True for a row of a session that memory_forget was told to forget; memory_forget fills the table. A row names its session by
+# the id in its metadata, by a tag, or in older versions by the first twelve characters of the id. That is `short`, which is
+# empty if another session begins like it. An `id` of twelve characters stands for whatever begins with them.
 IS_FORGOTTEN = """EXISTS (
-    SELECT 1 FROM b12_forgotten_sessions AS f, (SELECT CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.session_id'),
-        json_extract(metadata, '$.source_session'), json_extract(metadata, '$.session')) END AS s)
-    WHERE f.id IN (s, substr(s, 1, 12))
-       OR instr(',' || replace(tags, ' ', '') || ',', ',session:' || f.id || CASE length(f.id) WHEN 12 THEN '' ELSE ',' END) > 0
-       OR s = substr(f.id, 1, 12) AND NOT EXISTS (
-          SELECT 1 FROM (SELECT CASE WHEN json_valid(o.metadata) THEN json_extract(o.metadata, '$.session_id') END AS other FROM memories AS o)
-          WHERE substr(other, 1, 12) = s AND length(other) > 12 AND other != f.id))"""
+    SELECT 1 FROM b12_forgotten_sessions AS f, (SELECT CASE WHEN json_valid(metadata) THEN CAST(COALESCE(json_extract(metadata, '$.session_id'),
+        json_extract(metadata, '$.source_session'), json_extract(metadata, '$.session')) AS TEXT) END AS s)
+    WHERE s IN (f.id, f.short) OR length(f.id) = 12 AND substr(s, 1, 12) = f.id
+       OR instr(',' || replace(tags, ' ', '') || ',', ',session:' || f.id || CASE length(f.id) WHEN 12 THEN '' ELSE ',' END) > 0)"""
 
 
 def session_forgotten(session_id: str) -> bool:
