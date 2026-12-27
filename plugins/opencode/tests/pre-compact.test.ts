@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { preCompact } from "../src/hooks/pre-compact"
@@ -103,4 +103,23 @@ test("preCompact prefers the latest statements when not all of them fit", async 
   expect(stored).toEqual([50, 49, 48, 47, 46].map((n) => `[decision] ${decision(n)}`))
   expect(summary).toContain(`RECENT WORK:\n  [decision] ${decision(50)}\n  [decision] ${decision(49)}\n`)
   expect(summary).not.toContain(decision(1))
+})
+
+test("preCompact writes nothing about a forgotten session, and its rows name the session", async () => {
+  const base = makeBase()
+  const sessions: unknown[] = []
+  const db = { path: join(base, "store.db"), store: (entry: any) => ({ id: sessions.push(entry.metadata.session_id) }) }
+  const compact = () => preCompact(
+    [{ role: "assistant", content: "We decided to keep the parser in a worker thread because the main loop was blocked by the uploads every morning." }],
+    "ses_0123456789abcdef", "demo", base, db as any,
+  )
+
+  writeFileSync(join(base, "forgotten-sessions"), "oc-ses_01234567\n")
+  expect(await compact()).toBe("")
+  expect(sessions).toEqual([])
+  expect(existsSync(join(base, "memory-staging"))).toBe(false)
+
+  rmSync(join(base, "forgotten-sessions"))
+  expect(await compact()).toContain("Session: ses_01234567\n")
+  expect(sessions).toEqual(["ses_0123456789abcdef"])
 })

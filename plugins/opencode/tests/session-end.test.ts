@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { buildAtomicTempPath, extractModifiedFileTokens, sessionEnd } from "../src/hooks/session-end"
@@ -181,4 +181,25 @@ test("sessionEnd file-token helpers ignore versions and keep temp paths unique",
   expect(buildAtomicTempPath("/tmp/project-latest.md")).not.toBe(
     buildAtomicTempPath("/tmp/project-latest.md"),
   )
+})
+
+test("sessionEnd writes nothing about a forgotten session, and its rows name the session", async () => {
+  const base = makeBase()
+  const sessions: unknown[] = []
+  const db = { path: join(base, "store.db"), store: (entry: any) => ({ id: sessions.push(entry.metadata.session_id) }) }
+  const end = () => sessionEnd(
+    [{ role: "assistant", content: "We decided to keep the parser in a worker thread because the main loop was blocked." }],
+    "ses_0123456789abcdef", "demo", base, db as any,
+  )
+
+  for (const known of ["ses_0123456789abcdef", "ses_01234567", "oc-ses_0123456789abcdef", "oc-ses_01234"]) {
+    writeFileSync(join(base, "forgotten-sessions"), `ses_another_one\n${known}\n`)
+    await end()
+  }
+  expect(sessions).toEqual([])
+  expect(existsSync(join(base, "memory-summaries"))).toBe(false)
+
+  writeFileSync(join(base, "forgotten-sessions"), "ses_another_one\n\n")
+  await end()
+  expect(sessions).toEqual(["ses_0123456789abcdef"])
 })

@@ -3,9 +3,9 @@ import { effectiveSearchMode, type SearchMode } from "./search-mode.js";
 import { scrubSecrets, isSecret, IMPORTANCE_BASELINE } from "./scrubber.js";
 import { createHash } from "crypto";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 import { platform } from "process";
-import { readdirSync, existsSync, mkdirSync, appendFileSync } from "fs";
+import { readFileSync, existsSync, mkdirSync, appendFileSync } from "fs";
 
 /** Every call blocks OpenCode as a whole while another program writes to the store. */
 const BUSY_TIMEOUT_MS = 1000;
@@ -103,6 +103,20 @@ export function getDbPath(): string {
     return join(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
   }
   return join(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
+}
+
+/**
+ * Was memory_forget told to forget this session? As session_forgotten in scripts/shared_patterns.py: each line of the
+ * list beside the store is an id or its beginning, with or without the "oc-" that B12 once put before it.
+ */
+export function sessionForgotten(storePath: string, sessionId: string): boolean {
+  const bare = (id: string) => id.replace(/^oc-/, "");
+  try {
+    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8")
+      .split(/\s+/).map(bare).some((known) => known !== "" && bare(sessionId).startsWith(known));
+  } catch {
+    return false;   // no list
+  }
 }
 
 export function computeContentHash(content: string): string {

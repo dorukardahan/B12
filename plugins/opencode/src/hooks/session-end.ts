@@ -2,7 +2,7 @@ import { join, basename, dirname } from "path"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import { isBusy, type B12Database } from "../lib/db.js"
+import { isBusy, sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractMacroVerbs, summaryFilter, dedup } from "../lib/patterns.js"
 import { extractStatements, type Statement } from "../lib/statements.js"
 import { logError } from "../lib/python.js"
@@ -39,7 +39,7 @@ export async function sessionEnd(
   cwd: string,
   db: B12Database
 ): Promise<void> {
-  if (!messages.some((msg) => msg.content.trim())) return
+  if (!messages.some((msg) => msg.content.trim()) || sessionForgotten(db.path, sessionId)) return
 
   const summaryDir = join(getB12Base(), "memory-summaries")
   mkdirSync(summaryDir, { recursive: true })
@@ -210,7 +210,7 @@ export async function sessionEnd(
           source: "session_end",
           importance_score: item.score >= 8 ? 1.5 : 1.0,
           project,
-          session_id: sessionId.slice(0, 12),
+          session_id: sessionId,
           extraction_method: "session_end_plugin",
           whole: true,
         },
@@ -239,7 +239,7 @@ export async function sessionEnd(
             source: "session_end",
             importance_score: mv.importance,
             project,
-            session_id: sessionId.slice(0, 12),
+            session_id: sessionId,
             extraction_method: "macro_verbs",
             source_role: mv.source,
           },

@@ -1,9 +1,10 @@
 import { join, basename } from "path"
 import { existsSync } from "fs"
 import { homedir } from "os"
-import { B12Database, getDbPath } from "./lib/db.js"
+import { B12Database, getDbPath, sessionForgotten } from "./lib/db.js"
 import { isTrustedB12PermissionTool } from "./lib/permission.js"
 import { sessionStart } from "./hooks/session-start.js"
+import * as daemon from "./lib/daemon.js"
 import { messageRetrieval, shouldAttemptMessageRetrieval } from "./hooks/message-retrieval.js"
 import { tagEnforce } from "./hooks/tag-enforce.js"
 import { postTool } from "./hooks/post-tool.js"
@@ -107,7 +108,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
     }
 
     const safeKey = key.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 96) || "default"
-    const sessionId = `oc-${safeKey}`
+    const sessionId = safeKey   // as OpenCode shows it: memory_forget looks for what the user reads there
     const stagingDir = join(B12_BASE, "memory-staging", projectName, safeKey)
     const loaded = await loadWorkingMemory(stagingDir)
     const workingMemory = loaded?.session_id === sessionId
@@ -152,7 +153,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
       const context = await sessionStart(projectName, directory, state.db)
       if (context) output.system.push(context)
       state.workingMemory = { ...state.workingMemory, start_text_shown: true }   // for "opencode run --continue"
-      await saveWorkingMemory(state.stagingDir, state.workingMemory)
+      if (!sessionForgotten(dbPath, state.sessionId)) await saveWorkingMemory(state.stagingDir, state.workingMemory)
     }),
 
     "permission.ask": safe("permission", async (
@@ -178,7 +179,9 @@ export const B12Plugin = async (ctx: PluginContext) => {
       const userText = typed.map((p) => p.text!).join(" ").trim()
       if (!shouldAttemptMessageRetrieval(userText)) return
 
-      const memoryContext = await messageRetrieval(userText, projectName, state.db)
+      const memoryContext = await messageRetrieval(
+        userText, projectName, state.db, daemon, !sessionForgotten(dbPath, state.sessionId),
+      )
       if (!memoryContext) return
       // OpenCode takes only ids that begin with "prt" and sorts the parts by them: this one comes last.
       // Synthetic parts reach the model and are not shown as something the user wrote.
@@ -211,7 +214,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
     ) => {
       await enqueuePostTool(input.sessionID, async () => {
         const state = await getPluginState(input.sessionID)
-        if (!state.db) return
+        if (!state.db || sessionForgotten(dbPath, state.sessionId)) return
         const result = await postTool(
           {
             tool: input.tool,
@@ -258,7 +261,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
         state.db,
         state.workingMemory.modified_files,
       )
-      output.context.push(summary)
+      if (summary) output.context.push(summary)
     }),
 
     event: async (input: {

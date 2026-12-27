@@ -103,9 +103,9 @@ function isSecret(content) {
 // src/lib/db.ts
 import { createHash } from "crypto";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 import { platform } from "process";
-import { existsSync, mkdirSync, appendFileSync } from "fs";
+import { readFileSync, existsSync, mkdirSync, appendFileSync } from "fs";
 var BUSY_TIMEOUT_MS = 1000;
 function isBusy(err) {
   return /database is locked|SQLITE_BUSY/.test(String(err));
@@ -125,6 +125,14 @@ function getDbPath() {
     return join(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
   }
   return join(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
+}
+function sessionForgotten(storePath, sessionId) {
+  const bare = (id) => id.replace(/^oc-/, "");
+  try {
+    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8").split(/\s+/).map(bare).some((known) => known !== "" && bare(sessionId).startsWith(known));
+  } catch {
+    return false;
+  }
 }
 function computeContentHash(content) {
   return createHash("sha256").update(content.trim().toLowerCase()).digest("hex");
@@ -841,7 +849,7 @@ function isTrustedB12PermissionTool(input) {
 
 // src/hooks/session-start.ts
 import { join as join4 } from "path";
-import { existsSync as existsSync4, readFileSync } from "fs";
+import { existsSync as existsSync4, readFileSync as readFileSync2 } from "fs";
 import { homedir as homedir3 } from "os";
 
 // src/lib/daemon.ts
@@ -1022,7 +1030,7 @@ async function sessionStart(project, cwd, db) {
   let totalChars = 0;
   const profilePath = join4(B12_BASE, "user-profile.md");
   if (existsSync4(profilePath)) {
-    const profile = readFileSync(profilePath, "utf-8").trim();
+    const profile = readFileSync2(profilePath, "utf-8").trim();
     if (profile && totalChars + profile.length < CHAR_BUDGET) {
       sections.push(`## User Profile
 ${profile}`);
@@ -1032,7 +1040,7 @@ ${profile}`);
   const summaryDir = join4(B12_BASE, "memory-summaries");
   const summaryFile = project ? join4(summaryDir, `${project}-latest.md`) : null;
   if (summaryFile && existsSync4(summaryFile)) {
-    const summary = readFileSync(summaryFile, "utf-8").trim();
+    const summary = readFileSync2(summaryFile, "utf-8").trim();
     const clipped = summary.slice(0, 1500);
     const section = `## Last Session Summary
 ${clipped}`;
@@ -1065,7 +1073,7 @@ ${text}`);
   const feedbackFile = join4(feedbackDir, "feedback.jsonl");
   if (existsSync4(feedbackFile)) {
     try {
-      const lines = readFileSync(feedbackFile, "utf-8").split(`
+      const lines = readFileSync2(feedbackFile, "utf-8").split(`
 `).filter((l) => l.trim()).slice(-20);
       const lowRated = lines.map((l) => {
         try {
@@ -1479,7 +1487,7 @@ function shouldAttemptMessageRetrieval(text) {
     return false;
   return !isGreeting(userMessage) && !isSlashCommand(userMessage) && !isShortCommand(userMessage);
 }
-async function messageRetrieval(userMessage, project, db, semanticClient = exports_daemon) {
+async function messageRetrieval(userMessage, project, db, semanticClient = exports_daemon, log = true) {
   const startTime = Date.now();
   if (!shouldAttemptMessageRetrieval(userMessage)) {
     return "";
@@ -1540,19 +1548,20 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   db.boostStrength(merged.map((m) => m.id));
   const latencyMs = Date.now() - startTime;
   const stagingDir = join5(B12_BASE, "memory-staging");
-  try {
-    db.logFeedback(stagingDir, {
-      query: userMessage.slice(0, 200),
-      keywords: keywords.join(","),
-      resultCount: merged.length,
-      reranked,
-      queryMode: "hybrid",
-      skipReason: "",
-      searchSource: "plugin",
-      latencyMs,
-      project
-    });
-  } catch {}
+  if (log)
+    try {
+      db.logFeedback(stagingDir, {
+        query: userMessage.slice(0, 200),
+        keywords: keywords.join(","),
+        resultCount: merged.length,
+        reranked,
+        queryMode: "hybrid",
+        skipReason: "",
+        searchSource: "plugin",
+        latencyMs,
+        project
+      });
+    } catch {}
   const lines = merged.map((m) => `${m.display} (score: ${m.score.toFixed(2)})`);
   return `## Relevant Memories
 ${lines.join(`
@@ -1608,8 +1617,8 @@ import { join as join8, basename as basename2, relative, isAbsolute } from "path
 import { homedir as homedir6 } from "os";
 
 // src/lib/state.ts
-import { appendFileSync as appendFileSync3, existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
-import { join as join7, dirname } from "path";
+import { appendFileSync as appendFileSync3, existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync, writeFileSync } from "fs";
+import { join as join7, dirname as dirname2 } from "path";
 import { randomUUID } from "crypto";
 var MAX_ACTIVE_FILES = 20;
 var MAX_MODIFIED_FILES = 15;
@@ -1617,7 +1626,7 @@ var MAX_SEARCH_PATTERNS = 10;
 var FEEDBACK_MAX_LINES = 5000;
 var FEEDBACK_TRIM_TO = 2500;
 async function atomicWrite(filePath, content) {
-  const dir = dirname(filePath);
+  const dir = dirname2(filePath);
   if (!existsSync5(dir)) {
     mkdirSync3(dir, { recursive: true });
   }
@@ -1670,7 +1679,7 @@ async function loadWorkingMemory(stagingDir) {
   if (!existsSync5(filePath))
     return null;
   try {
-    return JSON.parse(readFileSync2(filePath, "utf-8"));
+    return JSON.parse(readFileSync3(filePath, "utf-8"));
   } catch {
     return null;
   }
@@ -1686,7 +1695,7 @@ async function appendFeedback(stagingDir, entry) {
   }
   appendFileSync3(filePath, JSON.stringify(entry) + `
 `);
-  const lines = readFileSync2(filePath, "utf-8").split(`
+  const lines = readFileSync3(filePath, "utf-8").split(`
 `).filter((l) => l.trim().length > 0);
   if (lines.length > FEEDBACK_MAX_LINES) {
     await atomicWrite(filePath, lines.slice(-FEEDBACK_TRIM_TO).join(`
@@ -1814,7 +1823,7 @@ ${surfaceText}`;
 
 // src/hooks/pre-compact.ts
 import { join as join9 } from "path";
-import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync2, readdirSync as readdirSync2, statSync as statSync2, unlinkSync, renameSync as renameSync2 } from "fs";
+import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync2, readdirSync, statSync as statSync2, unlinkSync, renameSync as renameSync2 } from "fs";
 import { homedir as homedir7 } from "os";
 
 // src/lib/statements.ts
@@ -1856,6 +1865,8 @@ var PRIORITY_WEIGHTS = {
   infrastructure: 5
 };
 async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles = []) {
+  if (sessionForgotten(db.path, sessionId))
+    return "";
   const stagingDir = join9(getB12Base2(), "memory-staging");
   mkdirSync4(stagingDir, { recursive: true });
   const scoredItems = [];
@@ -1933,12 +1944,12 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
   }
   const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30).slice(0, 5);
   if (highValue.length > 0) {
-    await storeHighValue(highValue, project, cwd, db);
+    await storeHighValue(highValue, project, sessionId, db);
   }
   cleanupOldStaging(stagingDir);
   return summary;
 }
-async function storeHighValue(items, project, cwd, db) {
+async function storeHighValue(items, project, sessionId, db) {
   for (const item of items) {
     try {
       db.store({
@@ -1951,6 +1962,7 @@ async function storeHighValue(items, project, cwd, db) {
           type: item.category,
           importance_score: 1.5,
           source: "precompact",
+          session_id: sessionId,
           extraction_method: "precompact_plugin",
           whole: true
         }
@@ -1964,7 +1976,7 @@ async function storeHighValue(items, project, cwd, db) {
 }
 function cleanupOldStaging(stagingDir) {
   try {
-    const files = readdirSync2(stagingDir).filter((f) => f.startsWith("precompact-") && f.endsWith(".txt")).map((f) => ({ name: f, path: join9(stagingDir, f), mtime: statSync2(join9(stagingDir, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
+    const files = readdirSync(stagingDir).filter((f) => f.startsWith("precompact-") && f.endsWith(".txt")).map((f) => ({ name: f, path: join9(stagingDir, f), mtime: statSync2(join9(stagingDir, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
     const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
     for (const file of files) {
       if (file.mtime < twoHoursAgo) {
@@ -1977,7 +1989,7 @@ function cleanupOldStaging(stagingDir) {
 }
 
 // src/hooks/session-end.ts
-import { join as join10, basename as basename3, dirname as dirname2 } from "path";
+import { join as join10, basename as basename3, dirname as dirname3 } from "path";
 import { randomUUID as randomUUID2 } from "crypto";
 import { existsSync as existsSync7, mkdirSync as mkdirSync5, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, renameSync as renameSync3 } from "fs";
 import { homedir as homedir8 } from "os";
@@ -2101,7 +2113,7 @@ function extractModifiedFileTokens(text) {
   return out;
 }
 async function sessionEnd(messages, sessionId, project, cwd, db) {
-  if (!messages.some((msg) => msg.content.trim()))
+  if (!messages.some((msg) => msg.content.trim()) || sessionForgotten(db.path, sessionId))
     return;
   const summaryDir = join10(getB12Base3(), "memory-summaries");
   mkdirSync5(summaryDir, { recursive: true });
@@ -2259,7 +2271,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
           source: "session_end",
           importance_score: item.score >= 8 ? 1.5 : 1,
           project,
-          session_id: sessionId.slice(0, 12),
+          session_id: sessionId,
           extraction_method: "session_end_plugin",
           whole: true
         }
@@ -2285,7 +2297,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
             source: "session_end",
             importance_score: mv.importance,
             project,
-            session_id: sessionId.slice(0, 12),
+            session_id: sessionId,
             extraction_method: "macro_verbs",
             source_role: mv.source
           }
@@ -2295,10 +2307,10 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   }
 }
 function buildAtomicTempPath(filePath) {
-  return join10(dirname2(filePath), `.${basename3(filePath)}.${process.pid}.${randomUUID2()}.tmp`);
+  return join10(dirname3(filePath), `.${basename3(filePath)}.${process.pid}.${randomUUID2()}.tmp`);
 }
 function atomicWrite2(filePath, content) {
-  const dir = dirname2(filePath);
+  const dir = dirname3(filePath);
   if (!existsSync7(dir))
     mkdirSync5(dir, { recursive: true });
   const tmpFile = buildAtomicTempPath(filePath);
@@ -2404,7 +2416,7 @@ var B12Plugin = async (ctx) => {
       return existing;
     }
     const safeKey = key.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 96) || "default";
-    const sessionId = `oc-${safeKey}`;
+    const sessionId = safeKey;
     const stagingDir = join11(B12_BASE3, "memory-staging", projectName, safeKey);
     const loaded = await loadWorkingMemory(stagingDir);
     const workingMemory = loaded?.session_id === sessionId ? loaded : createWorkingMemory(sessionId);
@@ -2439,7 +2451,8 @@ var B12Plugin = async (ctx) => {
       if (context)
         output.system.push(context);
       state.workingMemory = { ...state.workingMemory, start_text_shown: true };
-      await saveWorkingMemory(state.stagingDir, state.workingMemory);
+      if (!sessionForgotten(dbPath, state.sessionId))
+        await saveWorkingMemory(state.stagingDir, state.workingMemory);
     }),
     "permission.ask": safe("permission", async (input, output) => {
       if (isTrustedB12PermissionTool(input)) {
@@ -2454,7 +2467,7 @@ var B12Plugin = async (ctx) => {
       const userText = typed.map((p) => p.text).join(" ").trim();
       if (!shouldAttemptMessageRetrieval(userText))
         return;
-      const memoryContext = await messageRetrieval(userText, projectName, state.db);
+      const memoryContext = await messageRetrieval(userText, projectName, state.db, exports_daemon, !sessionForgotten(dbPath, state.sessionId));
       if (!memoryContext)
         return;
       const last = output.parts[output.parts.length - 1];
@@ -2473,7 +2486,7 @@ var B12Plugin = async (ctx) => {
     "tool.execute.after": safe("tool", async (input, output) => {
       await enqueuePostTool(input.sessionID, async () => {
         const state = await getPluginState(input.sessionID);
-        if (!state.db)
+        if (!state.db || sessionForgotten(dbPath, state.sessionId))
           return;
         const result = await postTool({
           tool: input.tool,
@@ -2507,7 +2520,8 @@ ${result.surfaced}` : result.surfaced;
         return;
       const msgs = await fetchSessionMessages(client, input.sessionID);
       const summary = await preCompact(msgs, state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files);
-      output.context.push(summary);
+      if (summary)
+        output.context.push(summary);
     }),
     event: async (input) => {
       if (input.event.type !== "session.idle")

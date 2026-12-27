@@ -1,7 +1,7 @@
 import { join } from "path"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import { isBusy, type B12Database } from "../lib/db.js"
+import { isBusy, sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractStatements } from "../lib/statements.js"
 import { logError } from "../lib/python.js"
 
@@ -42,6 +42,8 @@ export async function preCompact(
   db: B12Database,
   modifiedFiles: string[] = [],
 ): Promise<string> {
+  if (sessionForgotten(db.path, sessionId)) return ""
+
   const stagingDir = join(getB12Base(), "memory-staging")
   mkdirSync(stagingDir, { recursive: true })
 
@@ -124,7 +126,7 @@ export async function preCompact(
     .slice(0, 5)
 
   if (highValue.length > 0) {
-    await storeHighValue(highValue, project, cwd, db)
+    await storeHighValue(highValue, project, sessionId, db)
   }
 
   cleanupOldStaging(stagingDir)
@@ -135,7 +137,7 @@ export async function preCompact(
 async function storeHighValue(
   items: ScoredItem[],
   project: string,
-  cwd: string,
+  sessionId: string,
   db: B12Database
 ): Promise<void> {
   for (const item of items) {
@@ -150,6 +152,7 @@ async function storeHighValue(
           type: item.category,
           importance_score: 1.5,
           source: "precompact",
+          session_id: sessionId,
           extraction_method: "precompact_plugin",
           whole: true,
         },
