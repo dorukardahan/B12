@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import b12_cli  # noqa: E402
 import b12_gc  # noqa: E402
 import codex_session_end  # noqa: E402
 import export_import  # noqa: E402
@@ -249,6 +250,21 @@ def test_a_reader_can_keep_an_erased_text_in_the_file(tool, options, store, monk
     assert b"zqxjkvbwpfg" not in files() and "out of the file" in again
 
 
+@pytest.mark.parametrize("tool, options", ERASE)
+def test_an_erased_memory_leaves_no_vector_and_names_its_copies(tool, options, store):
+    """sqlite-vec only marks the place of a deleted vector as free, and a vector tells what the text was about."""
+    digest, copy = store.add(KEY), store.add(f"[Decision] {KEY}")
+    store.call("memory_forget", copy)
+    vector = sqlite_vec.serialize_float32([0.123 + n / 7919 for n in range(1024)])
+    with store.opened() as db:
+        db.execute("DELETE FROM memory_embeddings")
+        db.execute("INSERT INTO memory_embeddings (rowid, content_embedding) SELECT id, ? FROM memories WHERE content_hash = ?", (vector, digest))
+    files = lambda: b"".join(p.read_bytes() for p in store.path.parent.glob("store.db*"))
+    assert vector[:64] in files()
+    assert f"also stands in {copy}" in store.call(tool, digest, **options)   # a hidden one: no search finds it
+    assert vector[:64] not in files() and store.rows("SELECT COUNT(*) FROM memory_embeddings") == [(0,)]
+
+
 @pytest.mark.parametrize("before", [[], ["memory_forget"], ["memory_delete"]], ids=["visible", "private", "deleted"])
 def test_hard_delete_erases_also_what_is_hidden(before, store):
     digest = store.add(KEY)
@@ -257,7 +273,11 @@ def test_hard_delete_erases_also_what_is_hidden(before, store):
         store.add(text)
     for tool in before:
         store.call(tool, digest)
-    store.call("memory_forget", digest, mode="hard_delete")
+    copy = store.add(f"[Decision] {KEY}")
+    store.call("memory_delete", copy)
+    answer = store.call("memory_forget", digest, mode="hard_delete")
+    assert "forget_session prevents that" in answer and f"also stands in {copy}" in answer   # its session can say it again
+    store.call("memory_forget", copy, mode="hard_delete")
     assert store.rows("SELECT COUNT(*) FROM memories WHERE content = ?", KEY) == [(0,)] and store.live() == others
     for index in ("memory_fts", "memory_fts_stemmed", "memory_content_fts"):   # taken off the index twice, its ranks turn NULL
         assert None not in [r[0] for r in store.rows(f"SELECT rank FROM {index} WHERE {index} MATCH 'key'")]
@@ -324,7 +344,8 @@ def test_a_forgotten_session(name, store):
         (data / "state" / f"team-{number}.json").write_text(json.dumps({"caller_session_id": other}))
     (data / "state" / "team-of-it.json").write_text(json.dumps({"caller_session_id": SESSION}))
     log = "".join(json.dumps({"session_id": s, "query": q}, ensure_ascii=False) + "\n" for s, q in ((SESSION, "blue\u2028pot"), *((o, "new roof") for o in others), (SESSION[:12], "pot")))
-    (data / "memory-logs" / "codex-post-tool.log").write_text("".join(f"[10:00] sid={s} tool=apply_patch\n" for s in (SESSION, *others)))
+    entry = "[1798300000] sid={} shell cmd=cat > plan.md <<'X'\nPaint the roof.\n{{}}\nX\n".format   # older versions kept the line breaks of a command
+    (data / "memory-logs" / "codex-post-tool.log").write_text("".join(entry(s) for s in (SESSION, *others, SESSION)))
     logs = [data / "memory-logs" / "feedback.jsonl", data / "memory-staging" / "feedback.jsonl"]   # the second one is of OpenCode
     for path in logs:
         path.write_text(log)
@@ -337,7 +358,7 @@ def test_a_forgotten_session(name, store):
     assert {p.name for folder in ("memory-staging", "state", "memory-logs") for p in (data / folder).rglob("*")} == kept | {
         ".buffer-another-sess2.jsonl", "checkpoint", "demo", "feedback.jsonl", "codex-post-tool.log", *(f"team-{number}.json" for number in range(len(others)))}
     assert [path.read_text() for path in logs] == ["".join(line + "\n" for line in log.split("\n")[1:-2])] * 2
-    assert (data / "memory-logs" / "codex-post-tool.log").read_text() == "".join(f"[10:00] sid={o} tool=apply_patch\n" for o in others)
+    assert (data / "memory-logs" / "codex-post-tool.log").read_text() == "".join(entry(o) for o in others)
     assert store.forgotten.read_text().split() == [SESSION]   # the hooks read this
     store.call("memory_forget", name, mode="restore")
     assert store.live() == everything and store.forgotten.read_text() == ""   # what was deleted before stays deleted
@@ -586,9 +607,10 @@ def test_what_was_deleted_of_a_forgotten_session_does_not_come_back(store):
 @pytest.mark.parametrize("listed", [SESSION, SESSION[:12]])
 def test_every_way_to_name_a_session_counts(listed, store):
     """An archive of another machine has rows of older versions: their session stands in a tag, or as its first twelve characters."""
+    store.add("A row that is there already.", session_id=SESSION[:12])
     store.call("memory_forget", listed, mode="forget_session")
     metadata, tags = lambda **m: {"metadata": m}, lambda *t: {"tags": ",".join(t)}
-    of_it = [metadata(session_id=SESSION), metadata(source_session=SESSION[:12]), metadata(session=SESSION), tags("proj:demo", f"session:{SESSION}"), tags(f" session:{SESSION} ")]
+    of_it = [metadata(session_id=SESSION), metadata(session_id=SESSION[:12]), metadata(source_session=SESSION[:12]), metadata(session=SESSION), tags("proj:demo", f"session:{SESSION}"), tags(f" session:{SESSION} ")]
     others = [metadata(session_id=SESSION[:12] + "-b") if listed == SESSION else {}, metadata(session_id="another-session", note=SESSION), tags(f"session:my-{SESSION}"),
               tags(f"session:{SESSION}-2") if listed == SESSION else {}, tags(f"about:session:{SESSION}"), {"metadata": {}}, tags("")]
     rows = [{"content": f"Row {n} {'of it' if row in of_it else 'of another one'}.", **row} for n, row in enumerate(of_it + others)]
@@ -610,6 +632,15 @@ def test_a_forgotten_session_adds_nothing_to_a_memory_of_another_one(session, me
         db.commit()
         merge_or_insert(db, "The roof was mended by the painter of the pot.", None, "proj:demo", "decision", {"session_id": session}, same, datetime.now(timezone.utc))
     assert [("painter" in text) for text in store.live()] == [merged]
+
+
+def test_the_import_of_the_command_line_skips_a_forgotten_session(store, monkeypatch, capsys):
+    monkeypatch.setattr(b12_cli, "get_db", lambda: sqlite3.connect(store.path))
+    store.call("memory_forget", SESSION, mode="forget_session")
+    path = store.path.with_name("all.json")
+    path.write_text(json.dumps([{"content": KEY, "metadata": json.dumps({"session_id": SESSION})}, {"content": "The gate is green."}]))
+    b12_cli.cmd_import(SimpleNamespace(file=str(path)))
+    assert store.live() == ["The gate is green."] and "Imported 1 memories, skipped 1" in capsys.readouterr().out
 
 
 def test_a_count_of_what_was_imported_leaves_out_what_stays_hidden(store):

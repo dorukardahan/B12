@@ -234,6 +234,8 @@ def collect_one(db_path: str, memory_id: int,
         saved_triggers = _swap_fts_delete_triggers(conn)
         try:
             if vec_loaded:
+                # sqlite-vec only marks the place of a deleted vector as free.
+                conn.execute("UPDATE memory_embeddings SET content_embedding = zeroblob(length(content_embedding)) WHERE rowid = ?", (memory_id,))
                 cur = conn.execute(
                     "DELETE FROM memory_embeddings WHERE rowid = ?", (memory_id,)
                 )

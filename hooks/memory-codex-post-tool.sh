@@ -105,7 +105,7 @@ elif tool_name in ("shell", "unified_exec"):
             cmd = " ".join(str(c) for c in cmd)
         elif cmd is None:
             cmd = ""
-    summary = f"{tool_name} cmd={str(cmd)[:200]}"
+    summary = f"{tool_name} cmd={' '.join(str(cmd).split())[:200]}"
 else:
     sys.exit(0)
 try:

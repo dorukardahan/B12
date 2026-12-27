@@ -166,6 +166,14 @@ def _refill_text_index(db, table: str) -> None:
 _WIPE_WAITS_MS = 3000   # for a program that reads the store; the one writer of all sessions waits as long
 
 
+def _copies_of(db, content: str, hidden: bool) -> str:
+    """The memories that hold the same text, for the answer: hooks store a sentence with a label before it, and in a summary."""
+    text = re.sub(r"^\[[^\]]{2,40}\]\s*", "", content).strip()
+    same = [r[0] for r in db.execute(f"SELECT content_hash FROM memories WHERE {'' if hidden else 'deleted_at IS NULL AND'} COALESCE(memory_type, '') != 'system' "
+                                     "AND instr(lower(content), lower(?)) > 0 LIMIT 5", (text,))] if len(text) > 20 else []
+    return f" {'The same text also stands in' if hidden else 'Still visible with the same text:'} {', '.join(same)}." if same else ""
+
+
 def _drop_edges_of(db, content_hash: str, content: str) -> None:
     """The edges of a memory that is erased. An edge of two that contradict quotes the first words of one, and after an
     update of that one it can still have the hash from before."""
@@ -1981,6 +1989,7 @@ async def memory_delete(
                 summary = (
                     f"Hard-deleted memory {content_hash[:16]} "
                     f"(id={mem_id}, embedding={result.get('deleted_embeddings', 0)})"
+                    f"{_copies_of(db, row['content'], hidden=True)}"
                     f"{'' if _wipe_what_was_deleted(db) else _STILL_IN_THE_FILE.replace('this', 'memory_forget(..., mode=hard_delete)')}"
                 )
             else:
@@ -2127,10 +2136,11 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
         if of_session and of_session[1] in names or path.name.startswith(("working-memory.json", "team-")) and names_it(text(path)):
             path.unlink(missing_ok=True)
     for log in [*(data / "memory-logs").glob("*.jsonl"), data / "memory-logs" / "codex-post-tool.log", data / "memory-staging" / "feedback.jsonl"]:
-        lines = text(log).split("\n")
-        others = [line for line in lines if not names_it(line)]
-        if len(others) < len(lines):
-            log.write_text("\n".join(others), encoding="utf-8")
+        # The log of Codex has entries of several lines: older versions kept the line breaks of a command.
+        entries = re.split(r"(?m)^(?=\[\d+\] sid=)" if log.suffix == ".log" else r"(?<=\n)", text(log))
+        others = [entry for entry in entries if not names_it(entry)]
+        if len(others) < len(entries):
+            log.write_text("".join(others), encoding="utf-8")
     (data / "memory-logs" / "feedback-digest.md").unlink(missing_ok=True)   # quotes searches; made anew from the log each week
 
 
@@ -2210,7 +2220,8 @@ async def memory_forget(
             # Was it deleted before it was hidden? Then it stays deleted when it is restored.
             before = json.loads(row["metadata"])["b12_private"].get("deleted_at") if row["hidden_by"] else row["deleted_at"]
             if mode == "hard_delete":
-                try:
+                try:   # sqlite-vec only marks the place of a deleted vector as free
+                    db.execute("UPDATE memory_embeddings SET content_embedding = zeroblob(length(content_embedding)) WHERE rowid = ?", (row["id"],))
                     db.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (row["id"],))
                 except sqlite3.OperationalError:
                     pass  # table may not exist on older installs
@@ -2229,10 +2240,7 @@ async def memory_forget(
             row = found[0]
             if row["session"] and row["memory_type"] == "session_summary":
                 _drop_notes_of(_names_of_session(db, row["session"]), everything=False)
-            text = re.sub(r"^\[[^\]]{2,40}\]\s*", "", row["content"]).strip()   # hooks put a label before a sentence
-            same = [r[0] for r in db.execute("SELECT content_hash FROM memories WHERE deleted_at IS NULL AND COALESCE(memory_type, '') != 'system' "
-                                             "AND instr(lower(content), lower(?)) > 0 LIMIT 5", (text,))] if len(text) > 20 else []
-            more = f" Still visible with the same text: {', '.join(same)}." if same else ""
+            more = _copies_of(db, row["content"], hidden=mode == "hard_delete")
         elif done < len(found):
             more = f" {len(found) - done} had been deleted before and stay deleted.{more}"
 
@@ -2256,7 +2264,8 @@ async def memory_forget(
                               "([Progress] Searched: ...), and what hooks stored or logged before v11.88. Search for such memories and make them "
                               f"private one by one. The daily backups of the last week and the transcript of the host stay too. {undo}",
             "restore": f"Restored: {count}.{more}",
-            "hard_delete": f"Erased: {count}.{more} The daily backups of the last week still hold it. A key that was captured has to be replaced in any case.",
+            "hard_delete": f"Erased: {count}.{more} If the running session talked about it, its hooks store it again; forget_session prevents that. "
+                           "The daily backups of the last week still hold it. A key that was captured has to be replaced in any case.",
         }[mode]
 
     answer = await _write(_forget_op)

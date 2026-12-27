@@ -131,17 +131,16 @@ def get_db_path() -> str:
 IS_PRIVATE = "(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.b12_private.by') END IS NOT NULL)"
 
 # True for a row of a session that memory_forget was told to forget. The table holds the id of each, or the first twelve
-# characters of it. A row names its session by the id, by a tag, or in older versions by those characters. They count as long
-# as no other session is known that begins with them.
+# characters of it. A row names its session by a tag, by the id, or in older versions by those characters, which count as
+# long as no other session is known that begins with them.
 IS_FORGOTTEN = """EXISTS (
-    SELECT 1 FROM b12_forgotten_sessions AS f, (SELECT CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END AS m)
-    WHERE f.id IN (json_extract(m, '$.session_id'), substr(json_extract(m, '$.session_id'), 1, 12))
+    SELECT 1 FROM b12_forgotten_sessions AS f, (SELECT CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.session_id'),
+        json_extract(metadata, '$.source_session'), json_extract(metadata, '$.session')) END AS s)
+    WHERE f.id IN (s, substr(s, 1, 12))
        OR instr(',' || replace(tags, ' ', '') || ',', ',session:' || f.id || CASE length(f.id) WHEN 12 THEN '' ELSE ',' END) > 0
-       OR json_extract(m, '$.session_id') IS NULL AND EXISTS (
-          SELECT 1 FROM (SELECT COALESCE(json_extract(m, '$.source_session'), json_extract(m, '$.session')) AS s)
-          WHERE f.id IN (s, substr(s, 1, 12)) OR s = substr(f.id, 1, 12) AND NOT EXISTS (
-             SELECT 1 FROM (SELECT CASE WHEN json_valid(o.metadata) THEN json_extract(o.metadata, '$.session_id') END AS other FROM memories AS o)
-             WHERE substr(other, 1, 12) = s AND other != f.id)))"""
+       OR s = substr(f.id, 1, 12) AND NOT EXISTS (
+          SELECT 1 FROM (SELECT CASE WHEN json_valid(o.metadata) THEN json_extract(o.metadata, '$.session_id') END AS other FROM memories AS o)
+          WHERE substr(other, 1, 12) = s AND length(other) > 12 AND other != f.id))"""
 
 
 def session_forgotten(session_id: str) -> bool:

@@ -361,17 +361,22 @@ def cmd_import(args):
         strength = mem.get("strength", 1.0)
         if not isinstance(strength, (int, float)):
             strength = 1.0
-        conn.execute(
-            """INSERT INTO memories
-               (content, metadata, tags, memory_type, content_hash,
-                created_at, updated_at, created_at_iso, updated_at_iso,
-                strength, deleted_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
-            (content, safe_metadata, safe_tags,
-             mem.get("memory_type", "note"), ch,
-             created_at, updated_at, created_at_iso, updated_at_iso, float(strength))
-        )
-        imported += 1
+        try:
+            conn.execute(
+                """INSERT INTO memories
+                   (content, metadata, tags, memory_type, content_hash,
+                    created_at, updated_at, created_at_iso, updated_at_iso,
+                    strength, deleted_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
+                (content, safe_metadata, safe_tags,
+                 mem.get("memory_type", "note"), ch,
+                 created_at, updated_at, created_at_iso, updated_at_iso, float(strength))
+            )
+            imported += 1
+        except sqlite3.IntegrityError as e:
+            if "memory_forget" not in str(e):
+                raise
+            skipped += 1   # it is of a session that memory_forget was told to forget
 
     conn.commit()
     conn.close()
