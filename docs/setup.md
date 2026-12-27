@@ -492,7 +492,8 @@ If you were using the old `mcp-memory-service` (pipx) system:
 cd /path/to/B12
 git pull
 ./install.sh --all    # Re-deploys hooks + scripts, and reloads the MCP daemon if running
-# Restart Claude Code to pick up changes
+                      # Add the flags of the other tools you use, such as --codex --opencode --grok
+# Restart Claude Code and the other tools to pick up changes
 ```
 
 > **macOS MCP daemon:** if the shared MCP daemon (`com.b12.mcp.daemon`) is

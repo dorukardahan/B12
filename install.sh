@@ -3806,7 +3806,7 @@ restart_embed_daemon_if_running() {
 # Main
 # ═════════════════════════════════════════════
 
-echo "B12 Memory System Installer (v11.88.0 — multi-platform)"
+echo "B12 Memory System Installer (v11.88.1 — multi-platform)"
 echo "─────────────────────────────────"
 
 # Full setup: create venv first

@@ -613,6 +613,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.88.1 (2026-12-27)
+
+- B12 works in Grok now: run `./install.sh --grok` once. Sessions that end at the same time keep their own summaries, and the note for the next session is that of the session that worked last. More kinds of passwords and keys stay out of the memory; with OpenCode, run `./install.sh --opencode` once for that. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.88.0 (2026-12-27)
 
 - `memory_forget` hides, forgets and erases what it says, also for the session you are in. The OpenCode plugin loads now and stores whole sentences: run `./install.sh --opencode` once. A session starts with what you stored on purpose for its project, and quoted words are no longer taken for your own. See [CHANGELOG.md](CHANGELOG.md) for details.
