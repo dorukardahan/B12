@@ -119,6 +119,12 @@ def test_the_notes_stand_before_what_may_be_cut(hooks_dir, hook_env, tmp_path):
     goal.write_text("Rebuild the parser.\n" * 600)
     text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
     assert text.startswith("B12 memory. Session: c-1.\n\n🗒 Where this session stood before the compaction:\n" + NOTES) and "Rebuild the parser." in text
+    whole = Path(hook_env["B12_DATA_DIR"]) / "staging" / "spillover-c-1.md"
+    assert "Rebuild the parser." in whole.read_text() and str(whole) in text
+    whole.unlink()
+    next(Path(hook_env["HOME"]).rglob("sqlite_vec.db")).with_name("forgotten-sessions").write_text("c-1\n")   # by memory_forget: no file about it any more
+    text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
+    assert NOTES in text and str(whole) not in text and len(text.encode()) < 9_300 and not whole.exists()
     goal.unlink()
     text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
     assert 0 < text.index("QUESTION TO THE USER") < text.index("📚 Project memories (demo), the newest first:\n- 2001-09-09 [decision] The backup runs at night.")

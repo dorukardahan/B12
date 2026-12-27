@@ -5,6 +5,7 @@ memory_forget could not find the sentences they had stored before.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import fcntl
 import json
@@ -339,3 +340,37 @@ def test_every_row_names_its_session(codex, home, daemon, hooks_dir, hook_env, t
             break
         time.sleep(0.05)
     assert _sessions(home, "the roof") == {KEPT + "-2"}
+
+
+NO_SESSION = {"memory-backup.sh", "memory-browse.sh", "memory-quality-audit.sh", "memory-upgrade.sh"}   # started by hand or by a schedule
+
+
+@pytest.mark.parametrize("session", [FORGOTTEN, KEPT], ids=["forgotten before", "forgotten afterwards"])
+def test_no_hook_leaves_a_trace(session, home, daemon, hooks_dir, hook_env, tmp_path_factory, monkeypatch):
+    """Every hook there is, also a new one, with more text than a start text can hold."""
+    folder = tmp_path_factory.mktemp("transcripts")
+    claude, codex = _transcript(folder, "shed"), folder / "rollout.jsonl"
+    said = [("user", "Paint the shed. " * 300), ("assistant", _decision("shed") + " " + "The shed is wet. " * 300)]
+    codex.write_text("".join(json.dumps(line) + "\n" for line in (
+        {"type": "session_meta", "payload": {"id": session, "cwd": "/w/demo"}},
+        *({"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "text", "text": text}]}} for role, text in said))))
+    anything = {"tool_name": "Bash", "tool_input": {"command": "paint the shed"}, "tool_response": {"stderr": "Error in the shed. " * 300}, "prompt": "Paint the shed.", "source": "compact"}
+    hooks = sorted(path.name for path in hooks_dir.glob("memory-*.sh") if path.name not in NO_SESSION)
+    assert set(HOOKS) <= set(hooks) | {"b12-session-end.py", "b12-precompact.py"}
+    for hook in hooks:
+        _run(hooks_dir, hook_env, hook, session, **{**anything, "transcript_path": str(codex if "codex" in hook else claude), **HOOKS.get(hook, lambda *_: {})(folder, "shed")})
+    before, now = None, _written(home)
+    while before != now:   # some work on in the background
+        time.sleep(1)
+        before, now = now, _written(home)
+    if session == KEPT:
+        assert b"the shed" in now
+        monkeypatch.setattr(server, "DB_PATH", str(next(home.rglob("sqlite_vec.db"))))
+        monkeypatch.setenv("B12_DATA_DIR", hook_env["B12_DATA_DIR"])
+        asyncio.run(server._init_db())
+        assert "gone" in asyncio.run(server.memory_forget(session, mode="forget_session"))
+        asyncio.run(server._shutdown_db())
+        with closing(sqlite3.connect(server.DB_PATH)) as db:
+            assert not db.execute("SELECT content FROM memories WHERE deleted_at IS NULL AND memory_type != 'system'").fetchall()
+        now = b"".join(path.read_bytes() for path in home.rglob("*") if path.is_file() and "sqlite" not in path.name)
+    assert b"the shed" not in now.lower()

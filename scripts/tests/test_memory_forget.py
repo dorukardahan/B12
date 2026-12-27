@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -122,16 +123,20 @@ def test_only_restore_brings_it_back(way, store):
 
 
 def test_the_dashboard_shows_no_text_of_what_is_hidden(store, monkeypatch):
-    """It tells an open page which cards to take away."""
+    """It tells an open page which cards to take away, and which one is back."""
     monkeypatch.setitem(sys.modules, "flask", MagicMock())
     monkeypatch.delitem(sys.modules, "dashboard_server", raising=False)
     import dashboard_server
-    store.call("memory_forget", store.add(KEY))
-    with store.opened() as db:
-        db.row_factory = sqlite3.Row
-        events = {e["event"]: e["preview"] for e in dashboard_server._collect_changed_memory_events(db, 0) if e["memory_type"] != "system"}
+    digest, events = store.add(KEY), []
+    for mode in ("privatize", "restore"):
+        with store.opened() as db:
+            db.execute("UPDATE memories SET created_at = 1, updated_at = 1, deleted_at = deleted_at - 1000")
+        store.call("memory_forget", digest, mode=mode)
+        with store.opened() as db:
+            db.row_factory = sqlite3.Row
+            events += [(e["event"], e["preview"]) for e in dashboard_server._collect_changed_memory_events(db, time.time() - 60) if e["memory_type"] != "system"]
     monkeypatch.delitem(sys.modules, "dashboard_server")
-    assert events == {"deleted": ""}
+    assert events == [("deleted", ""), ("updated", KEY)]
 
 
 @pytest.mark.parametrize("private", [True, {"by": "me"}, "yes"])

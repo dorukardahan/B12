@@ -130,7 +130,8 @@ PYEOF
   }
 
   if command -v b12_codex_emit_with_spillover >/dev/null 2>&1; then
-    EMIT=$(b12_codex_emit_with_spillover "$BODY" "$SID" 2>/dev/null)
+    EMIT=""   # what does not fit goes into a file, but not from a session that memory_forget was told to forget
+    b12_session_forgotten "$SID" || EMIT=$(b12_codex_emit_with_spillover "$BODY" "$SID" 2>/dev/null)
     if [ -z "$EMIT" ]; then
       EMIT=$(_b12_codex_truncate_bytes "$BODY" 9200)
     fi

@@ -2231,7 +2231,8 @@ async def memory_forget(
                 db.execute("DELETE FROM memories WHERE id = ?", (row["id"],))
             elif mode == "restore":
                 db.execute("UPDATE memories SET metadata = json_remove(metadata, '$.b12_private') WHERE id = ?", (row["id"],))
-                db.execute("UPDATE memories SET deleted_at = ? WHERE id = ?", (before, row["id"]))
+                changed = _now() if before is None else (row["updated_at"], row["updated_at_iso"])   # an open dashboard looks for that
+                db.execute("UPDATE memories SET deleted_at = ?, updated_at = ?, updated_at_iso = ? WHERE id = ?", (before, *changed, row["id"]))
             else:
                 db.execute("UPDATE memories SET deleted_at = COALESCE(deleted_at, ?), metadata = json_set("
                            "CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.b12_private', json(?)) WHERE id = ?",
