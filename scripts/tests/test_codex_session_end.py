@@ -457,6 +457,6 @@ def test_the_last_decisions_of_a_session_are_stored(tmp_path, monkeypatch):
 def test_a_decision_of_another_repository_or_branch_is_not_the_same(tags, known, tmp_path):
     """memory_search with the tag of the second repository did not find it."""
     with sqlite3.connect(tmp_path / "db") as db:
-        db.execute("CREATE TABLE memories (content TEXT, tags TEXT, deleted_at REAL, valid_until TEXT)")
+        db.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, tags TEXT, deleted_at REAL, valid_until TEXT)")
         db.execute("INSERT INTO memories (content, tags) VALUES ('[decision] We keep the old gate.', ?)", (tags,))
     assert cse._is_known(str(tmp_path / "db"), "We keep the old gate.", "demo", "git:main,repo:someone/demo") is known

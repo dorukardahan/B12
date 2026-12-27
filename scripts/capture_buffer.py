@@ -72,7 +72,7 @@ def _insert(items, project, session_id):
         fresh = {}
         for item in items:
             text = scrub(item["content"]).encode("utf-8", "replace").decode().strip()   # half of an emoji is no text for SQLite
-            if not statement_is_known(db, text):
+            if not statement_is_known(db, text, str(item.get("project") or project)):
                 fresh.setdefault(without_label(text).lower(), {**item, "content": text})
         for item in fresh.values():
             text, category, session, folder = item["content"], *(str(item.get(key) or other) for key, other in (("category", "general"), ("session_id", session_id), ("project", project)))

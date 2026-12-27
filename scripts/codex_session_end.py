@@ -36,7 +36,7 @@ from shared_patterns import (
     DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
     IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
     TOOL_PREF_RE, CORRECTION_RE, clip, extract_statements,
-    session_forgotten, statement_is_known, IS_PRIVATE,
+    session_forgotten, rows_with_statement, IS_PRIVATE,
 )
 
 
@@ -305,11 +305,11 @@ def _is_known(db_path, text, project_name, git_tags):
     mine = {tag for tag in git_tags.split(",") if tag}
 
     def fits(tags):
-        theirs = {tag for tag in tags if tag.startswith(("git:", "repo:"))}
-        return theirs == mine if theirs else f"proj:{project_name}" in tags
+        theirs = {tag for tag in tags.split(",") if tag.startswith(("git:", "repo:"))}
+        return theirs == mine if theirs else f"proj:{project_name}" in tags.split(",")
     db = sqlite3.connect(db_path, timeout=10)
     try:
-        return statement_is_known(db, text, fits)
+        return any(fits(tags) for _, tags, _ in rows_with_statement(db, text))
     except sqlite3.Error:
         return False   # store_memory will say what is wrong
     finally:

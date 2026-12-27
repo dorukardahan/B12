@@ -1011,12 +1011,13 @@ def store_with(conn):
                       'general': section_hdr.lstrip('# ')}
         for bullet in bullets[:5]:
             sentence = without_label(bullet).lower()
-            if sentence in taken or not is_actionable(bullet) or statement_is_known(conn, bullet):   # other hooks pick up the same ones
+            if sentence in taken or not is_actionable(bullet) or statement_is_known(conn, bullet, project_name):   # other hooks pick up the same ones
                 continue
             taken.add(sentence)
             prefixed = f"[{prefix_map.get(mem_type, mem_type)}] {bullet}"
             micro_texts.append(prefixed)
             micro_meta.append((mem_type, imp, section_hdr))
+    conn.commit()   # statement_is_known may have written a tag
 
     if micro_texts:
         micro_emb_bytes = encode_texts(micro_texts)

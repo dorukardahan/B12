@@ -234,14 +234,23 @@ def without_label(text: str) -> str:
     return _LABEL_RE.sub("", text.strip())
 
 
-def statement_is_known(db, text: str, fits=lambda tags: True) -> bool:
-    """True when the store has this statement, under whatever label: several hooks pick up the same sentence. One that was
-    deleted or made private does not come back either; one that has left the search by its age may be stored again.
-    `fits` can ask for certain tags."""
-    return any(fits((tags or "").split(",")) for tags, in db.execute(
-        "SELECT tags FROM memories WHERE (deleted_at IS NOT NULL OR valid_until IS NULL OR valid_until > datetime('now'))"
+def rows_with_statement(db, text: str) -> list:
+    """id, tags and deleted_at of the memories that hold this statement, under whatever label, without those that have left the
+    search by their age."""
+    return db.execute(
+        "SELECT id, COALESCE(tags, ''), deleted_at FROM memories WHERE (deleted_at IS NOT NULL OR valid_until IS NULL OR valid_until > datetime('now'))"
         " AND lower(CASE WHEN content LIKE '[%] %' THEN ltrim(substr(content, instr(content, '] ') + 2)) ELSE content END) = lower(?)",
-        (without_label(text),)))
+        (without_label(text),)).fetchall()
+
+
+def statement_is_known(db, text: str, project: str) -> bool:
+    """True when the store has this statement: several hooks pick up the same sentence. One that was deleted or made private
+    does not come back either; one that has left the search by its age may be stored again. When only another project has it,
+    the memory gets the tag of this one as well, so that a search in either finds it. The caller commits."""
+    rows, tag = rows_with_statement(db, text), f"proj:{project}"
+    if rows and project and not any(deleted or "proj:" not in tags or f",{tag}," in f",{tags}," for _, tags, deleted in rows):
+        db.execute("UPDATE memories SET tags = tags || ',' || ? WHERE id = ?", (tag, rows[0][0]))
+    return bool(rows)
 
 
 def escape_like(value: str) -> str:

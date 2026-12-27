@@ -126,6 +126,16 @@ def test_the_same_sentence_is_stored_once(home, folder, store):  # noqa: F811
     assert [r[0] for r in _rows(home)][3:] == ["We keep the old gate.", "We keep the lamp."]
 
 
+def test_the_same_sentence_in_another_project_is_found_there_too(home, folder, store):  # noqa: F811
+    """It was thrown away, and a search in the second project did not find it."""
+    with closing(sqlite3.connect(capture_buffer.DB_PATH)) as db, db:
+        db.execute("INSERT INTO memories (content, content_hash, tags, created_at) VALUES (?, 'x', 'proj:other,git:main', 1)", (f"[decision] {BLUE}",))
+    for _ in range(2):
+        store(str(_buffer(folder, BLUE, project="demo")))
+    with closing(sqlite3.connect(capture_buffer.DB_PATH)) as db:
+        assert db.execute("SELECT tags FROM memories").fetchall() == [("proj:other,git:main,proj:demo",)]
+
+
 def test_the_same_text_comes_back_when_it_had_left_the_search(home, folder, store):  # noqa: F811
     store(str(_buffer(folder, BLUE)))
     with closing(sqlite3.connect(capture_buffer.DB_PATH)) as db, db:

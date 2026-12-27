@@ -177,7 +177,8 @@ except ImportError:
 from shared_patterns import statement_is_known
 db = sqlite3.connect(db_path, timeout=10)
 try:
-    high_value = [(cat, text) for cat, text in high_value if not statement_is_known(db, _pii_scrub(text))]
+    high_value = [(cat, text) for cat, text in high_value if not statement_is_known(db, _pii_scrub(text), project_name)]
+    db.commit()
 except sqlite3.Error:
     pass
 db.close()
