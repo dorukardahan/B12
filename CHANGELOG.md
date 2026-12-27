@@ -2,10 +2,12 @@
 
 All notable changes to B12 are documented in this file.
 
-## [Unreleased]
+## [v11.89.0] — 2026-12-27
+
+Important memories stay findable, and what a session has worked out reaches the store.
 
 ### Changed
-- A memory that is marked as important stays in the search for good: one that was stored on purpose with an `importance_score` (or the older `importance`) of 1.5 or more, or with the tag `important` or `critical`. The weekly job hid these too after about 14 weeks without use, while the README said that no memory ever disappears. Every other memory still leaves the search then, and progress notes expire after 14 days as before. The README, `docs/architecture.md` and the memory policy say so now. Important memories that were hidden before this version stay hidden. This brings them back:
+- A memory that is marked as important stays in the search for good: one that was stored on purpose with an `importance_score` (or the older `importance`) of 1.5 or more, or with the tag `important` or `critical`. The weekly job hid these too after about 14 weeks without use, while the README said that no memory ever disappears. Every other memory still leaves the search then, and progress notes expire after 14 days as before. The README, `docs/architecture.md` and the memory policy say so now. Important memories that were hidden before this version stay hidden. This brings them back (#278):
   ```bash
   cd ~/.B12/hooks/scripts && python3 - <<'EOF'
   import sqlite3
@@ -15,35 +17,40 @@ All notable changes to B12 are documented in this file.
           AND valid_until < datetime('now') AND COALESCE(memory_type, '') != 'progress' AND {IS_IMPORTANT}""").rowcount, "memories are back")
   EOF
   ```
-- The policy for the assistant has a new sentence: what has to be found after months gets an `importance_score` of 1.5. **Run the installer again with the flags of the tools you use, so that each of them gets it.**
-- A subagent is shown the memories that belong to its own task, and nothing when its task cannot be told or nothing fits. Agents of a workflow all got the same four lines, and of two agents started together both could get those for the other one.
-- What a tool returns is no longer scanned for sentences to store, since nobody of the session has said it, and no lookup follows a failed command. Neither ever worked in Claude Code, which sends the output under another name.
-- The prompt hook no longer writes the first words of each prompt into its log (`memory-logs/feedback.jsonl`).
-- The prompt hook shows with each memory the date it was stored. It no longer looks up the reports of subagents and teammates, which arrive like a prompt.
+- The policy for the assistant has a new sentence: what has to be found after months gets an `importance_score` of 1.5. **Run the installer again with the flags of the tools you use, so that each of them gets it.** (#278)
+- A subagent is shown the memories that belong to its own task, and nothing when its task cannot be told or nothing fits. Agents of a workflow all got the same four lines, and of two agents started together both could get those for the other one. (#278)
+- What a tool returns is no longer scanned for sentences to store, since nobody of the session has said it, and no lookup follows a failed command. Neither ever worked in Claude Code, which sends the output under another name. (#279)
+- The prompt hook no longer writes the first words of each prompt into its log (`memory-logs/feedback.jsonl`). (#279)
+- The prompt hook shows with each memory the date it was stored. It no longer looks up the reports of subagents and teammates, which arrive like a prompt. (#278)
 
 ### Fixed
-- An `importance_score` of 1.5 stays one when the text of the memory holds words such as "remember" or "unutma". They are worth 0.9 by themselves, and that replaced the 1.5. A score that a client sends as text counts too.
-- `memory_search` finds an important memory when it is old, too. Its age pushed it behind everything newer, even when it was the best answer.
-- Of two copies of a memory the nightly job keeps the one that is marked as important, also when it is the newer one.
-- A memory that has left the search comes back when the same text is stored again. The answer was "Stored memory", and nobody could find it. One that `memory_update` brings back with `{"valid_until": null}` stays; the next weekly job hid it again.
-- After a compaction the prompt hook can show a memory again that it had shown before. The list of what a session has seen, and its token count, outlived the context they belonged to.
-- A resumed session is not told about itself as the last session.
-- A summary that an old version wrote with "User messages: 0" is not shown at the start any more. What it lists as decisions is mostly half sentences.
-- The files a session works on are kept for each session. All sessions shared one file, and each change of another one emptied it. Temporary files are left out, and a file of the project is named with its path.
-- `memory_search` with a limit of 23 or more finds memories by their meaning again. It asked sqlite-vec for more neighbours than that can give, and got none.
-- The end of a session stores what the Stop and SubagentStop hooks have picked up. Only a tool call with three such sentences did, so those of the last reply were often deleted a day later. What a session leaves that never ends is stored after a day too.
-- Sessions that end together keep all their memories. Each kept the store locked while the model worked on its sentences, and the others gave up after ten seconds. Now the store is locked for each single write only, a busy one is tried again for minutes, and a summary that could not be stored is stored at the end of another session. When a session ends twice, the later summary counts, whichever is stored first.
-- A sentence is stored once, also when several hooks pick it up. The compaction hook wrote it as "[error_fix] ..." and the end of the session as "[Error Fix] ...".
-- In Turkish replies the announcement of a next step ("..., nedenine bakıyorum.") is no longer stored as a decision or an error.
-- The end of a session no longer stores lists of used tools as memories. Progress notes expire 14 days after the first end of a session, as intended; each further end put that off again.
-- The end of a Codex session stores its last decisions, not its first ones.
-- Keys and passwords are covered in tags, in nested metadata, in `memory_update` and in the reasons for deleting a memory as well, and in the files and logs that the hooks keep. In the store itself the text of a memory was covered before. Logs of older versions keep what they hold; `feedback.jsonl`, `slash-commands.jsonl` and `codex-post-tool.log` in `~/.B12/memory-logs` can be deleted.
-- The scrubber knows more shapes: a `SECRET_KEY` of Django and other keys and passwords with brackets and symbols, short values after `client_secret=`, `ACCESS_TOKEN=` and the like (from eight characters), `DB_PASS=` and `pwd=`, client secrets of Azure, keys of OpenRouter, Kimi, ElevenLabs, SendGrid, Notion, Linear, DigitalOcean and Discord, `sk-` keys of 32 characters, webhook addresses of Slack and Discord, `Authorization: Basic`, `curl -u name:password`, the private key of a wallet and a seed phrase, a private key that was cut off, and a password in a sentence ("the password of the server is ...", "şifresi ..."). A value of letters only still looks like any other word and stays, so does a short password without a symbol in the middle of a sentence, and what is stored already does not change. **With OpenCode, run `./install.sh --opencode` once,** because its plugin has its own copy of these rules.
+- An `importance_score` of 1.5 stays one when the text of the memory holds words such as "remember" or "unutma". They are worth 0.9 by themselves, and that replaced the 1.5. A score that a client sends as text counts too. (#278)
+- `memory_search` finds an important memory when it is old, too. Its age pushed it behind everything newer, even when it was the best answer. (#279)
+- Of two copies of a memory the nightly job keeps the one that is marked as important, also when it is the newer one. (#278)
+- A memory that has left the search comes back when the same text is stored again. The answer was "Stored memory", and nobody could find it. One that `memory_update` brings back with `{"valid_until": null}` stays; the next weekly job hid it again. (#278)
+- After a compaction the prompt hook can show a memory again that it had shown before. The list of what a session has seen, and its token count, outlived the context they belonged to. (#278)
+- A resumed session is not told about itself as the last session. (#278)
+- A summary that an old version wrote with "User messages: 0" is not shown at the start any more. What it lists as decisions is mostly half sentences. (#278)
+- The files a session works on are kept for each session. All sessions shared one file, and each change of another one emptied it. Temporary files are left out, and a file of the project is named with its path. (#278)
+- `memory_search` with a limit of 23 or more finds memories by their meaning again. It asked sqlite-vec for more neighbours than that can give, and got none. (#278)
+- The end of a session stores what the Stop and SubagentStop hooks have picked up. Only a tool call with three such sentences did, so those of the last reply were often deleted a day later. What a session leaves that never ends is stored after a day too. (#279)
+- Sessions that end together keep all their memories. Each kept the store locked while the model worked on its sentences, and the others gave up after ten seconds. Now the store is locked for each single write only, a busy one is tried again for minutes, and a summary that could not be stored is stored at the end of another session. When a session ends twice, the later summary counts, whichever is stored first. (#279)
+- A sentence is stored once, also when several hooks pick it up. The compaction hook wrote it as "[error_fix] ..." and the end of the session as "[Error Fix] ...". (#279)
+- In Turkish replies the announcement of a next step ("..., sebebini yarın arayacağım.") is no longer stored as a decision or an error. (#279)
+- The end of a session no longer stores lists of used tools as memories. Progress notes expire 14 days after the first end of a session, as intended; each further end put that off again. (#279)
+- The end of a Codex session stores its last decisions, not its first ones. (#279)
+- Keys and passwords are covered in tags, in nested metadata, in `memory_update` and in the reasons for deleting a memory as well, and in the files and logs that the hooks keep. In the store itself the text of a memory was covered before. Logs of older versions keep what they hold; `feedback.jsonl`, `slash-commands.jsonl` and `codex-post-tool.log` in `~/.B12/memory-logs` can be deleted. (#279)
+- The scrubber knows more shapes: a `SECRET_KEY` of Django and other keys and passwords with brackets and symbols, short values after `client_secret=`, `ACCESS_TOKEN=` and the like (from eight characters), `DB_PASS=` and `pwd=`, client secrets of Azure, keys of OpenRouter, Kimi, ElevenLabs, SendGrid, Notion, Linear, DigitalOcean and Discord, `sk-` keys of 32 characters, webhook addresses of Slack and Discord, `Authorization: Basic`, `curl -u name:password`, the private key of a wallet and a seed phrase, a private key that was cut off, and a password in a sentence ("the password of the server is ...", "şifresi ..."). A value of letters only still looks like any other word and stays, so does a short password without a symbol in the middle of a sentence, and what is stored already does not change. **With OpenCode, run `./install.sh --opencode` once,** because its plugin has its own copy of these rules. (#279)
+- A session keeps B12 while its server is away. After 45 seconds the connection was given up, and Claude Code does not start it again by itself. Now the proxy keeps trying for as long as the session is open, and a request in the meantime gets an answer that says so. When the proxy does end, the reason stands on stderr. (#280)
+- One long message no longer ends the connection. The limit was 64 KiB for one line, less than some answers of `memory_search`; now it is 16 MiB. A single memory can have 200,000 characters. (#280)
+- `./install.sh --codex` changes only the entry of B12 in `~/.codex/config.toml`. It deleted entries such as `[[skills.config]]` and `[[hooks.PreToolUse]]` that stood below the tables of B12, switched a B12 on again that somebody had switched off, and dropped settings and approvals of the user. The check of the embedding model at the end of each installation no longer changes an approval, and writes nothing that it cannot check. (#280)
+- A `B12_DATA_DIR` that begins with "~", as in the README, is the home folder in the hooks too. They made a folder named "~" in the project and put their files there. (#280)
+- `memory-quality-audit.sh --fix` erases a deleted memory after 90 days, like the weekly clean-up, and its vector and links with it. It erased the memory after 30 days and the vector after 7, so it could not be restored in full. (#280)
 
 ### Removed
-- The hook that stored edits of `CLAUDE.md` and `MEMORY.md` (`memory-file-changed.sh`). It stored the first lines of the file and not what was changed. The memories it has stored begin with `[user_edit:`; `memory_delete` removes them.
-- The parts CROSS-PROJECT and LIKELY-NEXT FILES of the start text. They were the same at every start of a project and had little to do with the work. With them go `scripts/file_pagerank.py`, its settings `B12_PAGERANK_*`, and the index of topics that the nightly job wrote (`memory-consolidate.py --index`).
-- The note about possible contradictions below a shown memory. Of 34 pairs that were checked by hand none was a contradiction. The nightly job still links such pairs for the dashboard. `B12_CONTRA_SURFACE_THRESHOLD` has no effect any more.
+- The hook that stored edits of `CLAUDE.md` and `MEMORY.md` (`memory-file-changed.sh`). It stored the first lines of the file and not what was changed. The memories it has stored begin with `[user_edit:`; `memory_delete` removes them. (#279)
+- The parts CROSS-PROJECT and LIKELY-NEXT FILES of the start text. They were the same at every start of a project and had little to do with the work. With them go `scripts/file_pagerank.py`, its settings `B12_PAGERANK_*`, and the index of topics that the nightly job wrote (`memory-consolidate.py --index`). (#278)
+- The note about possible contradictions below a shown memory. Of 34 pairs that were checked by hand none was a contradiction. The nightly job still links such pairs for the dashboard. `B12_CONTRA_SURFACE_THRESHOLD` has no effect any more. (#278)
 
 ## [v11.88.1] — 2026-12-27
 

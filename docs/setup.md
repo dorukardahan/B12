@@ -522,7 +522,7 @@ B12 also works with OpenAI's Codex CLI. The same MCP server and SQLite database 
 
 ### What `--codex` Does
 
-1. Injects B12 MCP server config into `~/.codex/config.toml`
+1. Injects B12 MCP server config into `~/.codex/config.toml`. Only the tables of B12 change there, and in them only the program and the embedding model: what you set yourself stays, also `enabled = false` and the approvals of the tools. A default that is missing is added. Comments in and between these tables are lost when one of them changes
 2. Appends B12 memory instructions to `~/.codex/AGENTS.md` (between `<!-- B12-MEMORY-START -->` and `<!-- B12-MEMORY-END -->` markers)
 3. Registers the session and turn hooks in `~/.codex/hooks.json`
 4. Installs a Codex-specific B12 skill to `~/.agents/skills/b12-memory/`, the user skill root that Codex CLI and the ChatGPT desktop app both read (Codex 0.163 treats `~/.codex/skills` as a deprecated fallback, so the installer removes B12's old copy there). Its `agents/openai.yaml` limits the skill to Codex, because ChatGPT chat has no B12 MCP server. If `~/.agents/skills/b12-memory` already holds a skill that B12 did not write, the installer leaves it unchanged and warns, and the verify step reports the B12 skill as not installed; move that skill aside and re-run `./install.sh --codex` to install B12's. B12 records the SHA-256 of the `SKILL.md` and `agents/openai.yaml` it wrote in `.b12-installed`, so a B12 copy whose files you edit or remove afterwards counts as yours

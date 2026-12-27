@@ -22,6 +22,7 @@ else
     DB_PATH="$HOME/.local/share/mcp-memory/sqlite_vec.db"
   fi
 fi
+case "${B12_DATA_DIR:-}" in "~" | "~/"*) export B12_DATA_DIR="$HOME${B12_DATA_DIR#"~"}" ;; esac   # as in _b12_common.sh
 BACKUP_DIR="${B12_DATA_DIR:-$HOME/.B12}/memory-backups"
 MAX_BACKUPS=7
 

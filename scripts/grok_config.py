@@ -11,6 +11,8 @@ when the new text says the same as before in everything but B12. Exit codes: 0 d
 it off; 1 not done, or no. The reason is on stderr.
 """
 import copy
+import errno
+import functools
 import hashlib
 import json
 import os
@@ -41,6 +43,8 @@ def write(path, text, wanted):
     if not right:
         sys.exit(f'{path} is written in a form that is not known here; nothing was changed')
     path = os.path.realpath(path)
+    if not os.access(path, os.W_OK):   # replacing it would work all the same
+        raise PermissionError(errno.EACCES, 'the file is write-protected')
     fd, new = tempfile.mkstemp(prefix='.b12-', dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
@@ -98,19 +102,23 @@ def register(path, python, script, data_dir):
     wanted = copy.deepcopy(config)
     wanted.setdefault('mcp_servers', {})['B12'] = entry
     if wanted != config:
-        write(path, with_server(text, entry), wanted)
+        write(path, with_server(text, tables(entry)), wanted)
     return 0 if registered(wanted) else 3
 
 
-def with_server(text, entry):
-    """The text with this table of B12, in the place of the old ones or at the end."""
+def tables(entry):
+    return ['[mcp_servers.B12]', *(f'{toml_key(k)} = {toml(v)}' for k, v in entry.items() if k != 'env'), '',
+            '[mcp_servers.B12.env]', *(f'{toml_key(k)} = {toml(v)}' for k, v in entry['env'].items())]
+
+
+def with_server(text, new):
+    """The text with these lines for B12, in the place of its old tables or at the end."""
     end = '\r\n' if '\r\n' in text else '\n'
-    block = ''.join(f'{line}{end}' for line in [
-        '[mcp_servers.B12]', *(f'{toml_key(k)} = {toml(v)}' for k, v in entry.items() if k != 'env'), '',
-        '[mcp_servers.B12.env]', *(f'{toml_key(k)} = {toml(v)}' for k, v in entry['env'].items())])
+    block = ''.join(f'{line}{end}' for line in new)
+    mark = '\ufeff' if text.startswith('\ufeff') else ''   # stays the first character, also when B12 comes first
     # Comments and empty lines below the old tables belong to what comes next.
     lines, below, place, in_b12 = [], [], None, False
-    for line in LINES.findall(text):
+    for line in LINES.findall(text.removeprefix(mark)):
         names = header(line)
         if names is not None:
             in_b12 = names[:2] == ['mcp_servers', 'B12']
@@ -131,11 +139,11 @@ def with_server(text, entry):
     before, after = ''.join(lines[:place]), ''.join(lines[place:])
     if before and not before.endswith('\n'):
         before += end
-    if before.strip('\ufeff\r\n') and not before.endswith(end * 2):
+    if before.strip('\r\n') and not before.endswith(end * 2):
         before += end
     if after and not after.startswith(end):
         block += end
-    return before + block + after
+    return mark + before + block + after
 
 
 def plugin_state(config, folder):
@@ -179,21 +187,30 @@ def switch_on(path, folder):
     return 0
 
 
+def says_why(main):
+    """A reason on stderr and exit code 1 for a file that cannot be read or changed."""
+    @functools.wraps(main)
+    def guarded(what, path, *more):
+        try:
+            return main(what, path, *more)
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+            print(f'{path}: {error}', file=sys.stderr)
+        except (AttributeError, RecursionError, TypeError, ValueError):   # a value of another kind, such as enabled = "all"
+            print(f'{path} is written in a form that is not known here; nothing was changed', file=sys.stderr)
+        return 1
+    return guarded
+
+
+@says_why
 def main(what, path, *more):
-    try:
-        if what == 'register':
-            return register(path, *more)
-        if what == 'switch-on':
-            return switch_on(path, *more)
-        config = loads(read(path))
-        if what == 'registered':
-            return 0 if registered(config) else 1
-        return {'on': 0, 'off': 3}.get(plugin_state(config, *more), 1)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        print(f'{path}: {error}', file=sys.stderr)
-    except (AttributeError, RecursionError, TypeError, ValueError):   # a value of another kind, such as enabled = "all"
-        print(f'{path} is written in a form that is not known here; nothing was changed', file=sys.stderr)
-    return 1
+    if what == 'register':
+        return register(path, *more)
+    if what == 'switch-on':
+        return switch_on(path, *more)
+    config = loads(read(path))
+    if what == 'registered':
+        return 0 if registered(config) else 1
+    return {'on': 0, 'off': 3}.get(plugin_state(config, *more), 1)
 
 
 if __name__ == '__main__':

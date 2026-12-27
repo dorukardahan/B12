@@ -170,6 +170,29 @@ def test_real_shared_daemon_initializes_with_installed_mcp_sdk(tmp_path: Path) -
         _assert_initialize_response(json.loads(response.splitlines()[0]))
 
 
+def test_long_request_passes_the_proxy_and_the_daemon(tmp_path: Path) -> None:
+    env = {**_compat_env(tmp_path), "B12_MCP_FORCE_STDIO": ""}
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "no_such_tool", "arguments": {"text": "x" * 1_000_000}}}
+    ping = {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}
+    with _daemon(env):
+        proxy = subprocess.Popen([sys.executable, str(SCRIPTS / "b12_mcp_server.py")], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            answers = []
+            for messages in ((_INITIALIZE,), (_INITIALIZED, call), (ping,)):
+                try:
+                    proxy.stdin.write("".join(json.dumps(m) + "\n" for m in messages))
+                    proxy.stdin.flush()
+                except BrokenPipeError:
+                    pass
+                line = proxy.stdout.readline()
+                assert line, f"the proxy ended after {answers}"
+                answers.append(json.loads(line)["id"])
+            assert answers == [1, 2, 3]
+        finally:
+            proxy.kill()
+            proxy.communicate()
+
+
 @pytest.mark.parametrize("mode, version", [("auto", "2026-07-28"), ("legacy", "2025-11-25")])
 def test_a_client_of_either_protocol_uses_the_tools(mode: str, version: str, tmp_path: Path) -> None:
     """The client of SDK v2 asks `server/discover` first, as Claude Code does, and v2 answers in the new protocol.

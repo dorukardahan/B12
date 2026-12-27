@@ -353,6 +353,7 @@ def test_mcp_daemon_deleted_executable_drains_inflight_request_before_exit(tmp_p
             fake = types.ModuleType("b12_mcp_server")
             fake.server = types.SimpleNamespace(_mcp_server=FakeLowLevelServer())
             fake._DAEMON_MODE = False
+            fake.STREAM_LINE_LIMIT = 2 ** 24
             @asynccontextmanager
             async def lifespan(server):
                 yield None

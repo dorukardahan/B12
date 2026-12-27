@@ -8,6 +8,7 @@
 
 set -o pipefail 2>/dev/null || true
 
+case "${B12_DATA_DIR:-}" in "~" | "~/"*) export B12_DATA_DIR="$HOME${B12_DATA_DIR#"~"}" ;; esac   # as in _b12_common.sh
 B12_BASE="${B12_DATA_DIR:-$HOME/.B12}"
 STATE_DIR="$B12_BASE/state"
 LOG_DIR="$B12_BASE/memory-logs"

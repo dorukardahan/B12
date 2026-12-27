@@ -598,7 +598,7 @@ _LEANS_BACK_RE = re.compile(
 _NEXT_STEP_RE = re.compile(
     r"^(?:(?:now |next,? )?(?:I['’]ll|I will|I['’]m going to|let me)|if you (?:want|like)|şimdi|birazdan|istersen)\b",
     re.IGNORECASE)
-# In Turkish the verb stands at the end, so there it shows: "..., nedenine bakıyorum.", "... yarın deneyeceğim." What the
+# In Turkish the verb stands at the end, so there it shows: "..., yenisini kuruyorum.", "... yarın deneyeceğim." What the
 # agent recommends or thinks, and what it can or cannot do, says something in the same form.
 _NEXT_STEP_AT_END_RE = re.compile(
     r"(?<!öner)(?<!önerm)(?<!düşün)(?<!düşünm)(?<!tavsiye ed)(?<!tavsiye etm)(?<!tercih ed)(?<!tercih etm)(?<![ae]bil)(?<![ae]m)(?<![ae]m[ae]y)"

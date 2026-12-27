@@ -22,6 +22,7 @@ for arg in "$@"; do
 done
 
 VENV_PYTHON="$HOME/.local/b12-venv/bin/python3"
+case "${B12_DATA_DIR:-}" in "~" | "~/"*) export B12_DATA_DIR="$HOME${B12_DATA_DIR#"~"}" ;; esac   # as in _b12_common.sh
 LOG_DIR="${B12_DATA_DIR:-$HOME/.B12}/memory-logs"
 mkdir -p "$LOG_DIR"
 
@@ -187,25 +188,18 @@ lines.append("")
 lines.append("## Quality Issues")
 issues = []
 
+# A hidden memory can be brought back for 90 days (b12_gc.py), and so its vector stays as long.
+LONG_HIDDEN = "deleted_at < unixepoch('now') - 90 * 86400"
+
 # ── Check 1: Stale embeddings (for deleted/nonexistent memories) ──
 # What memory_forget made private is hidden, not thrown away: its vector and its edges stay too.
 PRIVATE = "(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.b12_private.by') END IS NOT NULL)"
-stale_embeddings = conn.execute(f"""
-    SELECT COUNT(*) FROM memory_embeddings
-    WHERE rowid NOT IN (SELECT id FROM memories WHERE deleted_at IS NULL OR {PRIVATE})
-""").fetchone()[0]
+STALE = f"rowid NOT IN (SELECT id FROM memories WHERE deleted_at IS NULL OR NOT {LONG_HIDDEN} OR {PRIVATE})"
+stale_embeddings = conn.execute(f"SELECT COUNT(*) FROM memory_embeddings WHERE {STALE}").fetchone()[0]
 if stale_embeddings > 0:
     issues.append(f"### Stale embeddings (orphaned): {stale_embeddings}")
     if fix_mode:
-        conn.execute(f"""
-            DELETE FROM memory_embeddings
-            WHERE rowid IN (
-                SELECT m.id FROM memories m
-                WHERE m.deleted_at IS NOT NULL
-                  AND m.deleted_at < unixepoch('now') - 604800 AND NOT {PRIVATE}
-            )
-            OR rowid NOT IN (SELECT id FROM memories)
-        """)
+        conn.execute(f"DELETE FROM memory_embeddings WHERE {STALE}")
         conn.commit()
         fix_actions.append(f"Deleted {stale_embeddings} stale embeddings")
         issues.append(f"  - **FIXED**: Deleted {stale_embeddings} stale embeddings")
@@ -313,8 +307,8 @@ if importance_dist:
     issues.append("")
 
 # ── Check 7: Orphaned graph edges ──
-ORPHANED = f"""source_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL OR {PRIVATE})
-    OR target_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL OR {PRIVATE})"""
+KEPT = f"SELECT content_hash FROM memories WHERE deleted_at IS NULL OR NOT {LONG_HIDDEN} OR {PRIVATE}"
+ORPHANED = f"source_hash NOT IN ({KEPT}) OR target_hash NOT IN ({KEPT})"
 orphaned_edges = conn.execute(f"SELECT COUNT(*) FROM memory_graph WHERE {ORPHANED}").fetchone()[0]
 if orphaned_edges > 0:
     issues.append(f"### Orphaned graph edges: {orphaned_edges}")
@@ -325,15 +319,15 @@ if orphaned_edges > 0:
         issues.append(f"  - **FIXED**: Deleted {orphaned_edges} orphaned graph edges")
     issues.append("")
 
-# ── Check 8: Tombstone hard-delete (soft-deleted >30 days ago) ──
-OLD_TOMBSTONE = f"deleted_at < unixepoch('now') - 2592000 AND NOT {PRIVATE}"
+# ── Check 8: Tombstone hard-delete (soft-deleted >90 days ago) ──
+OLD_TOMBSTONE = f"{LONG_HIDDEN} AND NOT {PRIVATE}"
 old_tombstones = conn.execute(f"SELECT COUNT(*) FROM memories WHERE {OLD_TOMBSTONE}").fetchone()[0]
 if old_tombstones > 0:
-    issues.append(f"### Old tombstones (>30 days): {old_tombstones}")
+    issues.append(f"### Old tombstones (>90 days): {old_tombstones}")
     if fix_mode:
         conn.execute(f"DELETE FROM memories WHERE {OLD_TOMBSTONE}")
         conn.commit()
-        fix_actions.append(f"Hard-deleted {old_tombstones} tombstones (>30 days)")
+        fix_actions.append(f"Hard-deleted {old_tombstones} tombstones (>90 days)")
         issues.append(f"  - **FIXED**: Hard-deleted {old_tombstones} tombstones")
     issues.append("")
 

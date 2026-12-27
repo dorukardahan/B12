@@ -27,6 +27,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import b12_cli  # noqa: E402
 import b12_gc  # noqa: E402
+import b12_health_report  # noqa: E402
 import codex_session_end  # noqa: E402
 import export_import  # noqa: E402
 from shared_patterns import notes_lock  # noqa: E402
@@ -188,8 +189,8 @@ def _collect(store):
     b12_gc.collect(str(store.path), age_days=-1, dry_run=False, vacuum=False, logger=logging.getLogger("test"))
 
 
-def _audit(store):
-    """memory-quality-audit.sh --fix, when it is all a month old"""
+def _audit(store, days=100):
+    """memory-quality-audit.sh --fix, that many days later"""
     script = (Path(server.__file__).parents[1] / "hooks" / "memory-quality-audit.sh").read_text()
     code = script.split("<< 'PYEOF'\n")[1].split("\nPYEOF")[0]
     home = store.path.parent / "home"
@@ -197,8 +198,30 @@ def _audit(store):
         (home / folder / "mcp-memory").mkdir(parents=True)
         (home / folder / "mcp-memory" / "sqlite_vec.db").symlink_to(store.path)
     with store.opened() as db:
-        db.execute("UPDATE memories SET deleted_at = deleted_at - 40 * 86400")
+        db.execute("UPDATE memories SET deleted_at = deleted_at - ? * 86400", (days,))
     subprocess.run([sys.executable, "-", str(home / "report.md"), "true", "true"], input=code, env={**os.environ, "HOME": str(home)}, check=True, text=True, timeout=60)
+
+
+def test_a_very_long_text_is_not_stored(store):
+    """Such a text did not get through the connection before. Looking for keys in it would stop the server for all sessions."""
+    assert "Not stored" in store.call("memory_store", "word " * 50_000)
+    assert "Stored" in store.call("memory_store", "We keep the long list. " * 5_000)
+
+
+@pytest.mark.parametrize("days, left", [(40, 1), (100, 0)])
+def test_a_deleted_memory_can_be_restored_for_ninety_days(days, left, store):
+    """The weekly job of B12 waits so long. The audit with --fix erased it after thirty days, and its vector after seven."""
+    digest = store.add("The old key was thrown away.")
+    with store.opened() as db:
+        db.execute("INSERT INTO memory_embeddings (rowid, content_embedding) VALUES (1, ?)", (b"\0\0\x80?" + b"\0" * 4092,))
+        db.execute("INSERT INTO memory_graph (source_hash, target_hash, similarity, relationship_type, created_at) VALUES (?, ?, 0.9, 'related', 1)", (digest, digest))
+    store.call("memory_delete", digest)
+    with closing(sqlite3.connect(store.path)) as db:   # what the health report wants to have cleaned up
+        db.execute("UPDATE memories SET deleted_at = deleted_at - ? * 86400", (days,))
+        assert b12_health_report._section_top_issues(db)["orphaned_edges"] == 1 - left
+    _audit(store, days)
+    counts = [store.rows(f"SELECT COUNT(*) FROM {what}")[0][0] for what in ("memories WHERE memory_type != 'system'", "memory_embeddings", "memory_graph")]
+    assert counts == [left] * 3
 
 
 @pytest.mark.parametrize("clean_up", [_collect, _audit])

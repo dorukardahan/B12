@@ -8,8 +8,9 @@ every *already-deployed* B12 config:
   - Claude Code: ``~/.claude.json`` and ``~/.claude*/.claude.json``
   - Codex CLI:   ``~/.codex/config.toml``
 
-It also ensures the Codex ``[mcp_servers.B12.tools.memory_store]``
-``approval_mode = "auto"`` block is present (the silent-store pattern).
+It also ensures that the Codex ``[mcp_servers.B12.tools.memory_store]``
+block has an ``approval_mode``: "auto" (the silent-store pattern), unless
+the user has set another one.
 
 Why this exists
 ---------------
@@ -42,6 +43,11 @@ import os
 import re
 import sqlite3
 import sys
+
+try:
+    import tomllib
+except ImportError:   # Python before 3.11
+    tomllib = None
 
 # Embedding dimension → canonical model id. ONLY the current canonical
 # model is mapped. We deliberately do NOT map legacy dimensions: B12's
@@ -157,6 +163,28 @@ def _toml_section_of(line):
     return None
 
 
+def _table_of_b12(text):
+    """What Codex reads there, in whatever form it is written. None when that cannot be told."""
+    try:
+        return dict(tomllib.loads(text.removeprefix("\ufeff"))["mcp_servers"]["B12"])
+    except (AttributeError, KeyError, RecursionError, TypeError, ValueError):   # AttributeError: no tomllib
+        return None
+
+
+def _only_b12_differs(before, after):
+    """False for a file that Codex could not read afterwards, or where the lines of B12 stand in a text. Without tomllib
+    (Python 3.10 and older) nobody can tell, so nothing is written."""
+    if tomllib is None:
+        return False
+    try:
+        configs = [tomllib.loads(text.removeprefix("\ufeff")) for text in (before, after)]
+        for config in configs:
+            del config["mcp_servers"]["B12"]
+    except (KeyError, RecursionError, TypeError, ValueError):
+        return False
+    return configs[0] == configs[1]
+
+
 def heal_codex(path, want, check):
     """Heal MCP_EMBEDDING_MODEL + ensure memory_store approval_mode in codex toml."""
     if not os.path.isfile(path):
@@ -174,7 +202,6 @@ def heal_codex(path, want, check):
     model_idx = None          # line index of its MCP_EMBEDDING_MODEL line, if any
     model_cur = None          # current model value, if the key exists
     approval_hdr_idx = None   # line index of the [..memory_store] header, if any
-    approval_idx = None       # line index of its approval_mode line, if any
     approval_cur = None       # current approval_mode value, if the key exists
     for i, ln in enumerate(lines):
         sec = _toml_section_of(ln)
@@ -185,6 +212,8 @@ def heal_codex(path, want, check):
             elif sec == "mcp_servers.B12.tools.memory_store":
                 approval_hdr_idx = i
             continue
+        if cur_section == "mcp_servers.B12" and re.match(r"\s*url\s*=", ln):
+            return ("skip", "reached under a url, where Codex allows no env")
         # Match TOML basic ("...") AND literal ('...') strings — the \1
         # backreference requires matching quotes. The trailing
         # (?:#.*)? allows a valid inline comment after the value
@@ -198,9 +227,17 @@ def heal_codex(path, want, check):
         elif cur_section == "mcp_servers.B12.tools.memory_store":
             m = re.match(r"""\s*approval_mode\s*=\s*(['"])(.*?)\1\s*(?:#.*)?$""", ln)
             if m:
-                approval_cur, approval_idx = m.group(2), i
+                approval_cur = m.group(2)
 
-    # Both the model key and the approval key must end up EXACTLY right.
+    # What the lines do not show: an env on one line, a quoted key, an approval for all tools.
+    table = _table_of_b12("".join(lines))
+    if table is not None:
+        env, tools = (table.get(name) if isinstance(table.get(name), dict) else {} for name in ("env", "tools"))
+        model_cur = env.get("MCP_EMBEDDING_MODEL")
+        store = tools.get("memory_store")
+        approval_cur = (store.get("approval_mode") if isinstance(store, dict) else None) or table.get("default_tools_approval_mode")
+
+    # The model key must end up EXACTLY right; an approval of the user stays.
     # model_cur is None when the key is missing — treat that as drift too
     # (symmetric with heal_json), else a missing key on a non-1024 DB would
     # silently fall back to the server default and re-create the mismatch.
@@ -214,11 +251,9 @@ def heal_codex(path, want, check):
             changes.append(f'add MCP_EMBEDDING_MODEL="{want}" (key missing)')
         else:
             changes.append(f'add [mcp_servers.B12.env] MCP_EMBEDDING_MODEL="{want}"')
-    approval_needs = approval_cur != "auto"
+    approval_needs = approval_cur is None
     if approval_needs:
-        if approval_idx is not None:
-            changes.append(f'approval_mode {approval_cur!r} → "auto"')
-        elif approval_hdr_idx is not None:
+        if approval_hdr_idx is not None:
             changes.append('set approval_mode="auto" (key missing)')
         else:
             changes.append('add [mcp_servers.B12.tools.memory_store] approval_mode="auto"')
@@ -228,21 +263,20 @@ def heal_codex(path, want, check):
     if check:
         return ("drift", "; ".join(changes))
 
+    before = "".join(lines)
     model_line = f'MCP_EMBEDDING_MODEL = "{want}"\n'
     approval_line = 'approval_mode = "auto"\n'
 
-    # 1) In-place rewrites of existing keys (no index shift).
+    # 1) In-place rewrite of an existing key (no index shift).
     if model_needs and model_idx is not None:
         lines[model_idx] = model_line
-    if approval_needs and approval_idx is not None:
-        lines[approval_idx] = approval_line
 
     # 2) Insert a key under an existing header. Apply DESCENDING by index so
     #    an earlier insert doesn't invalidate a later insert's index.
     inserts = []
     if model_needs and model_idx is None and env_hdr_idx is not None:
         inserts.append((env_hdr_idx + 1, model_line))
-    if approval_needs and approval_idx is None and approval_hdr_idx is not None:
+    if approval_needs and approval_hdr_idx is not None:
         inserts.append((approval_hdr_idx + 1, approval_line))
     for idx, text in sorted(inserts, reverse=True):
         lines.insert(idx, text)
@@ -251,11 +285,13 @@ def heal_codex(path, want, check):
     appended = []
     if model_needs and model_idx is None and env_hdr_idx is None:
         appended.append(f"\n[mcp_servers.B12.env]\n{model_line}")
-    if approval_needs and approval_idx is None and approval_hdr_idx is None:
+    if approval_needs and approval_hdr_idx is None:
         appended.append(f"\n[mcp_servers.B12.tools.memory_store]\n{approval_line}")
     content = "".join(lines)
     if appended:
         content = content.rstrip("\n") + "\n" + "".join(appended)
+    if not _only_b12_differs(before, content):
+        return ("drift", "; ".join(changes))
 
     with open(path, "w") as f:
         f.write(content)

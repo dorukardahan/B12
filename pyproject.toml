@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "b12-memory"
-version = "11.88.1"
+version = "11.89.0"
 description = "Persistent cross-session memory system for AI coding assistants"
 readme = "README.md"
 license = "MIT"
@@ -81,6 +81,7 @@ py-modules = [
     "b12_token_budget",
     "build_classifier_corpus",
     "capture_buffer",
+    "codex_config",
     "codex_session_end",
     "consolidation_engine",
     "contradiction_resolver",

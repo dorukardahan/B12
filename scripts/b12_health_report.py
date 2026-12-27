@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 try:
     sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
-    from shared_patterns import count_active_embeddings
+    from shared_patterns import IS_PRIVATE, count_active_embeddings
 except ImportError:  # pragma: no cover
     count_active_embeddings = None
 
@@ -343,12 +343,11 @@ def _section_top_issues(conn: sqlite3.Connection) -> dict:
         "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL"
     ).fetchone()[0]
 
-    # Orphaned graph edges
+    # Orphaned graph edges, as hooks/memory-quality-audit.sh --fix deletes them: a hidden memory can be brought back for 90 days
     try:
+        kept = f"SELECT content_hash FROM memories WHERE deleted_at IS NULL OR deleted_at >= unixepoch('now') - 90 * 86400 OR {IS_PRIVATE}"
         orphaned_edges = conn.execute(
-            "SELECT COUNT(*) FROM memory_graph "
-            "WHERE source_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL) "
-            "OR target_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL)"
+            f"SELECT COUNT(*) FROM memory_graph WHERE source_hash NOT IN ({kept}) OR target_hash NOT IN ({kept})"
         ).fetchone()[0]
         total_edges = conn.execute("SELECT COUNT(*) FROM memory_graph").fetchone()[0]
     except sqlite3.OperationalError:
@@ -420,7 +419,7 @@ def _section_recommendations(
     if issues.get("stale_pct", 0) > 30:
         recs.append(
             f"Review stale memories: {issues['stale_count']} memories have not been "
-            "updated in 90+ days. Run quality audit with --fix to flag dormant entries."
+            "updated in 90+ days."
         )
 
     if issues.get("orphaned_edges", 0) > 10:
