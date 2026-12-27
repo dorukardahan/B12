@@ -301,9 +301,14 @@ fi
 LAST_SESSION=""
 LAST_SESSION_SOURCE=""
 
+# Are the notes PROJECT-*.md of a session that memory_forget was told to forget? It cleans the folder of its own setup only.
+_of_forgotten() {
+  b12_session_forgotten "$(sed -nE 's/^(- \*\*Session\*\*|Project: .*\| Session): ([^ ]+).*/\2/p' "$SUMMARY_DIR/$1-latest.md" 2>/dev/null | head -1)"
+}
+
 # Try handoff first (24h gate)
 HANDOFF_FILE="$SUMMARY_DIR/${PROJECT_NAME}-handoff.md"
-if [ -f "$HANDOFF_FILE" ]; then
+if [ -f "$HANDOFF_FILE" ] && ! _of_forgotten "$PROJECT_NAME"; then
   HANDOFF_AGE=$(( $(date +%s) - $(file_mtime "$HANDOFF_FILE") ))
   if [ "$HANDOFF_AGE" -lt 86400 ]; then
     LAST_SESSION=$(head -20 "$HANDOFF_FILE")
@@ -313,10 +318,10 @@ fi
 
 # Fallback: full session summary
 if [ -z "$LAST_SESSION" ]; then
-  if [ -f "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" ]; then
+  if [ -f "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" ] && ! _of_forgotten "$PROJECT_NAME"; then
     LAST_SESSION=$(cat "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" 2>/dev/null | head -30)
     LAST_SESSION_SOURCE="project"
-  elif [ -f "$SUMMARY_DIR/global-latest.md" ]; then
+  elif [ -f "$SUMMARY_DIR/global-latest.md" ] && ! _of_forgotten global; then
     LAST_SESSION=$(cat "$SUMMARY_DIR/global-latest.md" 2>/dev/null | head -30)
     LAST_SESSION_SOURCE="global"
   fi

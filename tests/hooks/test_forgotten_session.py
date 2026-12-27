@@ -128,6 +128,7 @@ def _run(hooks_dir, env, hook, session, **payload):
     r = subprocess.run(["bash", str(hooks_dir / hook)], env=env, check=True, capture_output=True, text=True, timeout=60,
                        input=json.dumps({"session_id": session, "cwd": "/w/demo", **payload}))
     assert "not found" not in r.stderr, r.stderr
+    return r.stdout
 
 
 def _written(home):
@@ -340,6 +341,20 @@ def test_every_row_names_its_session(codex, home, daemon, hooks_dir, hook_env, t
             break
         time.sleep(0.05)
     assert _sessions(home, "the roof") == {KEPT + "-2"}
+
+
+@pytest.mark.parametrize("line", ["- **Session**: {}", "Project: demo | Session: {}"], ids=["Claude Code", "OpenCode"])
+@pytest.mark.parametrize("left", [["demo-latest", "demo-handoff"], ["demo-latest"], ["global-latest"]], ids=["note", "summary", "of all projects"])
+def test_nobody_starts_with_the_notes_of_a_forgotten_session(left, line, home, hooks_dir, hook_env):
+    """Another setup can have a folder of its own for them, which memory_forget does not clean."""
+    notes = Path(hook_env["B12_DATA_DIR"]) / "memory-summaries"
+    notes.mkdir(parents=True, exist_ok=True)
+    seen = []
+    for session in (FORGOTTEN, KEPT):
+        for name in left:
+            (notes / f"{name}.md").write_text(("" if "handoff" in name else line.format(session) + "\n") + "The shed was painted.\n")
+        seen.append("The shed was painted." in _run(hooks_dir, hook_env, "memory-session-start.sh", "a-new-session-1", source="startup"))
+    assert seen == [False, True]
 
 
 NO_SESSION = {"memory-backup.sh", "memory-browse.sh", "memory-quality-audit.sh", "memory-upgrade.sh"}   # started by hand or by a schedule
