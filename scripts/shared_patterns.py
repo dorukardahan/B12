@@ -586,8 +586,8 @@ def _is_whole(sentence, begins, ends):
 
 
 # What stands in quotation marks is somebody else's word or an example ("Always use pnpm." is dropped as code).
-# A straight ' opens only after a blank or a bracket: it is an apostrophe in don't, B12'nin and `x`'s.
-_QUOTED_RE = re.compile(r"""\"[^"]+\"|“[^”]+”|„[^“”]+[“”]|«[^»]+»|‘[^’]+’(?!\w)|(?<![^\s(\[])'(?=\S)[^']+(?<=\S)'(?!\w)""")
+# A straight ' opens only after a blank or a bracket: it is an apostrophe in don't, B12'nin and `x`'s. And 27" is a size.
+_QUOTED_RE = re.compile(r"""(?<!\w)"[^"]+\"|“[^”]+”|„[^“”]+[“”]|«[^»]+»|‘[^’]+’(?!\w)|(?<![^\s(\[])'(?=\S)[^']+(?<=\S)'(?!\w)""")
 
 
 def _without_quotes(sentence):

@@ -198,7 +198,8 @@ WHOLE = [  # stored exactly as written
                               "Başlıkta “Redis yerine SQLite kullanıyoruz, çünkü tek makine var” yazıyor.", "Under the plan stands «we decided to wait because of the rain» in red.")],
     *[(text, [text]) for text in ('We decided to call it "Compact", because the old name was taken.', "Klasöre 'yedek' adını verdik, çünkü eski ad doluydu.",
                                   "The hook turns it into `general`'s form, because an old daemon may still send `''` as the type.",
-                                  "B12'nin testleri yavaştı, çünkü her biri 3'er sunucu açıyordu.")],
+                                  "B12'nin testleri yavaştı, çünkü her biri 3'er sunucu açıyordu.",
+                                  'The 27" screen was replaced because the 32" one shows two files side by side.')],
 ])
 def test_only_statements_that_stand_alone(text, expected):
     assert [s for s, _, _ in sp.extract_statements(text, PATTERNS)] == expected
