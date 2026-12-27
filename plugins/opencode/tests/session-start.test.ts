@@ -29,7 +29,7 @@ test("sessionStart includes a clipped long latest summary within budget", async 
     getContentGuardrails: () => [],
   }
 
-  const context = await sessionStart("demo", base, db as any)
+  const context = await sessionStart("demo", "ses_1", db as any)
 
   expect(context).toContain("## Last Session Summary")
   expect(context.length).toBeLessThanOrEqual(6000)
@@ -59,10 +59,10 @@ function makeStore(): { base: string; db: any } {
 test("sessionStart shows the start list the other tools show", async () => {
   const { base, db } = makeStore()
 
-  const context = await sessionStart("demo", base, db)
+  const context = await sessionStart("demo", "ses_1", db)
 
   expect(context).toMatch(new RegExp(
-    "^## Project memories \\(demo\\), the newest first:\n" +
+    "^## B12 Memory\nSession: ses_1\n\n## Project memories \\(demo\\), the newest first:\n" +
     "- 2001-09-1\\d \\[learning\\] Önbellek artık sunucuda duruyor\\.\n" +
     "- 2001-09-\\d\\d \\[decision\\] The backup runs at night\\.\n\n" +
     "## Content Guardrails\nNever name customers\\.$"))
@@ -70,12 +70,12 @@ test("sessionStart shows the start list the other tools show", async () => {
 
 test("sessionStart leaves the list out when there is none, and logs only a failure", async () => {
   const { base, db } = makeStore()
-  const without = "## Content Guardrails\nNever name customers."
+  const without = "## B12 Memory\nSession: ses_1\n\n## Content Guardrails\nNever name customers."
 
-  expect(await sessionStart("empty", base, db)).toBe(without)
+  expect(await sessionStart("empty", "ses_1", db)).toBe(without)
   expect(existsSync(join(base, "memory-logs", "memory-errors.log"))).toBe(false)
 
-  expect(await sessionStart("demo", base, { ...db, path: join(base, "missing.db") })).toBe(without)
+  expect(await sessionStart("demo", "ses_1", { ...db, path: join(base, "missing.db") })).toBe(without)
   const lines = readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8").split("\n")
   expect(lines).toHaveLength(2)
   expect(lines[0]).toContain("OpenCode start list")

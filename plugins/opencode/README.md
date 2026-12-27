@@ -1,6 +1,9 @@
 # B12 OpenCode Plugin
 
-OpenCode integration for the B12 memory system: one bundled file, `dist/index.js`,
+OpenCode integration for the B12 memory system, for OpenCode 1 (tested with 1.19.5).
+OpenCode 2 has another plugin interface and does not run plugins of version 1.
+
+It is one bundled file, `dist/index.js`,
 without dependencies to install. `./install.sh --opencode` puts it into
 `~/.config/opencode/plugins/b12/`, beside a `package.json` whose `main` names it, and
 registers that folder in `opencode.json`. It uses the SQLite of the program that
@@ -8,14 +11,13 @@ loads it: `bun:sqlite` in OpenCode, `node:sqlite` under Node.
 
 | Hook | What it does |
 |------|--------------|
-| `experimental.chat.system.transform` | adds the start text to the first request of a session |
+| `experimental.chat.system.transform` | adds the start text with the id of the session to every request but the one for the title: made once, so that the prompt stays the same |
 | `chat.message` | adds up to five memories of the project that match the prompt |
 | `tool.execute.before` | gives `memory_store` the tags of the project and of OpenCode |
 | `tool.execute.after` | keeps the files at work, and adds memories about a file or an error |
 | `experimental.session.compacting` | adds the latest requests and statements, and stores the important ones |
 | `event` (`session.idle`) | writes the summary files and stores the statements of the replies |
 | `dispose` | lets the work after the last turn finish, for a second at most |
-| `permission.ask` | allows the B12 tools; OpenCode 1.19.5 does not call it |
 
 A hook never throws into OpenCode, and a memory that was forgotten is not stored again.
 

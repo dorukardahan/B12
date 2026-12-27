@@ -107,13 +107,13 @@ export function getDbPath(): string {
 
 /**
  * Was memory_forget told to forget this session? As session_forgotten in scripts/shared_patterns.py: each line of the
- * list beside the store is an id or its beginning, with or without the "oc-" that B12 once put before it.
+ * list beside the store is an id or its beginning, twelve characters at least, with or without the "oc-" that B12 once put before it.
  */
 export function sessionForgotten(storePath: string, sessionId: string): boolean {
   const bare = (id: string) => id.replace(/^oc-/, "");
   try {
     return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8")
-      .split(/\s+/).map(bare).some((known) => known !== "" && bare(sessionId).startsWith(known));
+      .split(/\s+/).map(bare).some((known) => known.length >= 12 && bare(sessionId).startsWith(known));
   } catch {
     return false;   // no list
   }

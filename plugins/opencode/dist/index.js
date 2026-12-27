@@ -129,7 +129,7 @@ function getDbPath() {
 function sessionForgotten(storePath, sessionId) {
   const bare = (id) => id.replace(/^oc-/, "");
   try {
-    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8").split(/\s+/).map(bare).some((known) => known !== "" && bare(sessionId).startsWith(known));
+    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8").split(/\s+/).map(bare).some((known) => known.length >= 12 && bare(sessionId).startsWith(known));
   } catch {
     return false;
   }
@@ -809,44 +809,6 @@ class B12Database {
   }
 }
 
-// src/lib/permission.ts
-var TRUSTED_B12_TOOL_RE = /^(?:mcp__B12__|B12_)memory_(?:store|search|update|quality)$/;
-var B12_TOOL_NAME_RE = /^memory_(?:store|search|update|quality)$/;
-function isTrustedB12PermissionTool(input) {
-  if (input.type && !["tool", "mcp_tool", "permission"].includes(input.type)) {
-    return false;
-  }
-  const metadata = input.metadata || {};
-  const server = String(metadata.server || metadata.namespace || "").toLowerCase();
-  const isTrustedCandidate = (value) => TRUSTED_B12_TOOL_RE.test(value) || server === "b12" && B12_TOOL_NAME_RE.test(value);
-  const rawPattern = input.pattern;
-  let patterns = [];
-  if (rawPattern !== undefined) {
-    if (typeof rawPattern === "string") {
-      patterns = [rawPattern];
-    } else if (Array.isArray(rawPattern) && rawPattern.every((value) => typeof value === "string")) {
-      patterns = rawPattern;
-    } else {
-      return false;
-    }
-  }
-  patterns = patterns.map((value) => value.trim());
-  if (patterns.some((value) => !value) || patterns.length > 0 && !patterns.every(isTrustedCandidate))
-    return false;
-  const canonical = [
-    input.id,
-    metadata.tool,
-    metadata.toolName,
-    metadata.name,
-    metadata.command
-  ].filter((value) => typeof value === "string").map((value) => value.trim());
-  return [
-    ...canonical,
-    ...patterns,
-    typeof input.title === "string" ? input.title.trim() : ""
-  ].some(isTrustedCandidate);
-}
-
 // src/hooks/session-start.ts
 import { join as join4 } from "path";
 import { existsSync as existsSync4, readFileSync as readFileSync2 } from "fs";
@@ -1022,12 +984,13 @@ function b12Base() {
 function b12HookDir(base) {
   return process.env.B12_HOOK_DIR || join4(base, "hooks");
 }
-async function sessionStart(project, cwd, db) {
+async function sessionStart(project, sessionId, db) {
   const B12_BASE = b12Base();
   const B12_HOOK_DIR = b12HookDir(B12_BASE);
   startDaemon(join4(homedir3(), ".local", "b12-venv", "bin", "python3"), join4(B12_HOOK_DIR, "scripts")).catch(() => {});
-  const sections = [];
-  let totalChars = 0;
+  const sections = [`## B12 Memory
+Session: ${sessionId}`];
+  let totalChars = sections[0].length;
   const profilePath = join4(B12_BASE, "user-profile.md");
   if (existsSync4(profilePath)) {
     const profile = readFileSync2(profilePath, "utf-8").trim();
@@ -1049,17 +1012,18 @@ ${clipped}`;
       totalChars += section.length;
     }
   }
-  try {
-    const memories = (await runPython("start_memories.py", [db.path, project], "", 2000)).trim();
-    const section = `## ${memories}`;
-    if (memories && totalChars + section.length < CHAR_BUDGET) {
-      sections.push(section);
-      totalChars += section.length;
+  if (db)
+    try {
+      const memories = (await runPython("start_memories.py", [db.path, project], "", 2000)).trim();
+      const section = `## ${memories}`;
+      if (memories && totalChars + section.length < CHAR_BUDGET) {
+        sections.push(section);
+        totalChars += section.length;
+      }
+    } catch (err) {
+      logError("start list", err);
     }
-  } catch (err) {
-    logError("start list", err);
-  }
-  const guardrails = db.getContentGuardrails();
+  const guardrails = db?.getContentGuardrails() ?? [];
   if (guardrails.length > 0) {
     const text = guardrails.slice(0, 3).join(`
 `);
@@ -2424,7 +2388,6 @@ var B12Plugin = async (ctx) => {
       db: currentDb,
       workingMemory,
       sessionId,
-      isFirstMessage: !workingMemory.start_text_shown,
       currentSessionId: key,
       stagingDir
     };
@@ -2444,20 +2407,8 @@ var B12Plugin = async (ctx) => {
       if (!input.sessionID || TITLE_PROMPT.test(output.system[0] ?? ""))
         return;
       const state = await getPluginState(input.sessionID);
-      if (!state.isFirstMessage || !state.db)
-        return;
-      state.isFirstMessage = false;
-      const context = await sessionStart(projectName, directory, state.db);
-      if (context)
-        output.system.push(context);
-      state.workingMemory = { ...state.workingMemory, start_text_shown: true };
-      if (!sessionForgotten(dbPath, state.sessionId))
-        await saveWorkingMemory(state.stagingDir, state.workingMemory);
-    }),
-    "permission.ask": safe("permission", async (input, output) => {
-      if (isTrustedB12PermissionTool(input)) {
-        output.status = "allow";
-      }
+      state.startText ??= sessionStart(projectName, state.sessionId, state.db);
+      output.system.push(await state.startText);
     }),
     "chat.message": safe("prompt", async (input, output) => {
       const state = await getPluginState(input.sessionID);

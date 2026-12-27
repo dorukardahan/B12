@@ -31,7 +31,7 @@ function run(body: string): any {
     const system = async (hooks: any, sessionID?: string, prompt = "You are a coding agent.") => {
       const output = { system: [prompt] }
       await hooks["experimental.chat.system.transform"]({ sessionID }, output)
-      return output.system.length - 1
+      return output.system.slice(1).join("|")
     }
     const idle = (hooks: any) => hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } })
     ${body}
@@ -50,14 +50,34 @@ const errors = () => {
   return existsSync(file) ? readFileSync(file, "utf-8").trim().split("\n") : []
 }
 
-test("the start text goes to the first request of a session, not to the one for its title, and once", () => {
-  const code = `
-    const hooks = await load()
-    console.log(JSON.stringify([await system(hooks, "ses_1", "You are a title generator. You output ONLY a thread title."),
-      await system(hooks, "ses_1"), await system(hooks, "ses_1"), await system(hooks, "ses_2"), await system(hooks)]))`
+const TITLE = "You are a title generator. You output ONLY a thread title."
 
-  expect(run(`seed(); ${code}`)).toEqual([0, 1, 0, 1, 0])
-  expect(run(code)).toEqual([0, 0, 0, 0, 0])   // the next process: "opencode run --continue"
+test("every request of a session gets the same start text with its id, and the one for the title gets none", () => {
+  const [title, first, between, later, other, none] = run(`
+    seed()
+    const hooks = await load(), texts = [await system(hooks, "ses_1", ${JSON.stringify(TITLE)}), await system(hooks, "ses_1")]
+    const db = new B12Database(getDbPath())
+    db.raw.exec("UPDATE memories SET content = 'Something else now.'")   // what changes in the store changes no prompt
+    db.close()
+    texts.push(await system(hooks, "ses_1", ${JSON.stringify(TITLE)}), await system(hooks, "ses_1"), await system(hooks, "ses_2"), await system(hooks))
+    console.log(JSON.stringify(texts))`)
+
+  expect([title, between, none]).toEqual(["", "", ""])
+  expect(first).toContain("\nSession: ses_1\n")
+  expect(first).toContain("Never name customers.")
+  expect(later).toBe(first)
+  expect(other).toContain("\nSession: ses_2\n")
+  expect(other).toContain("Something else now.")
+})
+
+test("the start text stays the same when the store appears after the first request", () => {
+  const [first, later] = run(`
+    const hooks = await load(), first = await system(hooks, "ses_1")
+    seed()
+    console.log(JSON.stringify([first, await system(hooks, "ses_1")]))`)
+
+  expect(first).toContain("\nSession: ses_1")
+  expect(later).toBe(first)
 })
 
 test("a store that cannot be opened costs one line in the log and no turn", () => {

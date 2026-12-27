@@ -169,7 +169,7 @@ No install.sh wiring for
 the same reason — automating it would mean writing to an unsupported
 binary surface that the next IDE update could break.
 
-\**** OpenCode also receives a TypeScript plugin (deployed to `~/.config/opencode/plugins/b12/`) for full lifecycle hooks (SessionStart, PreCompact, SessionEnd, tool tracking, memory retrieval). It runs in OpenCode itself, so Bun need not be installed.
+\**** OpenCode also receives a TypeScript plugin (deployed to `~/.config/opencode/plugins/b12/`) for full lifecycle hooks (SessionStart, PreCompact, SessionEnd, tool tracking, memory retrieval). It runs in OpenCode itself, so Bun need not be installed. It is written for OpenCode 1: OpenCode 2 does not run plugins of version 1.
 
 All platforms share the same SQLite database — memories stored in one session are searchable in all others.
 

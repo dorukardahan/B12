@@ -14,7 +14,6 @@ export interface WorkingMemory {
   search_patterns: string[];
   session_id: string;
   updated_at: number;
-  start_text_shown?: boolean;
 }
 
 export interface FeedbackEntry {

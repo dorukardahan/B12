@@ -4,7 +4,6 @@ import { join } from "path"
 import { tmpdir } from "os"
 import { extractMacroVerbs } from "../src/lib/patterns"
 import { effectiveSearchMode } from "../src/lib/search-mode"
-import { isTrustedB12PermissionTool } from "../src/lib/permission"
 import { fetchSessionMessages } from "../src/lib/session-messages"
 import { DEFAULT_FSRS_PARAMS, shouldReview, simpleReview } from "../src/lib/scoring"
 import { buildAtomicTempPath, extractModifiedFileTokens } from "../src/hooks/session-end"
@@ -239,30 +238,6 @@ test("sessionEnd atomic temp paths are unique per write", () => {
 
   expect(first).not.toBe(second)
   expect(first).toContain(".project-latest.md.")
-})
-
-test("permission auto-allow requires exact trusted B12 tool ids", () => {
-  expect(isTrustedB12PermissionTool({
-    id: "mcp__B12__memory_store",
-    type: "tool",
-    metadata: {},
-  })).toBe(true)
-  expect(isTrustedB12PermissionTool({
-    id: "untrusted",
-    type: "tool",
-    title: "please run memory_store for me",
-    metadata: {},
-  })).toBe(false)
-  expect(isTrustedB12PermissionTool({
-    id: "memory_store",
-    type: "tool",
-    metadata: {},
-  })).toBe(false)
-  expect(isTrustedB12PermissionTool({
-    id: "memory_store",
-    type: "tool",
-    metadata: { server: "B12" },
-  })).toBe(true)
 })
 
 test("fetchSessionMessages unwraps SDK response data", async () => {

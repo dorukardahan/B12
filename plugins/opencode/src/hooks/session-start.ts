@@ -17,15 +17,15 @@ function b12HookDir(base: string): string {
 
 export async function sessionStart(
   project: string,
-  cwd: string,
-  db: B12Database
+  sessionId: string,
+  db: B12Database | null
 ): Promise<string> {
   const B12_BASE = b12Base()
   const B12_HOOK_DIR = b12HookDir(B12_BASE)
   daemon.startDaemon(join(homedir(), ".local", "b12-venv", "bin", "python3"), join(B12_HOOK_DIR, "scripts")).catch(() => {})
 
-  const sections: string[] = []
-  let totalChars = 0
+  const sections = [`## B12 Memory\nSession: ${sessionId}`]   // memory_forget needs the id
+  let totalChars = sections[0].length
 
   const profilePath = join(B12_BASE, "user-profile.md")
   if (existsSync(profilePath)) {
@@ -50,7 +50,7 @@ export async function sessionStart(
     }
   }
 
-  try {
+  if (db) try {
     const memories = (await runPython("start_memories.py", [db.path, project], "", 2_000)).trim()
     const section = `## ${memories}`
     if (memories && totalChars + section.length < CHAR_BUDGET) {
@@ -61,7 +61,7 @@ export async function sessionStart(
     logError("start list", err)
   }
 
-  const guardrails = db.getContentGuardrails()
+  const guardrails = db?.getContentGuardrails() ?? []
   if (guardrails.length > 0) {
     const text = guardrails.slice(0, 3).join("\n")
     if (totalChars + text.length < CHAR_BUDGET) {

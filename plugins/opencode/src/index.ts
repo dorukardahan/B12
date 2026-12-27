@@ -2,7 +2,6 @@ import { join, basename } from "path"
 import { existsSync } from "fs"
 import { homedir } from "os"
 import { B12Database, getDbPath, sessionForgotten } from "./lib/db.js"
-import { isTrustedB12PermissionTool } from "./lib/permission.js"
 import { sessionStart } from "./hooks/session-start.js"
 import * as daemon from "./lib/daemon.js"
 import { messageRetrieval, shouldAttemptMessageRetrieval } from "./hooks/message-retrieval.js"
@@ -14,7 +13,6 @@ import { logError } from "./lib/python.js"
 import {
   createWorkingMemory,
   loadWorkingMemory,
-  saveWorkingMemory,
   type WorkingMemory,
 } from "./lib/state.js"
 import { fetchSessionMessages, type SessionMessagesResponse } from "./lib/session-messages.js"
@@ -38,7 +36,7 @@ interface PluginState {
   db: B12Database | null
   workingMemory: WorkingMemory
   sessionId: string
-  isFirstMessage: boolean
+  startText?: Promise<string>
   currentSessionId: string | null
   stagingDir: string
 }
@@ -118,7 +116,6 @@ export const B12Plugin = async (ctx: PluginContext) => {
       db: currentDb,
       workingMemory,
       sessionId,
-      isFirstMessage: !workingMemory.start_text_shown,
       currentSessionId: key,
       stagingDir,
     }
@@ -147,22 +144,9 @@ export const B12Plugin = async (ctx: PluginContext) => {
       // The first request of a session is the one for its title, and its model has no use for memories.
       if (!input.sessionID || TITLE_PROMPT.test(output.system[0] ?? "")) return
       const state = await getPluginState(input.sessionID)
-      if (!state.isFirstMessage || !state.db) return
-      state.isFirstMessage = false
-
-      const context = await sessionStart(projectName, directory, state.db)
-      if (context) output.system.push(context)
-      state.workingMemory = { ...state.workingMemory, start_text_shown: true }   // for "opencode run --continue"
-      if (!sessionForgotten(dbPath, state.sessionId)) await saveWorkingMemory(state.stagingDir, state.workingMemory)
-    }),
-
-    "permission.ask": safe("permission", async (
-      input: { id: string; type: string; pattern?: string | string[]; title: string; metadata: Record<string, unknown> },
-      output: { status: "ask" | "deny" | "allow" },
-    ) => {
-      if (isTrustedB12PermissionTool(input)) {
-        output.status = "allow"
-      }
+      // OpenCode keeps nothing of this for the next request, and another text would cost the prompt cache of the provider.
+      state.startText ??= sessionStart(projectName, state.sessionId, state.db)
+      output.system.push(await state.startText)
     }),
 
     "chat.message": safe("prompt", async (
