@@ -431,6 +431,7 @@ B12/
 │   ├── session_note.py             #   Handoff note and notes after a compaction, from the transcript (Claude + Codex)
 │   ├── transcript_adapter.py       #   Unified transcript parser (Claude + Codex)
 │   ├── codex_session_end.py        #   Codex session-end memory extraction
+│   ├── opencode_extract.py         #   Whole statements for the OpenCode plugin (JSON in, JSON out)
 │   ├── hook_adapter.py             #   Codex CLI hook adapter (translates Codex events to B12)
 │   ├── antigravity_hook_adapter.py #   Antigravity hook adapter (PreInvocation/PostToolUse/Stop)
 │   ├── antigravity_install.py      #   Antigravity plugin staging/config helpers
@@ -444,7 +445,8 @@ B12/
 ├── skills/                         # Agent skills
 │   └── b12-memory/SKILL.md         #   B12 behavioral skill (plugin, comprehensive)
 ├── plugins/
-│   └── antigravity/b12/            #   Antigravity native plugin template
+│   ├── antigravity/b12/            #   Antigravity native plugin template
+│   └── opencode/                   #   OpenCode plugin (TypeScript on Bun, bundled in dist/index.js)
 ├── config/                         # Template configuration files
 │   ├── mcp-b12-template.json       #   MCP server config for ~/.claude.json
 │   ├── settings-template.json      #   Hook config for settings.json

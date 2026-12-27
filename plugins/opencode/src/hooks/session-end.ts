@@ -4,13 +4,8 @@ import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync
 import { homedir } from "os"
 import type { B12Database } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
-import {
-  extractPatterns,
-  extractMacroVerbs,
-  summaryFilter,
-  scoreExtraction,
-  dedup,
-} from "../lib/patterns.js"
+import { extractMacroVerbs, summaryFilter, dedup } from "../lib/patterns.js"
+import { extractStatements, type Statement } from "../lib/statements.js"
 
 function getB12Base(): string {
   return process.env.B12_DATA_DIR || join(homedir(), ".B12")
@@ -19,12 +14,6 @@ function getB12Base(): string {
 interface SessionMessage {
   role: "user" | "assistant" | "system"
   content: string
-}
-
-interface Extraction {
-  content: string
-  category: string
-  score: number
 }
 
 const FILE_TOKEN_RE =
@@ -65,9 +54,10 @@ export async function sessionEnd(
   const corrections: string[] = []
   const infrastructure: string[] = []
   const contentItems: string[] = []
-  const extractedItems: Extraction[] = []
+  const extractedItems: Statement[] = []
   const userRequests: string[] = []
   const filesModified: string[] = []
+  const replies: string[] = []
 
   for (const msg of messages) {
     if (msg.role === "user") {
@@ -83,54 +73,52 @@ export async function sessionEnd(
     if (!text || text.length < 50) continue
     if (summaryFilter(text.slice(0, 2000))) continue
 
-    const extractions = extractPatterns(text)
-    for (const ext of extractions) {
-      const categoryMap: Record<string, string> = {
-        implicit_decision: "decision",
-        error_fix: "error",
-        tool_pref: "preference",
-      }
+    replies.push(text)
+    filesModified.push(...extractModifiedFileTokens(text))
+  }
+
+  const categoryMap: Record<string, string> = {
+    implicit_decision: "decision",
+    tool_pref: "preference",
+  }
+  for (const statements of await extractStatements(replies)) {
+    for (const ext of statements) {
       const category = categoryMap[ext.category] || ext.category
-      const score = Math.max(ext.score, scoreExtraction(ext.content, category))
-      if (score < 2) continue
-      extractedItems.push({ content: ext.content.slice(0, 300), category, score })
+      extractedItems.push({ content: ext.content, category, score: ext.score })
 
       switch (category) {
         case "decision":
-          decisions.push(ext.content.slice(0, 300))
+          decisions.push(ext.content)
           break
         case "error":
-          errors.push(ext.content.slice(0, 300))
+          errors.push(ext.content)
           break
         case "learning":
-          learnings.push(ext.content.slice(0, 300))
+          learnings.push(ext.content)
           break
         case "preference":
-        case "tool_pref":
-          preferences.push(ext.content.slice(0, 300))
+          preferences.push(ext.content)
           break
         case "architecture":
-          architecture.push(ext.content.slice(0, 300))
+          architecture.push(ext.content)
           break
         case "workflow":
-          workflows.push(ext.content.slice(0, 300))
+          workflows.push(ext.content)
           break
         case "file_convention":
-          fileConventions.push(ext.content.slice(0, 300))
+          fileConventions.push(ext.content)
           break
         case "correction":
-          corrections.push(ext.content.slice(0, 300))
+          corrections.push(ext.content)
           break
         case "infrastructure":
-          infrastructure.push(ext.content.slice(0, 300))
+          infrastructure.push(ext.content)
           break
         case "content":
-          contentItems.push(ext.content.slice(0, 300))
+          contentItems.push(ext.content)
           break
       }
     }
-
-    filesModified.push(...extractModifiedFileTokens(text))
   }
 
   const summaryLines: string[] = []
@@ -205,12 +193,12 @@ export async function sessionEnd(
   atomicWrite(projectSummaryFile, summary)
 
   const globalSummaryFile = join(summaryDir, "global-latest.md")
-  atomicWrite(globalSummaryFile, summary.slice(0, 2000))
+  atomicWrite(globalSummaryFile, summary.length > 2000 ? summary.slice(0, summary.lastIndexOf("\n", 2000)) : summary)
 
   const handoffFile = join(summaryDir, `${project}-handoff.md`)
   atomicWrite(handoffFile, summary)
 
-  const allItems: Extraction[] = [
+  const allItems: Statement[] = [
     ...decisions.map((d) => ({ content: d, category: "decision", score: 8 })),
     ...errors.map((e) => ({ content: e, category: "error", score: 8 })),
     ...learnings.map((l) => ({ content: l, category: "learning", score: 7 })),
@@ -262,6 +250,7 @@ export async function sessionEnd(
           project,
           session_id: sessionId.slice(0, 12),
           extraction_method: "session_end_plugin",
+          whole: true,
         },
       })
       if (embeddings?.[i]) db.storeEmbedding(stored.id, embeddings[i])

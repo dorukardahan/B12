@@ -3,10 +3,8 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs"
 import { homedir } from "os"
 import { B12Database, computeContentHash } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
-import { extractPatterns, summaryFilter } from "../lib/patterns.js"
 import {
   type WorkingMemory,
-  type SessionState,
   createWorkingMemory,
   addActiveFile,
   addModifiedFile,
@@ -14,9 +12,6 @@ import {
   saveWorkingMemory,
   appendFeedback,
 } from "../lib/state.js"
-
-const CHECKPOINT_CALL_INTERVAL = 15
-const CHECKPOINT_TIME_INTERVAL = 600000
 
 function getB12Base(): string {
   return process.env.B12_DATA_DIR || join(homedir(), ".B12")
@@ -45,7 +40,6 @@ interface PostToolDeps {
   project: string
   cwd: string
   sessionId: string
-  sessionState: SessionState
   workingMemory: WorkingMemory
   stagingDir?: string
 }
@@ -54,10 +48,10 @@ export async function postTool(
   input: ToolInput,
   output: ToolOutput,
   deps: PostToolDeps
-): Promise<{ sessionState: SessionState; workingMemory: WorkingMemory; surfaced?: string }> {
-  const { db, project, cwd, sessionId, sessionState, workingMemory } = deps
+): Promise<{ workingMemory: WorkingMemory; surfaced?: string }> {
+  const { db, project, cwd, sessionId, workingMemory } = deps
   const toolName = input.tool
-  const result = { sessionState, workingMemory, surfaced: undefined as string | undefined }
+  const result = { workingMemory, surfaced: undefined as string | undefined }
 
   if (
     toolName === "B12_memory_store" ||
@@ -147,23 +141,6 @@ export async function postTool(
     }
   }
 
-  result.sessionState = {
-    ...result.sessionState,
-    callCount: result.sessionState.callCount + 1,
-  }
-  const elapsed = Date.now() - result.sessionState.lastCheckpoint
-
-  if (
-    result.sessionState.callCount % CHECKPOINT_CALL_INTERVAL === 0 ||
-    elapsed >= CHECKPOINT_TIME_INTERVAL
-  ) {
-    await runCheckpoint(input, output, db, project)
-    result.sessionState = {
-      ...result.sessionState,
-      lastCheckpoint: Date.now(),
-    }
-  }
-
   try {
     const stagingDir = deps.stagingDir || join(getB12Base(), "memory-staging")
     await appendFeedback(stagingDir, {
@@ -175,52 +152,4 @@ export async function postTool(
   } catch {}
 
   return result
-}
-
-async function runCheckpoint(
-  input: ToolInput,
-  output: ToolOutput,
-  db: B12Database,
-  project: string
-): Promise<void> {
-  const parts: string[] = []
-
-  const inputContent = [
-    typeof input.args.content === "string" ? input.args.content : "",
-    typeof input.args.command === "string" ? input.args.command : "",
-    typeof input.args.filePath === "string" ? input.args.filePath : "",
-    typeof input.args.pattern === "string" ? input.args.pattern : "",
-  ].filter(Boolean).join("\n")
-
-  const outputContent = typeof output.result === "string" ? output.result : ""
-  const scanText = (inputContent + "\n" + outputContent).slice(0, 4000)
-
-  if (scanText.length < 20) return
-  if (summaryFilter(scanText.slice(0, 2000))) return
-
-  const extractions = extractPatterns(scanText)
-  if (extractions.length === 0) return
-
-  const scored = extractions.filter((e) => e.score >= 6).slice(0, 5)
-  if (scored.length === 0) return
-
-  for (const item of scored) {
-    try {
-      const content = `[${item.category}] ${item.content.slice(0, 300)}`
-      const tags = `proj:${project},checkpoint,${item.category}`
-      const meta = {
-        type: item.category,
-        source: "checkpoint",
-        importance_score: 0.7,
-        project,
-      }
-
-      db.store({
-        content,
-        tags,
-        memory_type: item.category,
-        metadata: meta,
-      })
-    } catch {}
-  }
 }

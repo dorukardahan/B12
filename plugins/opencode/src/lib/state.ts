@@ -16,15 +16,6 @@ export interface WorkingMemory {
   updated_at: number;
 }
 
-export interface SessionState {
-  startTime: number;
-  project: string;
-  cwd: string;
-  setupContext: string;
-  callCount: number;
-  lastCheckpoint: number;
-}
-
 export interface FeedbackEntry {
   timestamp: number;
   session_id: string;
@@ -53,21 +44,6 @@ export function createWorkingMemory(sessionId: string): WorkingMemory {
     search_patterns: [],
     session_id: sessionId,
     updated_at: Date.now(),
-  };
-}
-
-export function createSessionState(
-  project: string,
-  cwd: string,
-  setupContext: string,
-): SessionState {
-  return {
-    startTime: Date.now(),
-    project,
-    cwd,
-    setupContext,
-    callCount: 0,
-    lastCheckpoint: Date.now(),
   };
 }
 
@@ -106,14 +82,6 @@ export function addSearchPattern(memory: WorkingMemory, pattern: string): Workin
     ...memory,
     search_patterns: filtered.slice(0, MAX_SEARCH_PATTERNS),
     updated_at: Date.now(),
-  };
-}
-
-export function bumpCallCount(session: SessionState): SessionState {
-  return {
-    ...session,
-    callCount: session.callCount + 1,
-    lastCheckpoint: Date.now(),
   };
 }
 
@@ -178,20 +146,6 @@ export async function loadFeedback(
     } catch {}
   }
   return entries;
-}
-
-export function getSessionDuration(session: SessionState): number {
-  return Date.now() - session.startTime;
-}
-
-export function getSessionDurationFormatted(session: SessionState): string {
-  const ms = getSessionDuration(session);
-  const seconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  if (hours > 0) return `${hours}h ${minutes % 60}m`;
-  if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
-  return `${seconds}s`;
 }
 
 export function isMemoryStale(memory: WorkingMemory, thresholdMs: number): boolean {

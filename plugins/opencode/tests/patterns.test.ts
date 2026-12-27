@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
-import { extractMacroVerbs, extractPatterns } from "../src/lib/patterns"
+import { extractMacroVerbs } from "../src/lib/patterns"
 import { effectiveSearchMode } from "../src/lib/search-mode"
 import { applyThinkingOption } from "../src/lib/chat-options"
 import { isTrustedB12PermissionTool } from "../src/lib/permission"
@@ -13,22 +13,9 @@ import { messageRetrieval, shouldAttemptMessageRetrieval } from "../src/hooks/me
 import { preCompact } from "../src/hooks/pre-compact"
 import { sessionEnd } from "../src/hooks/session-end"
 import { postTool } from "../src/hooks/post-tool"
-import { createSessionState, createWorkingMemory } from "../src/lib/state"
+import { createWorkingMemory } from "../src/lib/state"
 
-test("extractPatterns emits categories consumed by precompact priority weights", () => {
-  const items = extractPatterns("We decided to keep the SQLite store because startup must stay local.")
-
-  expect(items.some((item) => item.category === "decision")).toBe(true)
-})
-
-test("extractPatterns keeps bounded memories from long greedy matches", () => {
-  const text = "We decided to keep SQLite because startup must stay local. " +
-    "x ".repeat(400)
-  const items = extractPatterns(text, 120)
-
-  expect(items.some((item) => item.category === "decision")).toBe(true)
-  expect(items.every((item) => item.content.length <= 120)).toBe(true)
-})
+process.env.B12_HOOK_DIR = join(import.meta.dir, "../../..")   // the scripts of this checkout
 
 test("messageRetrieval does not treat history as a hi greeting", async () => {
   const db = {
@@ -178,7 +165,6 @@ test("postTool tracks project-relative modified file paths", async () => {
         project: "demo",
         cwd: base,
         sessionId: "session-post-tool",
-        sessionState: createSessionState("demo", base, "opencode"),
         workingMemory: createWorkingMemory("session-post-tool"),
         stagingDir: join(base, "memory-staging", "demo", "session-post-tool"),
       },
@@ -208,7 +194,6 @@ test("postTool scopes bash error surfacing to the current project", async () => 
         project: "demo",
         cwd: base,
         sessionId: "session-post-tool",
-        sessionState: createSessionState("demo", base, "opencode"),
         workingMemory: createWorkingMemory("session-post-tool"),
         stagingDir: join(base, "memory-staging", "demo", "session-post-tool"),
       },

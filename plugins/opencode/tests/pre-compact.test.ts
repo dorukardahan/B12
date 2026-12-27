@@ -5,6 +5,7 @@ import { tmpdir } from "os"
 import { preCompact } from "../src/hooks/pre-compact"
 
 const tempDirs: string[] = []
+process.env.B12_HOOK_DIR = join(import.meta.dir, "../../..")   // the scripts of this checkout
 
 afterEach(() => {
   delete process.env.B12_DATA_DIR
@@ -64,4 +65,25 @@ test("preCompact stores high-value assistant decisions and ignores short noise",
 
   expect(summary).toContain("RECENT WORK:")
   expect(stored.some((entry) => entry.memory_type === "decision")).toBe(true)
+})
+
+test("preCompact keeps a long statement whole, also when it stands late in the reply", async () => {
+  const base = makeBase()
+  const stored: string[] = []
+  const db = { store: (entry: { content: string }) => ({ id: stored.push(entry.content) }), storeEmbedding: () => {} }
+  const sentence = "For the nightly export we decided to write one file per customer instead of a single archive, because a " +
+    "broken download then costs one customer a retry and not all of them, and because the support team can send a " +
+    "missing file again without starting the export from the beginning."
+  expect(sentence.length).toBeGreaterThan(200)
+
+  const summary = await preCompact(
+    [{ role: "assistant", content: `${"The export page shows the new columns. ".repeat(12)}${sentence} The page is live.` }],
+    "session-whole",
+    "demo",
+    base,
+    db as any,
+  )
+
+  expect(summary).toContain(`  [decision] ${sentence}\n`)
+  expect(stored).toEqual([`[decision] ${sentence}`])
 })

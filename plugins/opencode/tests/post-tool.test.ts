@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { postTool } from "../src/hooks/post-tool"
-import { createSessionState, createWorkingMemory } from "../src/lib/state"
+import { createWorkingMemory } from "../src/lib/state"
 
 const tempDirs: string[] = []
 
@@ -27,7 +27,6 @@ function deps(base: string, dbOverride?: any) {
     project: "demo",
     cwd: base,
     sessionId: "sess-post-tool",
-    sessionState: createSessionState("demo", base, "opencode"),
     workingMemory: createWorkingMemory("sess-post-tool"),
     stagingDir: join(base, "memory-staging", "demo", "sess-post-tool"),
   }
@@ -89,4 +88,18 @@ test("postTool surfaces related memories on read of a known file", async () => {
 
   expect(result.workingMemory.active_files).toEqual(["src/router.ts"])
   expect(result.surfaced).toContain("use sqlite")
+})
+
+test("postTool stores nothing from file contents and command output", async () => {
+  const base = makeBase()
+  let stores = 0
+  let d = deps(base, { search: () => [], store: () => ({ id: ++stores }) })
+  const text = "We decided to keep the parser in a worker thread because the main loop was blocked."
+
+  for (let i = 0; i < 30; i++) {
+    const tool = i % 2 ? "bash" : "write"
+    d = { ...d, ...(await postTool({ tool, args: { content: text } }, { args: {}, result: text }, d)) }
+  }
+
+  expect(stores).toBe(0)
 })

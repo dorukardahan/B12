@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync
 import { homedir } from "os"
 import type { B12Database } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
-import { extractPatterns, summaryFilter } from "../lib/patterns.js"
+import { extractStatements } from "../lib/statements.js"
 
 const CHAR_BUDGET = 8000
 
@@ -14,7 +14,6 @@ function getB12Base(): string {
 const PRIORITY_WEIGHTS: Record<string, number> = {
   decision: 10,
   preference: 10,
-  error_fix: 9,
   error: 9,
   correction: 9,
   blocker: 9,
@@ -22,14 +21,11 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
   tool_pref: 8,
   implicit_decision: 7,
   architecture: 7,
-  knowledge: 7,
   workflow: 6,
   file_convention: 6,
   reasoning: 6,
   content: 6,
-  observation: 5,
   infrastructure: 5,
-  session_summary: 1,
 }
 
 interface ScoredItem {
@@ -51,6 +47,7 @@ export async function preCompact(
 
   const scoredItems: ScoredItem[] = []
   const userMessages: string[] = []
+  const replies: string[] = []
   const filesModified = new Set<string>()
   for (const file of modifiedFiles) {
     if (file && file.trim()) filesModified.add(file.trim())
@@ -62,17 +59,13 @@ export async function preCompact(
       if (text) userMessages.push(text.slice(0, 300))
     } else if (msg.role === "assistant") {
       const text = msg.content.trim()
-      if (!text || text.length < 100) continue
-      const snippet = text.slice(0, 400)
-
-      if (summaryFilter(text.slice(0, 2000))) continue
-
-      const extractions = extractPatterns(snippet)
-      for (const ext of extractions) {
-        const priority = Math.max(ext.score, PRIORITY_WEIGHTS[ext.category] ?? 2)
-        scoredItems.push({ priority, category: ext.category, text: ext.content.slice(0, 200) })
-      }
+      if (text.length >= 100) replies.push(text)
     }
+  }
+
+  for (const ext of (await extractStatements(replies)).flat()) {
+    const priority = Math.max(ext.score, PRIORITY_WEIGHTS[ext.category] ?? 2)
+    scoredItems.push({ priority, category: ext.category, text: ext.content })
   }
 
   scoredItems.sort((a, b) => b.priority - a.priority)
@@ -101,7 +94,7 @@ export async function preCompact(
   let charUsed = lines.join("\n").length
   lines.push("RECENT WORK:")
   for (const item of uniqueItems) {
-    const entry = `  [${item.category}] ${item.text.slice(0, 300)}`
+    const entry = `  [${item.category}] ${item.text}`
     if (charUsed + entry.length > CHAR_BUDGET) break
     lines.push(entry)
     charUsed += entry.length
@@ -167,6 +160,7 @@ async function storeHighValue(
           importance_score: 1.5,
           source: "precompact",
           extraction_method: "precompact_plugin",
+          whole: true,
         },
       })
       if (embeddings?.[i]) db.storeEmbedding(stored.id, embeddings[i])

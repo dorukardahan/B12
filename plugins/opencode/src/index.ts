@@ -13,10 +13,8 @@ import { preCompact } from "./hooks/pre-compact.js"
 import { sessionEnd } from "./hooks/session-end.js"
 import {
   createWorkingMemory,
-  createSessionState,
   loadWorkingMemory,
   type WorkingMemory,
-  type SessionState,
 } from "./lib/state.js"
 import { fetchSessionMessages, type SessionMessagesResponse } from "./lib/session-messages.js"
 
@@ -35,7 +33,6 @@ interface PluginContext {
 
 interface PluginState {
   db: B12Database | null
-  sessionState: SessionState
   workingMemory: WorkingMemory
   sessionId: string
   isFirstMessage: boolean
@@ -98,7 +95,6 @@ export const B12Plugin = async (ctx: PluginContext) => {
       : createWorkingMemory(sessionId)
     const state: PluginState = {
       db: currentDb,
-      sessionState: createSessionState(projectName, directory, "opencode"),
       workingMemory,
       sessionId,
       isFirstMessage: true,
@@ -221,12 +217,10 @@ export const B12Plugin = async (ctx: PluginContext) => {
               project: projectName,
               cwd: directory,
               sessionId: state.sessionId,
-              sessionState: state.sessionState,
               workingMemory: state.workingMemory,
               stagingDir: state.stagingDir,
             },
           )
-          state.sessionState = result.sessionState
           state.workingMemory = result.workingMemory
           if (result.surfaced) {
             output.output = output.output

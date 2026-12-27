@@ -59,6 +59,15 @@ declare module "node:fs" {
   export function appendFileSync(path: string, data: string): void
 }
 
+declare module "node:child_process" {
+  export function execFile(
+    file: string,
+    args: string[],
+    options: { timeout?: number; maxBuffer?: number; env?: Record<string, string | undefined> },
+    callback: (err: (Error & { killed?: boolean }) | null, stdout: string, stderr: string) => void,
+  ): { stdin: { on(event: string, callback: () => void): void; end(data: string): void } }
+}
+
 declare module "os" {
   export function homedir(): string
 }
