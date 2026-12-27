@@ -93,8 +93,8 @@ def _database(env):
     path = Path(env["HOME"]) / ("Library/Application Support" if sys.platform == "darwin" else ".local/share") / "mcp-memory/sqlite_vec.db"
     path.parent.mkdir(parents=True)
     with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, tags TEXT, memory_type TEXT, updated_at REAL, deleted_at REAL)")
-        db.execute("INSERT INTO memories VALUES (1, 'The backup runs at night.', 'proj:demo', 'decision', 1, NULL)")
+        db.execute("CREATE TABLE memories (content TEXT, tags TEXT, memory_type TEXT, metadata TEXT, created_at REAL, deleted_at REAL, valid_until TEXT)")
+        db.execute("INSERT INTO memories VALUES ('The backup runs at night.', 'proj:demo', 'decision', '{}', 1e9, NULL, NULL)")
 
 
 def _start(hooks_dir, env, source, **payload):
@@ -121,7 +121,7 @@ def test_the_notes_stand_before_what_may_be_cut(hooks_dir, hook_env, tmp_path):
     assert text.startswith("🗒 Where this session stood before the compaction:\n" + NOTES) and "Rebuild the parser." in text
     goal.unlink()
     text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
-    assert 0 < text.index("QUESTION TO THE USER") < text.index("The backup runs at night.")
+    assert 0 < text.index("QUESTION TO THE USER") < text.index("📚 Project memories (demo), the newest first:\n- 2001-09-09 [decision] The backup runs at night.")
 
 
 @pytest.mark.parametrize("hook", ["session-start", "pre-compact"])
