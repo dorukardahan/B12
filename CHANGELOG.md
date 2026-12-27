@@ -2,6 +2,15 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- The README said that a CI job measures the LoCoMo table anew each month. It never did, and the table does not show how good the search of a later release is, because the benchmark has its own copy of the search. Both are written there now.
+- `benchmarks/locomo/run_full_matrix.sh` without the data set wrote an empty result over the saved one and reported success. Now it stops with an error, and a new run gets a file with its own version in the name.
+
+### Removed
+- The LoCoMo job on GitHub. It had no data set, so it ended green without measuring, and left a comment on the pull request each time.
+
 ## [v11.88.0] — 2026-12-27
 
 Forgetting works, the OpenCode plugin works, and a session starts with what you stored for its project.

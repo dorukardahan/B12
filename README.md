@@ -110,10 +110,9 @@ B12 MCP Server (b12_mcp_server.py)
 
 ## Benchmarks
 
-LoCoMo10 retrieval matrix on `v11.67.0`: each storage representation (rows)
-crossed with each search strategy (columns). Cells show `Recall@5 / Token-F1`.
-Raw JSON in [`benchmarks/locomo/results-v11.67.json`](benchmarks/locomo/results-v11.67.json);
-the runner that produced it is [`benchmarks/locomo/run_full_matrix.sh`](benchmarks/locomo/run_full_matrix.sh).
+Which way of storing and searching finds the right memory? LoCoMo10 (10 long
+conversations, 1,986 questions), each storage form (rows) with each kind of
+search (columns). Cells show `Recall@5 / Token-F1`.
 
 | Storage \ Search | **keyword (BM25)** | **hybrid (BM25+vec)** | **vector (cosine)** |
 |---|---|---|---|
@@ -121,7 +120,7 @@ the runner that produced it is [`benchmarks/locomo/run_full_matrix.sh`](benchmar
 | **summaries**    | 0.340 / 0.009 | 0.298 / 0.006 | 0.338 / 0.009 |
 | **dialogues**    | **0.489** / 0.003 | 0.345 / 0.002 | 0.456 / 0.003 |
 
-<sub>BAAI/bge-m3 1024-dim, LoCoMo10 (10 conversations, 1986 questions), v11.67.0 baseline, M-series Mac. Token-F1 is intentionally low because LoCoMo gold answers are short (1-5 tokens) and the retrieved context is long — the metric measures *content overlap*, not *answer quality*. Recall@5 is the headline number for "did we surface the right context?". Reproduce with `bash benchmarks/locomo/run_full_matrix.sh`. The CI job at [`.github/workflows/benchmark.yml`](.github/workflows/benchmark.yml) refreshes this on a monthly cron and can be triggered per-PR by adding the `bench` label.</sub>
+<sub>Measured at v11.67.0 with BAAI/bge-m3 (1024 dimensions) on an M-series Mac. The benchmark has its own copy of the search (`benchmarks/locomo/eval_b12.py`, as it was in v8) and does not call the server. So the table compares the approaches and does not show how good the search of a later release is: a run at v11.88.0 gave the same numbers. Recall@5 answers "did we surface the right context?". Token-F1 is low because the expected answers are short (1-5 tokens) and the text that is found is long: it measures how much of the content overlaps, not how good an answer is. Raw numbers: [`results-v11.67.json`](benchmarks/locomo/results-v11.67.json). To run it, put `locomo10.json` from [snap-research/locomo](https://github.com/snap-research/locomo/tree/main/data) into `benchmarks/locomo/` and start `bash benchmarks/locomo/run_full_matrix.sh`.</sub>
 
 ## Prerequisites
 
@@ -220,7 +219,7 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 - **MCP resources** — `b12://` URIs for protocol-standard context access (stats, profile, health)
 - **Antigravity CLI plugin** — native plugin layout (`plugin.json`, `hooks.json`, `rules/`) with Antigravity-specific hook adapters for PreInvocation, PostToolUse, and Stop, paired with a single global `B12` MCP entry in `~/.gemini/config/mcp_config.json` (avoiding duplicate `b12_B12` server registration). Installer stages a runtime copy under `~/.B12/antigravity-plugin/b12/` so hook commands contain absolute executable paths without committing private paths, then installs it with `agy plugin install`.
 - **Gemini CLI hooks** — legacy Gemini CLI adapter scripts remain available for Standard/Enterprise/Cloud or paid API-key Gemini CLI users; `--gemini` is not repointed to Antigravity.
-- **LoCoMo benchmark** — retrieval quality evaluation with MRR, NDCG, and regression detection
+- **LoCoMo benchmark** — compares ways to store and search memories with Recall@k, MRR and NDCG (what it does and does not show: [Benchmarks](#benchmarks))
 - **Multi-setup support** — works across `.claude`, `.claude-work`, etc. with shared database
 - **Multi-platform support** — Claude Code, Codex, Antigravity, Gemini, VS Code, Cursor, Kimi, Windsurf, Cline, OpenCode (with TypeScript plugin for full lifecycle automation)
 - **Zero config after install** — hooks handle everything silently in the background
@@ -469,7 +468,7 @@ B12/
 ├── dashboard/
 │   └── dashboard.html              #   Web dashboard frontend (Cytoscape.js graph)
 ├── benchmarks/
-│   └── locomo/                     #   LoCoMo retrieval evaluation (MRR, NDCG)
+│   └── locomo/                     #   LoCoMo: ways to store and search, compared
 ├── docs/
 │   ├── architecture.md             #   Detailed architecture documentation
 │   ├── session-summary-identity-policy.md # Summary identity, audit, retention, migration gates

@@ -73,7 +73,7 @@ This refactor MUST NOT change runtime behavior. The migration sequence:
 
 2. **PR 2 — extract resources** (low risk). Resources are stateless and have minimal cross-cutting. Move all 4 to `scripts/mcp/resources/` and register them from the shell.
 
-3. **PR 3-N — extract tools one at a time** (medium risk). Each PR extracts exactly one tool, moves its helpers, adds dedicated unit tests under `scripts/tests/mcp/tools/`, and verifies via LoCoMo bench that recall@5 / token_f1 don't shift. Order: simplest first (`memory_quality`, `memory_dashboard`, `memory_surface`) before complex (`memory_search`, `memory_store`, `memory_session_context`).
+3. **PR 3-N — extract tools one at a time** (medium risk). Each PR extracts exactly one tool, moves its helpers, adds dedicated unit tests under `scripts/tests/mcp/tools/`, and shows that `memory_search` returns the same results as before on the same store. (The LoCoMo benchmark cannot show that: it has its own copy of the search and does not call the server.) Order: simplest first (`memory_quality`, `memory_dashboard`, `memory_surface`) before complex (`memory_search`, `memory_store`, `memory_session_context`).
 
 4. **PR N+1 — collapse re-exports** (cleanup). Once all callers (hooks, install.sh paths, other scripts) reference symbols via the new package paths, remove the wildcard re-exports from the shell. The shell shrinks to ~150 lines.
 
@@ -103,7 +103,7 @@ Behavioral changes go in separate PRs after the modularization lands.
 - PR 3-N (per-tool): 0.5 day each × 13 tools = 6.5 days, medium risk
 - PR N+1 (collapse re-exports): 0.5 day, low risk
 
-Total: ~8 days of focused work, spread across 2-3 weeks to allow LoCoMo bench runs and incremental review.
+Total: ~8 days of focused work, spread across 2-3 weeks to allow incremental review.
 
 ## Open questions
 
