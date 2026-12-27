@@ -58,7 +58,12 @@ const PATTERNS: SecretPattern[] = [
   },
   {
     label: "db_uri",
-    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:(?![0-9]{1,5}[,;&])[^@\s/'"<>|?#]+@[^\s'"]+/g,
+    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^:\s/@]*:[^@\s/]+@[^\s'"]+/g,
+  },
+  {
+    // On the web a port is more common than a password. See the Python module.
+    label: "db_uri",
+    re: /\bhttps?:\/\/[^:\s/@]*:(?![0-9]{1,5}[,;&'"<>|?#()])[^@\s/"<>]+@[^\s'"]+/g,
   },
   {
     // A password with any characters. See the Python module for what stays. `ı` and `İ`: see below.

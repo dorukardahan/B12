@@ -59,11 +59,15 @@ _PATTERNS = [
         r"[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"
     )),
     # Addresses carrying inline credentials (scheme://user:pass@host, or redis://:pass@host).
-    # Requires the `:pass@` segment so credential-free URIs are left alone, also when an e-mail address follows
-    # the port of one ("http://localhost:3000","me@x.org").
+    # Requires the `:pass@` segment so credential-free URIs are left alone. A password can hold almost anything here.
     ("db_uri", re.compile(
-        r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://"
-        r"[^:\s/@]*:(?![0-9]{1,5}[,;&])[^@\s/'\"<>|?#]+@[^\s'\"]+"
+        r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://"
+        r"[^:\s/@]*:[^@\s/]+@[^\s'\"]+"
+    )),
+    # On the web a port is more common than a password, and an e-mail address can follow it on the same line:
+    # {"url":"http://localhost:3000","email":"me@x.org"}.
+    ("db_uri", re.compile(
+        r"\bhttps?://[^:\s/@]*:(?![0-9]{1,5}[,;&'\"<>|?#()])[^@\s/\"<>]+@[^\s'\"]+"
     )),
     # The next three share a label: the keyword stays, the value goes.
     # A password can be short and hold any character. It has a digit, or a symbol between other characters. A plain

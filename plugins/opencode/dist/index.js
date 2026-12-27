@@ -57,7 +57,11 @@ var PATTERNS = [
   },
   {
     label: "db_uri",
-    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:(?![0-9]{1,5}[,;&])[^@\s/'"<>|?#]+@[^\s'"]+/g
+    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^:\s/@]*:[^@\s/]+@[^\s'"]+/g
+  },
+  {
+    label: "db_uri",
+    re: /\bhttps?:\/\/[^:\s/@]*:(?![0-9]{1,5}[,;&'"<>|?#()])[^@\s/"<>]+@[^\s'"]+/g
   },
   {
     label: "generic",
