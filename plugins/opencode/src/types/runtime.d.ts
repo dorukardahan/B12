@@ -52,6 +52,8 @@ declare module "node:fs" {
   export function writeFileSync(path: string, data: string, encoding?: string): void
   export function readFileSync(path: string, encoding?: BufferEncoding): string
   export function readdirSync(path: string): string[]
+  export function readdirSync(path: string, options: { withFileTypes: true }): Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>
+  export function rmdirSync(path: string): void
   export function statSync(path: string): { mtimeMs: number; mode: number; uid: number; isSocket?: () => boolean }
   export function chmodSync(path: string, mode: number): void
   export function unlinkSync(path: string): void

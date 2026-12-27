@@ -78,8 +78,8 @@ export interface StoreOptions {
   metadata?: Record<string, unknown>;
   embedding?: string | Uint8Array | null;
   valid_until?: string | null;
-  /** Leave a memory that was forgotten as it is. For what is stored without being asked. */
-  keepForgotten?: boolean;
+  /** Leave a row with this text as it is. For what is stored without being asked: the user may have changed or hidden it. */
+  keepExisting?: boolean;
 }
 
 export interface SearchOptions {
@@ -319,7 +319,7 @@ export class B12Database {
       .prepare("SELECT id, deleted_at, tags, metadata, valid_until FROM memories WHERE content_hash = ?")
       .get(contentHash) as { id: number; deleted_at: number | null; tags?: string; metadata?: string; valid_until?: string | null } | null;
 
-    if (existing && existing.deleted_at !== null && options.keepForgotten) {
+    if (existing && options.keepExisting) {
       return { hash: contentHash, id: existing.id };
     }
     if (existing && existing.deleted_at !== null) {

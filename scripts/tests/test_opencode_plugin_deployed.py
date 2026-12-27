@@ -84,7 +84,8 @@ def test_the_deployed_plugin_reads_and_stores(runtime, tmp_path):
     assert not log.exists(), log.read_text()
     out = json.loads(r.stdout)
     assert out["exports"] and set(out["exports"]) == {"function"}   # OpenCode refuses a plugin that exports anything else
-    assert "- 2001-09-09 [decision] The backup of this shop runs at night." in out["system"][1]
+    [system] = out["system"]   # one message: some model servers refuse a second one
+    assert system.startswith("You are a coding agent.") and "- 2001-09-09 [decision] The backup of this shop runs at night." in system
     assert [p["id"][:3] for p in out["parts"]] == ["prt", "prt"] and "The backup of this shop runs at night." in out["parts"][1]["text"]
     with sqlite3.connect(store) as db:
         assert db.execute("SELECT content, tags LIKE 'proj:demo,%' FROM memories WHERE id > 1").fetchall() == [(f"[decision] {DECISION}", 1)]

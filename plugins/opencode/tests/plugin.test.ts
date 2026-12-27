@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 
@@ -31,7 +31,8 @@ function run(body: string): any {
     const system = async (hooks: any, sessionID?: string, prompt = "You are a coding agent.") => {
       const output = { system: [prompt] }
       await hooks["experimental.chat.system.transform"]({ sessionID }, output)
-      return output.system.slice(1).join("|")
+      if (output.system.length !== 1 || !output.system[0].startsWith(prompt)) throw new Error("not one message")
+      return output.system[0].slice(prompt.length)
     }
     const idle = (hooks: any) => hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } })
     ${body}
@@ -68,6 +69,36 @@ test("every request of a session gets the same start text with its id, and the o
   expect(later).toBe(first)
   expect(other).toContain("\nSession: ses_2\n")
   expect(other).toContain("Something else now.")
+})
+
+test("the start text is a message of its own only when there is no other", () => {
+  const system = run(`
+    const hooks = await load(), output = { system: [] as string[] }
+    await hooks["experimental.chat.system.transform"]({ sessionID: "ses_1" }, output)
+    console.log(JSON.stringify(output.system))`)
+
+  expect(system).toEqual(["## B12 Memory\nSession: ses_1"])
+})
+
+test("the first request of a session deletes the folders of sessions that ended a month ago, and nothing else", () => {
+  const project = join(home, ".B12", "memory-staging", "demo")
+  const files = {
+    "ses_old/working-memory.json": 31, "ses_old/feedback.jsonl": 40, "ses_used/working-memory.json": 40, "ses_used/feedback.jsonl": 29,
+    "ses_1/working-memory.json": 40, "ses_nested/deep/x.json": 40, "sessions/x.json": 40, "ses_.json": 40, "checkpoint/x.jsonl": 40, "../other/ses_old/x.json": 40,
+  }
+  for (const [name, days] of Object.entries(files)) {
+    const file = join(project, name), then = Date.now() / 1000 - days * 86400
+    mkdirSync(join(file, ".."), { recursive: true })
+    writeFileSync(file, "{}")
+    utimesSync(file, then, then)
+  }
+  mkdirSync(join(project, "ses_empty"))
+
+  run(`await system(await load(), "ses_1"); console.log("true")`)
+
+  expect(readdirSync(project).sort()).toEqual(["checkpoint", "ses_.json", "ses_1", "ses_empty", "ses_nested", "ses_used", "sessions"])
+  expect(existsSync(join(project, "ses_nested/deep/x.json"))).toBe(true)
+  expect(existsSync(join(project, "../other/ses_old/x.json"))).toBe(true)
 })
 
 test("the start text stays the same when the store appears after the first request", () => {

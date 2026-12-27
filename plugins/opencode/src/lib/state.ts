@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -101,6 +101,23 @@ export async function saveWorkingMemory(
 ): Promise<void> {
   const filePath = join(stagingDir, "working-memory.json");
   await atomicWriteJSON(filePath, memory);
+}
+
+/** The folders of other sessions of the project (ses_...) in which every file is older than 30 days. Never throws. */
+export function deleteOldSessions(projectDir: string, current: string): void {
+  const limit = Date.now() - 30 * 86_400_000;
+  try {
+    for (const folder of readdirSync(projectDir, { withFileTypes: true })) {
+      if (!folder.isDirectory() || !/^ses_\w+$/.test(folder.name) || folder.name === current) continue;
+      const path = join(projectDir, folder.name);
+      try {
+        const files = readdirSync(path, { withFileTypes: true });
+        if (files.length === 0 || !files.every((file) => file.isFile() && statSync(join(path, file.name)).mtimeMs < limit)) continue;
+        for (const file of files) unlinkSync(join(path, file.name));
+        rmdirSync(path);
+      } catch {}   // another process was faster, or a new file came in
+    }
+  } catch {}   // no session of the project yet
 }
 
 export async function appendFeedback(

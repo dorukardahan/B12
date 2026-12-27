@@ -95,3 +95,13 @@ test("logError keeps a password out of the log", () => {
 
   expect(readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8")).toContain("Unexpected text: password=[REDACTED:generic]")
 })
+
+test("a session that is opened again gives its latest replies first, as many as are read before OpenCode ends", async () => {
+  const reply = (n: number) => `${"The page shows the list of the week. ".repeat(260)}We decided to give shelf ${n} of the store its own colour.`
+  const texts = Array.from({ length: 40 }, (_, n) => reply(n))
+
+  const first = await extractStatements(texts)
+  expect(first.map((found) => found.length)).toEqual([...Array(25).fill(0), ...Array(15).fill(1)])
+  const second = await extractStatements(texts)
+  expect(second.filter((found) => found.length === 1)).toHaveLength(30)
+})

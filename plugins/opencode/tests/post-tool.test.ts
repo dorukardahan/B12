@@ -87,7 +87,7 @@ test("postTool surfaces related memories on read of a known file", async () => {
   )
 
   expect(result.workingMemory.active_files).toEqual(["src/router.ts"])
-  expect(result.surfaced).toContain("use sqlite")
+  expect(result.surfaced).toBe("## From B12: memories about router.ts (not part of the file)\n[decision] use sqlite for local index")
 })
 
 test("postTool stores nothing from file contents and command output", async () => {
@@ -129,4 +129,13 @@ test("postTool leaves no piece of a pasted password in a search pattern", async 
     expect(text).toContain("xxx")
     expect(text).not.toContain("Ze")
   }
+})
+
+test("postTool adds nothing to the output of a command, also when it names an error", async () => {
+  const base = makeBase()
+  const d = deps(base, { search: () => [{ id: 1, display: "[decision] about errors", score: 0.9 }] })
+
+  const result = await postTool({ tool: "bash", args: {} }, { args: { output: "error: migration failed" } }, d)
+
+  expect(result.surfaced).toBeUndefined()
 })

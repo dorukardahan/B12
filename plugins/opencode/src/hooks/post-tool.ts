@@ -32,7 +32,6 @@ interface ToolInput {
 
 interface ToolOutput {
   args: Record<string, unknown>
-  result?: string
 }
 
 interface PostToolDeps {
@@ -115,37 +114,7 @@ export async function postTool(
         limit: 3,
       })
       if (memResults.length > 0) {
-        result.surfaced = memResults
-          .map((m) => m.display)
-          .join("\n")
-      }
-    }
-  }
-
-  if (toolName === "bash") {
-    const cmdOutput = output.result || ""
-    const errorIndicators = [
-      "error", "failed", "exception", "traceback",
-      "errno", "permission denied", "not found",
-      "command not found", "hata", "başarısız",
-    ]
-    const hasError = errorIndicators.some((ind) =>
-      cmdOutput.toLowerCase().includes(ind)
-    )
-    if (hasError) {
-      const errorMemories = db.search({
-        query: cmdOutput.slice(0, 200),
-        mode: "hybrid",
-        tags: [`proj:${project}`],
-        limit: 3,
-      })
-      if (errorMemories.length > 0) {
-        const surfaceText = errorMemories
-          .map((m) => m.display)
-          .join("\n")
-        result.surfaced = result.surfaced
-          ? `${result.surfaced}\n\n## Related Error Memories\n${surfaceText}`
-          : `## Related Error Memories\n${surfaceText}`
+        result.surfaced = [`## From B12: memories about ${basename(filePath)} (not part of the file)`, ...memResults.map((m) => m.display)].join("\n")
       }
     }
   }

@@ -175,34 +175,6 @@ test("postTool tracks project-relative modified file paths", async () => {
   }
 })
 
-test("postTool scopes bash error surfacing to the current project", async () => {
-  const base = mkdtempSync(join(tmpdir(), "b12-opencode-bash-"))
-  const calls: any[] = []
-  try {
-    await postTool(
-      { tool: "bash", args: {} },
-      { args: {}, result: "error: migration failed" },
-      {
-        db: {
-          search: (options: any) => {
-            calls.push(options)
-            return []
-          },
-        } as any,
-        project: "demo",
-        cwd: base,
-        sessionId: "session-post-tool",
-        workingMemory: createWorkingMemory("session-post-tool"),
-        stagingDir: join(base, "memory-staging", "demo", "session-post-tool"),
-      },
-    )
-  } finally {
-    rmSync(base, { recursive: true, force: true })
-  }
-
-  expect(calls.some((call) => call.tags?.includes("proj:demo"))).toBe(true)
-})
-
 test("extractMacroVerbs ignores quoted examples", () => {
   const macros = extractMacroVerbs([
     {

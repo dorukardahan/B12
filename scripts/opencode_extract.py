@@ -27,11 +27,13 @@ PATTERNS = [
 
 
 def statements(text):
-    text = sp.clip(scrub(text), 4000)   # scrubbed first: half a key looks like no key any more
+    text = sp.clip(scrub(text), 100_000)   # scrubbed first: half a key looks like no key any more
     if sp.summary_filter(text):
         return []
-    return [{'content': content, 'category': category, 'score': score}
-            for content, category, score in sp.extract_statements(text, PATTERNS, limit=None)]
+    # They come in the order of PATTERNS. The plugin keeps the latest, and what is said twice counts where it is said last.
+    prose = '\n'.join(' '.join(sentences) for sentences, *_ in sp._prose_blocks(text))
+    found = sorted(sp.extract_statements(text, PATTERNS, limit=None), key=lambda s: prose.rfind(s[0]))
+    return [{'content': content, 'category': category, 'score': score} for content, category, score in found]
 
 
 if __name__ == '__main__':

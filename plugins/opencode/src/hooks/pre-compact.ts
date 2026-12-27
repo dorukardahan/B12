@@ -147,7 +147,7 @@ async function storeHighValue(
         content: `[${item.category}] ${item.text}`,
         tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        keepForgotten: true,
+        keepExisting: true,
         metadata: {
           project,
           type: item.category,

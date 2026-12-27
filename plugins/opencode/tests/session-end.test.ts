@@ -106,6 +106,19 @@ test("sessionEnd stores the latest statement of one reply that holds more than i
   expect(stored).toEqual(decisions.slice(4).reverse().map((d) => `[decision] ${d}`))
 })
 
+test("sessionEnd stores the last statements of a reply, whatever pattern found them", async () => {
+  const sentence = [
+    (n: number) => `We decided to give room ${n} of the museum its own colour on the plan.`,
+    (n: number) => `The error of room ${n} was caused by a missing index on the table.`,
+    (n: number) => `We are blocked by the missing plan of room ${n} on the first floor.`,
+  ]
+  const texts = Array.from({ length: 25 }, (_, n) => sentence[n % 3](n))
+  const errors = Array.from({ length: 21 }, (_, n) => sentence[1](n))
+
+  expect((await storedAfter(texts.join(" "))).map((row) => row.replace(/^\[\w+\] /, ""))).toEqual(texts.slice(5).reverse())
+  expect((await storedAfter([...errors, sentence[0](99)].join("\n\n")))[0]).toBe(`[decision] ${sentence[0](99)}`)
+})
+
 test("sessionEnd stores nothing when the extraction fails", async () => {
   const scripts = process.env.B12_HOOK_DIR
   process.env.B12_HOOK_DIR = "/nonexistent"
@@ -231,4 +244,12 @@ test("sessionEnd leaves no piece of a pasted password where a request is cut", a
   for (const name of ["demo-latest.md", "demo-handoff.md", "global-latest.md"]) {
     expect(readFileSync(join(base, "memory-summaries", name), "utf-8")).not.toContain("Ze")
   }
+})
+
+test("sessionEnd finds file names beside a very long word in no time", () => {
+  const long = "Ab3/xY9k".repeat(12_500)
+  const start = Date.now()
+
+  expect(extractModifiedFileTokens(`changed src/a.ts and ${long}= then docs/b.md`)).toEqual(["src/a.ts", "docs/b.md"])
+  expect(Date.now() - start).toBeLessThan(200)
 })

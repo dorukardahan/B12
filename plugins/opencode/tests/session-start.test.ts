@@ -96,3 +96,22 @@ test("sessionStart leaves no piece of a password where a text is cut", async () 
   for (const part of ["Mine: ", "xxx", "yyy"]) expect(context).toContain(part)
   expect(context).not.toContain("Ze")
 })
+
+test("sessionStart takes the memories of the project a subfolder belongs to", async () => {
+  const { base, db } = makeStore()
+  mkdirSync(join(base, "demo", "web", "src"), { recursive: true })
+  mkdirSync(join(base, "alone"))
+  mkdirSync(join(base, "demo", ".git"))
+  const list = async (...folder: string[]) => {
+    const text = await sessionStart(folder[folder.length - 1], "ses_1", db, join(base, ...folder))
+    return ["The backup runs at night.", "The shop has a new logo."].map((memory) => text.includes(memory))
+  }
+
+  expect(await list("demo", "web")).toEqual([true, false])
+  expect(await list("demo", "web", "src")).toEqual([true, false])
+  expect(await list("demo")).toEqual([true, false])
+  expect(await list("alone")).toEqual([false, false])
+
+  writeFileSync(join(base, "demo", "web", "package.json"), "{}")   // a project of its own, as in b12_parent_project
+  expect(await list("demo", "web")).toEqual([false, false])
+})

@@ -242,13 +242,21 @@ describe("B12Database.store", () => {
     expect(ctx.db.getById(a.id)).toBeDefined()
   })
 
-  test("leaves a forgotten memory as it is when nobody asked to store it", () => {
-    const a = ctx.db.store({ content: "forgotten memory", tags: "tag-a" })
-    ctx.db.update(a.hash, { deleted_at: 1 })
+  test("an automatic capture leaves an existing row alone, whatever the user made of it", () => {
+    const text = "We decided to keep the queue in SQLite."
+    const a = ctx.db.store({ content: text, memory_type: "decision", tags: "proj:demo", metadata: { importance_score: 1.5 } })
+    const row = () => ctx.raw.prepare("SELECT * FROM memories").all()
 
-    expect(ctx.db.store({ content: "forgotten memory", tags: "tag-b", keepForgotten: true }).id).toBe(a.id)
-
-    expect(ctx.raw.prepare("SELECT deleted_at, tags FROM memories").all()).toEqual([{ deleted_at: 1, tags: "tag-a" }])
+    for (const change of [
+      { memory_type: "learning", tags: "proj:demo,keep", valid_until: "2020-01-01", metadata: { importance_score: 0.2 } },
+      { deleted_at: 1, metadata: { private: true } },
+    ]) {
+      ctx.db.update(a.hash, change)
+      const before = row()
+      const again = ctx.db.store({ content: text, memory_type: "decision", tags: "proj:demo,session-end", metadata: { importance_score: 1.5 }, keepExisting: true })
+      expect(again.id).toBe(a.id)
+      expect(row()).toEqual(before)
+    }
   })
 
   test("waits at most about a second for another writer, and hardly at all to count a memory as used", () => {

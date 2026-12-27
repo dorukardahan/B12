@@ -1,4 +1,4 @@
-import { join } from "path"
+import { basename, dirname, join } from "path"
 import { existsSync, readFileSync } from "fs"
 import { homedir } from "os"
 import type { B12Database } from "../lib/db.js"
@@ -16,10 +16,21 @@ function b12HookDir(base: string): string {
   return process.env.B12_HOOK_DIR || join(base, "hooks")
 }
 
+/** The name of the project that a subfolder belongs to, as b12_parent_project in hooks/_b12_common.sh; "" at the top of one. */
+function parentProject(directory: string): string {
+  for (let dir = directory; dir && dir !== dirname(dir) && dir !== homedir(); dir = dirname(dir)) {
+    if ([".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml"].some((mark) => existsSync(join(dir, mark)))) {
+      return basename(dir) === basename(directory) ? "" : basename(dir)
+    }
+  }
+  return ""
+}
+
 export async function sessionStart(
   project: string,
   sessionId: string,
-  db: B12Database | null
+  db: B12Database | null,
+  directory: string = ""
 ): Promise<string> {
   const B12_BASE = b12Base()
   const B12_HOOK_DIR = b12HookDir(B12_BASE)
@@ -52,7 +63,7 @@ export async function sessionStart(
   }
 
   if (db) try {
-    const memories = (await runPython("start_memories.py", [db.path, project], "", 2_000)).trim()
+    const memories = (await runPython("start_memories.py", [db.path, project, parentProject(directory)], "", 2_000)).trim()
     const section = `## ${memories}`
     if (memories && totalChars + section.length < CHAR_BUDGET) {
       sections.push(section)

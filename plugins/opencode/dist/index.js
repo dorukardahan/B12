@@ -15,7 +15,7 @@ var __export = (target, all) => {
 };
 
 // src/index.ts
-import { join as join11, basename as basename4 } from "path";
+import { join as join11, basename as basename5, dirname as dirname5 } from "path";
 import { existsSync as existsSync8 } from "fs";
 import { homedir as homedir9 } from "os";
 
@@ -288,7 +288,7 @@ class B12Database {
       explicitMeta.importance_score = IMPORTANCE_BASELINE;
     const metaJson = validateMetadata({ ...defaultMeta, ...explicitMeta });
     const existing = this.db.prepare("SELECT id, deleted_at, tags, metadata, valid_until FROM memories WHERE content_hash = ?").get(contentHash);
-    if (existing && existing.deleted_at !== null && options.keepForgotten) {
+    if (existing && options.keepExisting) {
       return { hash: contentHash, id: existing.id };
     }
     if (existing && existing.deleted_at !== null) {
@@ -809,7 +809,7 @@ class B12Database {
 }
 
 // src/hooks/session-start.ts
-import { join as join4 } from "path";
+import { basename, dirname as dirname2, join as join4 } from "path";
 import { existsSync as existsSync4, readFileSync as readFileSync2 } from "fs";
 import { homedir as homedir3 } from "os";
 
@@ -983,7 +983,15 @@ function b12Base() {
 function b12HookDir(base) {
   return process.env.B12_HOOK_DIR || join4(base, "hooks");
 }
-async function sessionStart(project, sessionId, db) {
+function parentProject(directory) {
+  for (let dir = directory;dir && dir !== dirname2(dir) && dir !== homedir3(); dir = dirname2(dir)) {
+    if ([".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml"].some((mark) => existsSync4(join4(dir, mark)))) {
+      return basename(dir) === basename(directory) ? "" : basename(dir);
+    }
+  }
+  return "";
+}
+async function sessionStart(project, sessionId, db, directory = "") {
   const B12_BASE = b12Base();
   const B12_HOOK_DIR = b12HookDir(B12_BASE);
   startDaemon(join4(homedir3(), ".local", "b12-venv", "bin", "python3"), join4(B12_HOOK_DIR, "scripts")).catch(() => {});
@@ -1013,7 +1021,7 @@ ${clipped}`;
   }
   if (db)
     try {
-      const memories = (await runPython("start_memories.py", [db.path, project], "", 2000)).trim();
+      const memories = (await runPython("start_memories.py", [db.path, project, parentProject(directory)], "", 2000)).trim();
       const section = `## ${memories}`;
       if (memories && totalChars + section.length < CHAR_BUDGET) {
         sections.push(section);
@@ -1578,12 +1586,12 @@ function tagEnforce(input, output, project, setupContext) {
 }
 
 // src/hooks/post-tool.ts
-import { join as join8, basename as basename2, relative, isAbsolute } from "path";
+import { join as join8, basename as basename3, relative, isAbsolute } from "path";
 import { homedir as homedir6 } from "os";
 
 // src/lib/state.ts
-import { appendFileSync as appendFileSync3, existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync, writeFileSync } from "fs";
-import { join as join7, dirname as dirname2 } from "path";
+import { appendFileSync as appendFileSync3, existsSync as existsSync5, mkdirSync as mkdirSync3, readdirSync, readFileSync as readFileSync3, renameSync, rmdirSync, statSync as statSync2, unlinkSync, writeFileSync } from "fs";
+import { join as join7, dirname as dirname3 } from "path";
 import { randomUUID } from "crypto";
 var MAX_ACTIVE_FILES = 20;
 var MAX_MODIFIED_FILES = 15;
@@ -1591,7 +1599,7 @@ var MAX_SEARCH_PATTERNS = 10;
 var FEEDBACK_MAX_LINES = 5000;
 var FEEDBACK_TRIM_TO = 2500;
 async function atomicWrite(filePath, content) {
-  const dir = dirname2(filePath);
+  const dir = dirname3(filePath);
   if (!existsSync5(dir)) {
     mkdirSync3(dir, { recursive: true });
   }
@@ -1652,6 +1660,24 @@ async function loadWorkingMemory(stagingDir) {
 async function saveWorkingMemory(stagingDir, memory) {
   const filePath = join7(stagingDir, "working-memory.json");
   await atomicWriteJSON(filePath, memory);
+}
+function deleteOldSessions(projectDir, current) {
+  const limit = Date.now() - 30 * 86400000;
+  try {
+    for (const folder of readdirSync(projectDir, { withFileTypes: true })) {
+      if (!folder.isDirectory() || !/^ses_\w+$/.test(folder.name) || folder.name === current)
+        continue;
+      const path = join7(projectDir, folder.name);
+      try {
+        const files = readdirSync(path, { withFileTypes: true });
+        if (files.length === 0 || !files.every((file) => file.isFile() && statSync2(join7(path, file.name)).mtimeMs < limit))
+          continue;
+        for (const file of files)
+          unlinkSync(join7(path, file.name));
+        rmdirSync(path);
+      } catch {}
+    }
+  } catch {}
 }
 async function appendFeedback(stagingDir, entry) {
   const filePath = join7(stagingDir, "feedback.jsonl");
@@ -1731,46 +1757,13 @@ async function postTool(input, output, deps) {
     const filePath = input.args.filePath || output.args.filePath || "";
     if (filePath) {
       const memResults = db.search({
-        query: basename2(filePath),
+        query: basename3(filePath),
         tags: [`proj:${project}`],
         limit: 3
       });
       if (memResults.length > 0) {
-        result.surfaced = memResults.map((m) => m.display).join(`
+        result.surfaced = [`## From B12: memories about ${basename3(filePath)} (not part of the file)`, ...memResults.map((m) => m.display)].join(`
 `);
-      }
-    }
-  }
-  if (toolName === "bash") {
-    const cmdOutput = output.result || "";
-    const errorIndicators = [
-      "error",
-      "failed",
-      "exception",
-      "traceback",
-      "errno",
-      "permission denied",
-      "not found",
-      "command not found",
-      "hata",
-      "ba\u015Far\u0131s\u0131z"
-    ];
-    const hasError = errorIndicators.some((ind) => cmdOutput.toLowerCase().includes(ind));
-    if (hasError) {
-      const errorMemories = db.search({
-        query: cmdOutput.slice(0, 200),
-        mode: "hybrid",
-        tags: [`proj:${project}`],
-        limit: 3
-      });
-      if (errorMemories.length > 0) {
-        const surfaceText = errorMemories.map((m) => m.display).join(`
-`);
-        result.surfaced = result.surfaced ? `${result.surfaced}
-
-## Related Error Memories
-${surfaceText}` : `## Related Error Memories
-${surfaceText}`;
       }
     }
   }
@@ -1788,13 +1781,24 @@ ${surfaceText}`;
 
 // src/hooks/pre-compact.ts
 import { join as join9 } from "path";
-import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync2, readdirSync, statSync as statSync2, unlinkSync, renameSync as renameSync2 } from "fs";
+import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync2, readdirSync as readdirSync2, statSync as statSync3, unlinkSync as unlinkSync2, renameSync as renameSync2 } from "fs";
 import { homedir as homedir7 } from "os";
 
 // src/lib/statements.ts
+var MAX_CHARS = 150000;
 var known = new Map;
 async function extractStatements(texts, timeout = 1e4) {
-  const fresh = [...new Set(texts)].filter((text) => !known.has(text)).slice(-1000);
+  const fresh = [];
+  let room = MAX_CHARS;
+  for (const text of [...new Set(texts)].reverse()) {
+    if (known.has(text))
+      continue;
+    const size = Math.min(text.length, 1e5);
+    if (fresh.length === 1000 || fresh.length > 0 && size > room)
+      break;
+    fresh.unshift(text);
+    room -= size;
+  }
   if (fresh.length > 0) {
     try {
       const lists = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout));
@@ -1900,7 +1904,7 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
   const tmpFile = stageFile + ".tmp";
   writeFileSync2(tmpFile, summary, "utf-8");
   try {
-    unlinkSync(stageFile);
+    unlinkSync2(stageFile);
   } catch {}
   try {
     renameSync2(tmpFile, stageFile);
@@ -1921,7 +1925,7 @@ async function storeHighValue(items, project, sessionId, db) {
         content: `[${item.category}] ${item.text}`,
         tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        keepForgotten: true,
+        keepExisting: true,
         metadata: {
           project,
           type: item.category,
@@ -1941,12 +1945,12 @@ async function storeHighValue(items, project, sessionId, db) {
 }
 function cleanupOldStaging(stagingDir) {
   try {
-    const files = readdirSync(stagingDir).filter((f) => f.startsWith("precompact-") && f.endsWith(".txt")).map((f) => ({ name: f, path: join9(stagingDir, f), mtime: statSync2(join9(stagingDir, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
+    const files = readdirSync2(stagingDir).filter((f) => f.startsWith("precompact-") && f.endsWith(".txt")).map((f) => ({ name: f, path: join9(stagingDir, f), mtime: statSync3(join9(stagingDir, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
     const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
     for (const file of files) {
       if (file.mtime < twoHoursAgo) {
         try {
-          unlinkSync(file.path);
+          unlinkSync2(file.path);
         } catch {}
       }
     }
@@ -1954,9 +1958,9 @@ function cleanupOldStaging(stagingDir) {
 }
 
 // src/hooks/session-end.ts
-import { join as join10, basename as basename3, dirname as dirname3 } from "path";
+import { join as join10, basename as basename4, dirname as dirname4 } from "path";
 import { randomUUID as randomUUID2 } from "crypto";
-import { existsSync as existsSync7, mkdirSync as mkdirSync5, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, renameSync as renameSync3 } from "fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, writeFileSync as writeFileSync3, unlinkSync as unlinkSync3, renameSync as renameSync3 } from "fs";
 import { homedir as homedir8 } from "os";
 
 // src/lib/patterns.ts
@@ -2066,6 +2070,7 @@ var FILE_TOKEN_RE = /(?:^|\s)(\.{0,2}\/[\w./-]+\.\w{1,10}|[\w./-]+\/[\w./-]+\.\w
 function extractModifiedFileTokens(text) {
   const out = [];
   let match;
+  text = text.split(/\s+/).filter((word) => word.length <= 300).join(" ");
   FILE_TOKEN_RE.lastIndex = 0;
   while ((match = FILE_TOKEN_RE.exec(text)) !== null) {
     const token = match[1].trim();
@@ -2230,7 +2235,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
         content: prefixed,
         tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        keepForgotten: true,
+        keepExisting: true,
         metadata: {
           type: item.category,
           source: "session_end",
@@ -2256,7 +2261,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
           content: mv.content,
           tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
           memory_type: mv.type,
-          keepForgotten: true,
+          keepExisting: true,
           metadata: {
             type: mv.type,
             source: "session_end",
@@ -2272,10 +2277,10 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   }
 }
 function buildAtomicTempPath(filePath) {
-  return join10(dirname3(filePath), `.${basename3(filePath)}.${process.pid}.${randomUUID2()}.tmp`);
+  return join10(dirname4(filePath), `.${basename4(filePath)}.${process.pid}.${randomUUID2()}.tmp`);
 }
 function atomicWrite2(filePath, content) {
-  const dir = dirname3(filePath);
+  const dir = dirname4(filePath);
   if (!existsSync7(dir))
     mkdirSync5(dir, { recursive: true });
   const tmpFile = buildAtomicTempPath(filePath);
@@ -2284,7 +2289,7 @@ function atomicWrite2(filePath, content) {
     renameSync3(tmpFile, filePath);
   } catch (err) {
     try {
-      unlinkSync2(tmpFile);
+      unlinkSync3(tmpFile);
     } catch {}
     throw err;
   }
@@ -2352,7 +2357,7 @@ var B12Plugin = async (ctx) => {
     }
     return db;
   }
-  const projectName = basename4(directory);
+  const projectName = basename5(directory);
   const states = new Map;
   const postToolQueues = new Map;
   const unfinished = new Set;
@@ -2408,8 +2413,17 @@ var B12Plugin = async (ctx) => {
       if (!input.sessionID || TITLE_PROMPT.test(output.system[0] ?? ""))
         return;
       const state = await getPluginState(input.sessionID);
-      state.startText ??= sessionStart(projectName, state.sessionId, state.db);
-      output.system.push(await state.startText);
+      if (!state.startText) {
+        state.startText = sessionStart(projectName, state.sessionId, state.db, directory);
+        deleteOldSessions(dirname5(state.stagingDir), state.sessionId);
+      }
+      const text = await state.startText;
+      if (output.system.length > 0)
+        output.system[output.system.length - 1] += `
+
+${text}`;
+      else
+        output.system.push(text);
     }),
     "chat.message": safe("prompt", async (input, output) => {
       const state = await getPluginState(input.sessionID);
@@ -2444,8 +2458,7 @@ var B12Plugin = async (ctx) => {
           tool: input.tool,
           args: input.args
         }, {
-          args: output,
-          result: output.output
+          args: output
         }, {
           db: state.db,
           project: projectName,

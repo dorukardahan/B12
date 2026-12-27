@@ -23,6 +23,8 @@ const FILE_TOKEN_RE =
 export function extractModifiedFileTokens(text: string): string[] {
   const out: string[] = []
   let match: RegExpExecArray | null
+  // The time of a match grows with the square of the length of a word.
+  text = text.split(/\s+/).filter((word) => word.length <= 300).join(" ")
   FILE_TOKEN_RE.lastIndex = 0
   while ((match = FILE_TOKEN_RE.exec(text)) !== null) {
     const token = match[1].trim()
@@ -205,7 +207,7 @@ export async function sessionEnd(
         content: prefixed,
         tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        keepForgotten: true,
+        keepExisting: true,
         metadata: {
           type: item.category,
           source: "session_end",
@@ -234,7 +236,7 @@ export async function sessionEnd(
           content: mv.content,
           tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
           memory_type: mv.type,
-          keepForgotten: true,
+          keepExisting: true,
           metadata: {
             type: mv.type,
             source: "session_end",

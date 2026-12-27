@@ -1,4 +1,4 @@
-import { join, basename } from "path"
+import { join, basename, dirname } from "path"
 import { existsSync } from "fs"
 import { homedir } from "os"
 import { B12Database, getDbPath, sessionForgotten } from "./lib/db.js"
@@ -12,6 +12,7 @@ import { sessionEnd } from "./hooks/session-end.js"
 import { logError } from "./lib/python.js"
 import {
   createWorkingMemory,
+  deleteOldSessions,
   loadWorkingMemory,
   type WorkingMemory,
 } from "./lib/state.js"
@@ -145,8 +146,14 @@ export const B12Plugin = async (ctx: PluginContext) => {
       if (!input.sessionID || TITLE_PROMPT.test(output.system[0] ?? "")) return
       const state = await getPluginState(input.sessionID)
       // OpenCode keeps nothing of this for the next request, and another text would cost the prompt cache of the provider.
-      state.startText ??= sessionStart(projectName, state.sessionId, state.db)
-      output.system.push(await state.startText)
+      if (!state.startText) {
+        state.startText = sessionStart(projectName, state.sessionId, state.db, directory)
+        deleteOldSessions(dirname(state.stagingDir), state.sessionId)
+      }
+      const text = await state.startText
+      // Some model servers refuse a second system message.
+      if (output.system.length > 0) output.system[output.system.length - 1] += `\n\n${text}`
+      else output.system.push(text)
     }),
 
     "chat.message": safe("prompt", async (
@@ -206,7 +213,6 @@ export const B12Plugin = async (ctx: PluginContext) => {
           },
           {
             args: output,
-            result: output.output,
           },
           {
             db: state.db,
