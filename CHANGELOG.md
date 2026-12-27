@@ -7,6 +7,7 @@ All notable changes to B12 are documented in this file.
 ### Fixed
 - The README said that a CI job measures the LoCoMo table anew each month. It never did, and the table does not show how good the search of a later release is, because the benchmark has its own copy of the search. Both are written there now.
 - `benchmarks/locomo/run_full_matrix.sh` without the data set wrote an empty result over the saved one and reported success. Now it stops with an error, and a new run gets a file with its own version in the name.
+- Passwords and keys that the scrubber let through no longer reach the notes and the memory: short ones and those with a symbol (`password=…`), names with a prefix or an ending (`DB_PASSWORD=`, `ACCESS_TOKEN=`, `client_secret=`, `SECRET_KEY=`), keys of xAI, Groq, Perplexity, Hugging Face, npm, GitLab, Telegram and more kinds of GitHub, Slack and OpenAI, and `redis://:password@host`. What is stored already does not change.
 
 ### Removed
 - The LoCoMo job on GitHub. It had no data set, so it ended green without measuring, and left a comment on the pull request each time.

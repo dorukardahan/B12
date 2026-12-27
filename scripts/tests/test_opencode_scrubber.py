@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -17,12 +18,22 @@ Z = "z" * 60
 TOKENS = ["sk-ant-" + Z, "sk-proj-" + Z, "ghp_" + Z, "github_pat_" + Z, "xoxb-" + "1" * 10 + "-" + "2" * 10 + "-" + Z, "sk-" + Z, "AKIA" + "Z" * 16,
           "aws_secret_access_key = '" + "z" * 40 + "'", "Authorization: bearer " + Z, "eyJz.eyJz." + Z, "AIza" + "z" * 35, "sk_live_" + Z, "rk_test_" + Z,
           *(f"-----BEGIN {kind}-----\nzz\n-----END {kind}-----" for kind in ("PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK")),
-          "postgres://user:zebra@host/app", "mongodb+srv://user:zebra@host/app"]
+          "postgres://user:zebra@host/app", "mongodb+srv://user:zebra@host/app", "redis://:zebra@host", "https://user:zebra@host/app",
+          *(prefix + Z for prefix in ("sk-svcacct-", "sk-admin-", "gho_", "ghs_", "ghu_", "ghr_", "xoxp-", "xapp-", "xai-", "pplx-", "gsk_", "hf_", "npm_", "glpat-")),
+          "1234567890:" + "z" * 35]
 NAMES = ["api_key", "API-KEY", "password", "Passwd", "secret", "TOKEN", "parola", "şifre", "ŞİFRE", "ŞIFRE", "Şıfre", "sifre", "gizli anahtar", "GİZLİ ANAHTAR", "gızlı-anahtar"]
 FORMS = ["{}={}", "{}: {}", "**{}:** {}", "**{}**: `{}`", "`{}`: `{}`", '{{"{}": "{}"}}', "{} = '{}'"]
 VALUES = ["zebrazebra77zebra", "ZEBRA/zebra+zebra=", "kırmızıkırmızı77", "İkiİkiİkiİki77"]
-PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti."]
-EXAMPLES = [f"Use {text} for it." for text in [*TOKENS, *(form.format(name, value) for form in FORMS for name in NAMES for value in VALUES)]] + PLAIN
+LONGER_NAMES = ["DB_PASSWORD", "XAI_API_KEY", "client_secret", "ACCESS_TOKEN", "SECRET_KEY", "api-key-prod", "X-Api-Key", "myToken", "private key", "aws_access_key_id"]
+WITH_A_DIGIT = ["zebra77zebra77", "ZEBRA/zebra7zebra="]
+PASSWORDS = ["password", "Passwd", "passphrase", "PGPASSWORD", "DB_PASSWORD", "şifre", "ŞİFRE", "şifrem", "şifresi", "parolası", "Parolam"]
+SHORT = ["hunter2", "hunter2Xy!77", "Zebra!Zebra", "kahve%42", "z7;z,z:z|z&z", "$zebra~zebra"]
+SECRETS = [(form.format(name, value), value) for names, values in ((NAMES, VALUES), (LONGER_NAMES, WITH_A_DIGIT), (PASSWORDS, SHORT)) for form in FORMS for name in names for value in values]
+PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
+         "password: required", "password: required!", "Şifre: değişti.", "password=${DB_PASSWORD}", "password: <your password>", "password=[REDACTED:generic]", "password=SHA256(HMAC(x1))",
+         "input_tokens: 123456789012", "total_token_count=123456789012", "token: 128k", "tokens=32768", "secret: ~/.config/app/key1", "api_key_path=keys/of/the/app.txt", "SECRET_KEY = os.environ['KEY_1']",
+         "https://host:8080/a@b", "http://host/a:b@c", "12:34:56 is no token", "xai-grok-build-of-december-with-a-long-name", "npm_config_minimum_release_age_of_the_project"]
+EXAMPLES = [f"Use {text} for it." for text in [*TOKENS, *(text for text, _ in SECRETS)]] + PLAIN
 
 
 def _in_the_plugin(runtime: str) -> list[str]:
@@ -36,10 +47,22 @@ def _in_the_plugin(runtime: str) -> list[str]:
     return json.loads(r.stdout)
 
 
+def test_nothing_of_the_value_is_left():
+    """A password with a symbol was cut there: the first part went, the rest stayed."""
+    assert [text for text, value in SECRETS if value in scrub(text) or value[-5:] in scrub(text)] == []
+
+
+def test_the_rules_need_no_time_for_a_long_text_without_blanks():
+    start = time.monotonic()
+    for text in ("password:", "token=", "a_secret_key-", "12345678:", "http://a:"):
+        scrub(text * (300_000 // len(text)))
+    assert time.monotonic() - start < 10
+
+
 @pytest.mark.parametrize("runtime", ["bun", "node"])
 def test_both_scrubbers_hide_the_same(runtime):
     if shutil.which(runtime) is None:
         pytest.skip(f"no {runtime}")
     python = [scrub(example) for example in EXAMPLES]
-    assert all(("[REDACTED:" in text) == (example not in PLAIN) for example, text in zip(EXAMPLES, python))
+    assert [example for example, text in zip(EXAMPLES, python) if (text == example) != (example in PLAIN)] == []
     assert [pair for pair in zip(python, _in_the_plugin(runtime)) if pair[0] != pair[1]] == []

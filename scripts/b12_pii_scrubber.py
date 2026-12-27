@@ -19,14 +19,22 @@ import re
 _PATTERNS = [
     # Anthropic API keys (sk-ant-...)
     ("anthropic", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{40,}\b")),
-    # OpenAI project API keys (sk-proj-...)
-    ("openai_project", re.compile(r"\bsk-proj-[A-Za-z0-9_\-]{40,}\b")),
-    # GitHub personal access tokens
-    ("github_pat", re.compile(r"\bghp_[A-Za-z0-9]{36,}\b")),
+    # OpenAI project, service account and admin API keys (sk-proj-...)
+    ("openai_project", re.compile(r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{40,}\b")),
+    # GitHub personal access tokens, and those of apps and logins (gho_, ghs_, ghu_, ghr_)
+    ("github_pat", re.compile(r"\bgh[oprsu]_[A-Za-z0-9]{36,}\b")),
     # GitHub fine-grained PATs
     ("github_fg", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
     # Slack bot tokens
     ("slack_bot", re.compile(r"\bxoxb-[0-9]{10,}-[0-9]{10,}-[A-Za-z0-9]{20,}\b")),
+    # Slack user, app and refresh tokens
+    ("slack", re.compile(r"\b(?:xox[aeprs]|xapp)-[A-Za-z0-9\-]{20,}\b")),
+    # Telegram bot tokens (number:35 characters)
+    ("telegram_bot", re.compile(r"\b[0-9]{8,10}:[A-Za-z0-9_\-]{35}\b")),
+    # xAI, Perplexity, Groq, Hugging Face, npm, GitLab
+    ("vendor_key", re.compile(
+        r"\b(?:(?:xai|pplx)-[A-Za-z0-9]{40,}|(?:gsk|hf|npm)_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_\-]{20,})\b"
+    )),
     # OpenAI generic (sk-...)
     ("openai", re.compile(r"\bsk-[A-Za-z0-9]{40,}\b")),
     # AWS access keys (AKIA / ASIA)
@@ -50,11 +58,27 @@ _PATTERNS = [
         r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"
         r"[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"
     )),
-    # DB connection strings carrying inline credentials (scheme://user:pass@host).
-    # Requires the `user:pass@` segment so credential-free URIs are left alone.
+    # Addresses carrying inline credentials (scheme://user:pass@host, or redis://:pass@host).
+    # Requires the `:pass@` segment so credential-free URIs are left alone.
     ("db_uri", re.compile(
-        r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://"
-        r"[^:\s/@]+:[^@\s/]+@[^\s'\"]+"
+        r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://"
+        r"[^:\s/@]*:[^@\s/]+@[^\s'\"]+"
+    )),
+    # The next three share a label: the keyword stays, the value goes.
+    # A password can be short and hold any character. It has a digit, or a symbol that is not at its end;
+    # a plain word ("password: required") and code ("password=${NAME}") stay.
+    # The look ahead is bounded, so that a long text without blanks costs no time.
+    ("generic", re.compile(
+        r"(?i)(password|passwd|passphrase|parola|[şs]ifre)[a-zçğıöşü]{0,3}[`*'\"]*\s*[=:][\s`*'\"]*"
+        r"(?![^\s`'\"]{0,200}[(){}<>\[\]])(?=[^\s`'\"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'\"]))"
+        r"([^\s`'\"]{6,})"
+    )),
+    # DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY: keywords inside of a longer name. The value has letters
+    # and digits, unlike a path or a count.
+    ("generic", re.compile(
+        r"(?i)((?:api|access|private|secret)[_\- ]?key|password|passwd|secret|token)(?:[_\-][A-Za-z0-9_\-]{1,30})?"
+        r"[`*'\"]*\s*[=:][\s`*'\"]*(?=[A-Za-z_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z])"
+        r"([A-Za-z0-9_\-+=/.]{12,})['\"]?"
     )),
     # Generic `api_key=...`, `password=...`, `secret=...` — fallback catch.
     # Bilingual (EN + TR) credential keywords per the B12 language rule.

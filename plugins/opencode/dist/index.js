@@ -31,10 +31,16 @@ function effectiveSearchMode(mode) {
 var IMPORTANCE_BASELINE = 0.5;
 var PATTERNS = [
   { label: "anthropic", re: /\bsk-ant-[A-Za-z0-9_\-]{40,}\b/g },
-  { label: "openai_project", re: /\bsk-proj-[A-Za-z0-9_\-]{40,}\b/g },
-  { label: "github_pat", re: /\bghp_[A-Za-z0-9]{36,}\b/g },
+  { label: "openai_project", re: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{40,}\b/g },
+  { label: "github_pat", re: /\bgh[oprsu]_[A-Za-z0-9]{36,}\b/g },
   { label: "github_fg", re: /\bgithub_pat_[A-Za-z0-9_]{50,}\b/g },
   { label: "slack_bot", re: /\bxoxb-[0-9]{10,}-[0-9]{10,}-[A-Za-z0-9]{20,}\b/g },
+  { label: "slack", re: /\b(?:xox[aeprs]|xapp)-[A-Za-z0-9\-]{20,}\b/g },
+  { label: "telegram_bot", re: /\b[0-9]{8,10}:[A-Za-z0-9_\-]{35}\b/g },
+  {
+    label: "vendor_key",
+    re: /\b(?:(?:xai|pplx)-[A-Za-z0-9]{40,}|(?:gsk|hf|npm)_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_\-]{20,})\b/g
+  },
   { label: "openai", re: /\bsk-[A-Za-z0-9]{40,}\b/g },
   { label: "aws_access", re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
   {
@@ -51,7 +57,15 @@ var PATTERNS = [
   },
   {
     label: "db_uri",
-    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^:\s/@]+:[^@\s/]+@[^\s'"]+/g
+    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:[^@\s/]+@[^\s'"]+/g
+  },
+  {
+    label: "generic",
+    re: /(password|passwd|passphrase|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}[`*'"]*\s*[=:][\s`*'"]*(?![^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'"]))([^\s`'"]{6,})/gi
+  },
+  {
+    label: "generic",
+    re: /((?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|password|passwd|secret|token)(?:[_\-][A-Za-z0-9\u0131\u0130_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-z\u0131\u0130_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z\u0131\u0130])([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
   },
   {
     label: "generic",
@@ -75,7 +89,7 @@ function scrubSecrets(content) {
       if (valueGroup) {
         const value = rest[valueGroup - 1];
         if (value) {
-          const vStart = match.indexOf(value);
+          const vStart = match.lastIndexOf(value);
           if (vStart >= 0)
             return match.slice(0, vStart) + `[REDACTED:${label}]`;
         }
