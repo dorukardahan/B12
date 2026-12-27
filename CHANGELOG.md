@@ -2,6 +2,17 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex shows the same list.
+
+### Fixed
+- The start text no longer shows a memory twice.
+- A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
+- Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
+- The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost.
+
 ## [v11.87.0] — 2026-12-27
 
 A session knows where it stood after a compaction, in Codex too, and sessions that start no longer disturb the ones at work.
