@@ -266,7 +266,7 @@ def test_a_forgotten_session(name, store):
 
 def test_sessions_that_begin_alike(store):
     """The ids of Codex begin with the time. Sessions that start together share the first twelve characters."""
-    one, two = "019b5f3a-1c2d-7000-aaaa-000000000001", "019b5f3a-1c2e-7000-bbbb-000000000002"
+    one, two = "01900000-0001-7000-aaaa-000000000001", "01900000-0002-7000-bbbb-000000000002"
     for name, thing in ((one, "pot"), (two, "roof")):
         with store.opened() as db:
             upsert_session_summary(db, session_id=name, content=f"Summary: the {thing} was painted.", tags="proj:demo", metadata={}, embedding_bytes=None, now=1.0)
