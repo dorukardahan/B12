@@ -15,6 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -179,11 +181,12 @@ class _MockDaemon:
                 pass
 
 
-def _short_sock(tag):
+@pytest.fixture
+def sock():
     """A short Unix-socket path under /tmp — AF_UNIX paths are capped near 104
     chars and pytest's tmp_path on macOS (/var/folders/...) blows that limit."""
-    d = tempfile.mkdtemp(prefix="b12t", dir="/tmp")
-    return os.path.join(d, f"{tag}.sock")
+    with tempfile.TemporaryDirectory(prefix="b12t", dir="/tmp") as folder:
+        yield os.path.join(folder, "d.sock")
 
 
 def _responses(out):
@@ -208,9 +211,7 @@ def _with_budget(budget, coro_factory):
     return asyncio.run(runner())
 
 
-def test_reconnect_after_midsession_drop(tmp_path):
-    sock = _short_sock("d")
-
+def test_reconnect_after_midsession_drop(sock):
     async def scenario():
         daemon = _MockDaemon(sock, ["drop", "serve"])
         await daemon.start()
@@ -242,9 +243,7 @@ def test_reconnect_after_midsession_drop(tmp_path):
     assert conns >= 2, "proxy did not reconnect"
 
 
-def test_inflight_request_gets_synthesized_error(tmp_path):
-    sock = _short_sock("d2")
-
+def test_inflight_request_gets_synthesized_error(sock):
     async def scenario():
         daemon = _MockDaemon(sock, ["silent", "serve"])
         await daemon.start()
@@ -276,12 +275,10 @@ def test_inflight_request_gets_synthesized_error(tmp_path):
     assert errs[0]["error"]["code"] == -32001
 
 
-def test_startup_drop_forwards_replayed_init_response(tmp_path):
+def test_startup_drop_forwards_replayed_init_response(sock):
     """Codex PR #141: if the daemon drops AFTER reading initialize but BEFORE the
     host got an init response, the reconnect must FORWARD the replayed init response
     (not swallow it) so startup completes instead of hanging / erroring."""
-    sock = _short_sock("d4")
-
     async def scenario():
         daemon = _MockDaemon(sock, ["drop_pre_init", "serve"])
         await daemon.start()
@@ -310,12 +307,10 @@ def test_startup_drop_forwards_replayed_init_response(tmp_path):
     assert [m for m in out if m.get("id") == 5 and "result" in m], f"session not usable: {out}"
 
 
-def test_request_queued_during_reconnect_not_double_answered(tmp_path):
+def test_request_queued_during_reconnect_not_double_answered(sock):
     """Codex PR #141: a request the host sends WHILE reconnect is in progress must
     not be both synthesized-errored AND answered. Its id is recorded outstanding only
     after it actually reaches a daemon."""
-    sock = _short_sock("d5")
-
     async def scenario():
         daemon = _MockDaemon(sock, ["serve", "serve"])
         await daemon.start()
@@ -346,12 +341,10 @@ def test_request_queued_during_reconnect_not_double_answered(tmp_path):
     assert not errors, f"queued request was double-answered with an error too: {out}"
 
 
-def test_capability_drift_on_reconnect_exits_cleanly(tmp_path):
+def test_capability_drift_on_reconnect_exits_cleanly(sock):
     """Codex PR #141: when a reconnect negotiates DIFFERENT capabilities, the proxy
     must log + exit cleanly (not splice a divergent session, and not NameError on the
     stderr log — _proxy_session must have `_sys` in scope)."""
-    sock = _short_sock("d6")
-
     async def scenario():
         daemon = _MockDaemon(sock, ["drop", "serve"], drift=True)
         await daemon.start()
@@ -376,9 +369,7 @@ def test_capability_drift_on_reconnect_exits_cleanly(tmp_path):
     assert len(init_resps) == 1, f"a divergent init response leaked: {_responses(out)}"
 
 
-def test_budget_exhaustion_exits_without_busyloop(tmp_path):
-    sock = _short_sock("d3")
-
+def test_budget_exhaustion_exits_without_busyloop(sock):
     async def scenario():
         daemon = _MockDaemon(sock, ["serve"])
         await daemon.start()

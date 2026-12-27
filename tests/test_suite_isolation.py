@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,17 @@ def test_db_path_resolves_under_the_isolated_home():
     # DB_PATH is frozen at first import, possibly under another test's
     # monkeypatched HOME; it just must never be the live database.
     assert not shared_patterns.DB_PATH.startswith(login_home + os.sep), "tests must never open the live memory DB"
+
+
+def test_no_key_reaches_a_test():
+    assert not [name for name in os.environ if re.search("KEY|TOKEN(?!IZERS_)|SECRET|PASSW|CREDENTIAL", name, re.IGNORECASE)]
+
+
+def test_a_key_of_the_developer_is_dropped():
+    """A failing test prints its fixtures, and hook_env is a copy of the environment."""
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--tb=line", "-p", "no:cacheprovider", f"{__file__}::test_no_key_reaches_a_test"],
+                       env={**os.environ, "SOME_API_KEY": "x", "some_password": "x"}, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout[-300:]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stubs are POSIX shell scripts")
