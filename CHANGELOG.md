@@ -5,12 +5,24 @@ All notable changes to B12 are documented in this file.
 ## [Unreleased]
 
 ### Changed
-- A memory that is marked as important stays in the search for good: one that was stored on purpose with an `importance_score` (or the older `importance`) of 1.5 or more, or with the tag `important` or `critical`. The weekly job hid these too after about 14 weeks without use, while the README said that no memory ever disappears. Every other memory still leaves the search then. The README, `docs/architecture.md` and the memory policy say so now.
+- A memory that is marked as important stays in the search for good: one that was stored on purpose with an `importance_score` (or the older `importance`) of 1.5 or more, or with the tag `important` or `critical`. The weekly job hid these too after about 14 weeks without use, while the README said that no memory ever disappears. Every other memory still leaves the search then, and progress notes expire after 14 days as before. The README, `docs/architecture.md` and the memory policy say so now. Important memories that were hidden before this version stay hidden. This brings them back:
+  ```bash
+  cd ~/.B12/hooks/scripts && python3 - <<'EOF'
+  import sqlite3
+  from shared_patterns import DB_PATH, IS_IMPORTANT
+  with sqlite3.connect(DB_PATH) as db:
+      print(db.execute(f"""UPDATE memories SET valid_until = NULL WHERE deleted_at IS NULL AND strength <= 0.3
+          AND valid_until < datetime('now') AND COALESCE(memory_type, '') != 'progress' AND {IS_IMPORTANT}""").rowcount, "memories are back")
+  EOF
+  ```
 - The policy for the assistant has a new sentence: what has to be found after months gets an `importance_score` of 1.5. **Run the installer again with the flags of the tools you use, so that each of them gets it.**
 - A subagent is shown the memories that belong to its own task, and nothing when its task cannot be told or nothing fits. Agents of a workflow all got the same four lines, and of two agents started together both could get those for the other one.
 - The prompt hook shows with each memory the date it was stored. It no longer looks up the reports of subagents and teammates, which arrive like a prompt.
 
 ### Fixed
+- An `importance_score` of 1.5 stays one when the text of the memory holds words such as "remember" or "unutma". They are worth 0.9 by themselves, and that replaced the 1.5. A score that a client sends as text counts too.
+- Of two copies of a memory the nightly job keeps the one that is marked as important, also when it is the newer one.
+- A memory that has left the search comes back when the same text is stored again. The answer was "Stored memory", and nobody could find it. One that `memory_update` brings back with `{"valid_until": null}` stays; the next weekly job hid it again.
 - After a compaction the prompt hook can show a memory again that it had shown before. The list of what a session has seen, and its token count, outlived the context they belonged to.
 - A resumed session is not told about itself as the last session.
 - A summary that an old version wrote with "User messages: 0" is not shown at the start any more. What it lists as decisions is mostly half sentences.
@@ -19,7 +31,7 @@ All notable changes to B12 are documented in this file.
 
 ### Removed
 - The parts CROSS-PROJECT and LIKELY-NEXT FILES of the start text. They were the same at every start of a project and had little to do with the work. With them go `scripts/file_pagerank.py`, its settings `B12_PAGERANK_*`, and the index of topics that the nightly job wrote (`memory-consolidate.py --index`).
-- The note about possible contradictions below a shown memory. Of 34 pairs that were checked by hand none was a contradiction. The nightly job still links such pairs for the dashboard.
+- The note about possible contradictions below a shown memory. Of 34 pairs that were checked by hand none was a contradiction. The nightly job still links such pairs for the dashboard. `B12_CONTRA_SURFACE_THRESHOLD` has no effect any more.
 
 ## [v11.88.1] — 2026-12-27
 

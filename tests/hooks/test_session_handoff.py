@@ -279,10 +279,10 @@ def test_the_notes_after_a_compaction(hooks_dir, hook_env, stored, tmp_path):
     assert stored(tmp_path / "t.jsonl", agent_id="a1") is None   # a subagent has its own hook
 
 
-def _touch(hooks_dir, env, session, name, path, count):
+def _touch(hooks_dir, env, session, name, path, count, cwd="/w/demo"):
     """The hook for file tools; it writes in the background, so this waits until the session has `count` files."""
     subprocess.run(["bash", str(hooks_dir / "memory-working-context.sh")], env=env, check=True, capture_output=True, timeout=60, input=json.dumps(
-        {"session_id": session, "cwd": "/w/demo", "tool_name": name, "tool_input": {"file_path": path}}).encode())
+        {"session_id": session, "cwd": str(cwd), "tool_name": name, "tool_input": {"file_path": str(path)}}).encode())
     file = Path(env["B12_DATA_DIR"]) / "state" / f"working-memory-{session[:12]}.json"
     for _ in range(200):
         if file.exists() and len(json.loads(file.read_text())["active_files"]) == count:
@@ -293,18 +293,19 @@ def _touch(hooks_dir, env, session, name, path, count):
 
 def test_each_session_keeps_the_files_it_works_on(hooks_dir, hook_env, tmp_path):
     """All sessions shared one file, and each change of another one emptied it."""
-    one, two = "0aa0b0c0-1111-4222-8333-444455556666", "1bb1c1d1-1111-4222-8333-444455556666"
+    one, two, demo = "0aa0b0c0-1111-4222-8333-444455556666", "1bb1c1d1-1111-4222-8333-444455556666", tmp_path / "demo"
     for n, name in enumerate(("a1", "a2", "a3"), 1):
-        _touch(hooks_dir, hook_env, one, "Edit", f"/w/demo/src/{name}.py", n)
-    _touch(hooks_dir, hook_env, two, "Edit", "/w/demo/b1.py", 1)
-    _touch(hooks_dir, hook_env, one, "Read", "/w/demo/a4.py", 4)
+        _touch(hooks_dir, hook_env, one, "Edit", demo / f"src/{name}.py", n, cwd=demo)
+    _touch(hooks_dir, hook_env, two, "Edit", demo / "b1.py", 1, cwd=demo)
+    _touch(hooks_dir, hook_env, one, "Read", demo / "a4.py", 4, cwd=demo)
+    _touch(hooks_dir, hook_env, one, "Edit", demo / "src/a1.py", 4, cwd=demo / "src")   # after a "cd" it is still the same file
     text = _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id=one)
-    assert "\n  Modified: src/a3.py, src/a2.py, src/a1.py\n  Active: a4.py, src/a3.py, src/a2.py, src/a1.py\n" in text
+    assert "\n  Modified: src/a1.py, src/a3.py, src/a2.py\n  Active: src/a1.py, a4.py, src/a3.py, src/a2.py\n" in text
     assert "\n  Modified: b1.py\n  Active: b1.py\n" in _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id=two)
     assert "WORKING MEMORY" not in _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id="another")
 
 
-def test_temporary_files_are_no_active_files(hooks_dir, hook_env):
+def test_temporary_files_are_no_active_files(hooks_dir, hook_env, tmp_path):
     """In most texts the list held nothing but names such as "bkycfm009.txt", the output of a command."""
     session, home = "2cc2d2e2-1111-4222-8333-444455556666", hook_env["HOME"]
     for path in ("/private/tmp/x/out.txt", "/tmp/out.txt", f"{home}/.claude/projects/-w-demo/1/tool-results/b1.txt", "/w/demo/tool-results/b2.txt"):
@@ -313,8 +314,8 @@ def test_temporary_files_are_no_active_files(hooks_dir, hook_env):
     time.sleep(0.3)
     _touch(hooks_dir, hook_env, session, "Read", f"{home}/notes/plan.md", 1)
     _touch(hooks_dir, hook_env, session, "Edit", "/srv/shared/style.css", 2)
-    files = json.loads((Path(hook_env["B12_DATA_DIR"]) / "state" / f"working-memory-{session[:12]}.json").read_text())
-    assert files["active_files"] == ["/srv/shared/style.css", "~/notes/plan.md"] and files["modified_files"] == ["/srv/shared/style.css"]
+    text = _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id=session)
+    assert "\n  Modified: /srv/shared/style.css\n  Active: /srv/shared/style.css, ~/notes/plan.md\n" in text
 
 
 @pytest.mark.parametrize("payload, left", [({}, []), ({"agent_id": "a1"}, ["session-injected-s.txt", "session-tok-s.txt"]), ({"source": "resume"}, ["session-injected-s.txt", "session-tok-s.txt"])])

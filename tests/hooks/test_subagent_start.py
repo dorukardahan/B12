@@ -52,13 +52,13 @@ def start(hooks_dir, hook_env, tmp_path):
             conn.close()
     threading.Thread(target=serve, daemon=True).start()
 
-    def go(lines, kind="general-purpose"):
+    def go(lines, kind="general-purpose", agent="a1"):
         """What the hook shows, and the tasks it asked the daemon about."""
         asked.clear()
         path = tmp_path / "t.jsonl"
         path.write_text("\n".join(line if isinstance(line, str) else json.dumps(line) for line in lines))
         r = subprocess.run(["bash", str(hooks_dir / "memory-subagent-start.sh")], env={**hook_env, "B12_EMBED_RUNTIME_DIR": folder.name}, check=True, capture_output=True,
-                           text=True, timeout=60, input=json.dumps({"session_id": "s", "agent_id": "a1", "agent_type": kind, "cwd": "/w/demo", "transcript_path": str(path)}))
+                           text=True, timeout=60, input=json.dumps({"session_id": "s", "agent_id": agent, "agent_type": kind, "cwd": "/w/demo", "transcript_path": str(path)}))
         return json.loads(r.stdout), [(a["op"], a["prompt"].split("\n")[0], a["project"]) for a in asked]
 
     go.reply = {"ok": True, "results": [HIT]}
@@ -84,6 +84,21 @@ def test_only_the_memories_for_its_own_task(lines, kind, task, start):
     assert asked == ([("prompt_recall", task, "demo")] if task else [])
     assert shown == ({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext":
                       "B12 memories for this task:\n- [decision|2026-01-02] The invoices lie in the Zebra ledger."}} if task else {})
+
+
+@pytest.mark.parametrize("kind", ["general-purpose", "Explore"])
+def test_the_helper_of_an_agent_does_not_get_its_task(kind, start):
+    """While the session waits for an agent, the call that started it stays open, and it is the only one."""
+    waits = [call(1, INVOICES, None)]
+    assert start(waits)[1] == [("prompt_recall", INVOICES, "demo")]
+    assert start(waits, kind, "a2") == ({}, [])
+    assert start([*waits, answer(1), call(2, FAQ, None)], kind, "a3")[1] == [("prompt_recall", FAQ, "demo")]
+
+
+def test_a_long_transcript_with_pictures(start):
+    picture = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_0", "content": "A" * 300_000}]}}
+    for end in ([call(1, INVOICES), started(1, INVOICES, "a1")], [call(1, INVOICES)]):
+        assert start([picture] * 40 + end)[1] == [("prompt_recall", INVOICES, "demo")]
 
 
 def test_the_note_can_come_a_moment_later(start, tmp_path):

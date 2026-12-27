@@ -61,18 +61,13 @@ if [ -z "$ENTITY" ] || [ "$ENTITY" = "null" ]; then
   exit 0
 fi
 
-# A file of the project by its path in it, any other by its whole path. Temporary files say nothing about the work.
+# Temporary files say nothing about the work, unless the project lies there.
 if [ "$ENTITY_TYPE" != "search" ]; then
   case "$ENTITY" in
-    */tool-results/*) ENTITY="" ;;
-    "${CWD:-?}"/*) ENTITY="${ENTITY#"$CWD"/}" ;;
-    "$HOME"/*) ENTITY="~/${ENTITY#"$HOME"/}" ;;
-    /tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) ENTITY="" ;;
+    */tool-results/*) echo '{}'; exit 0 ;;
+    "${CWD:-?}"/* | "$HOME"/*) ;;
+    /tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) echo '{}'; exit 0 ;;
   esac
-  if [ -z "$ENTITY" ]; then
-    echo '{}'
-    exit 0
-  fi
 fi
 
 # Truncate search patterns

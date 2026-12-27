@@ -196,7 +196,7 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 
 - **Cross-session memory** — automatically captures decisions, errors, learnings, preferences at session end
 - **Semantic + full-text search** — hybrid FTS5/vector retrieval finds memories by meaning or keywords
-- **Effective-stability decay** — important and frequently used memories rank higher and age slowly. A memory that nobody has used for about 14 weeks leaves the search. What you store on purpose with an `importance_score` of 1.5 or more, or with the tag `important` or `critical`, stays for good
+- **Effective-stability decay** — important and frequently used memories rank higher and age slowly. A memory that nobody has used for about 14 weeks leaves the search. What you store on purpose with an `importance_score` of 1.5 or more, or with the tag `important` or `critical`, stays for good. Only progress notes expire after 14 days in any case
 - **Write-time dedup** — exact duplicates collapse at storage time; similar memories are stored separately and linked by graph-enrich (the old cosine > 0.85 append-merge is opt-in via `B12_WRITE_TIME_MERGE=1`)
 - **Contradiction detection** — an ONNX NLI model links memories that may contradict each other, for the dashboard. Most of these links are wrong so far, so no session is shown them
 - **Vector safety net** — every memory should be semantically searchable; SessionStart backfills up to 200 rows that have no vector (hourly, detached, waits for the embed daemon), and the checkpoint hook embeds what it stores

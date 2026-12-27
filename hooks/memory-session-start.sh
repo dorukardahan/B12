@@ -462,8 +462,13 @@ elif [ "$SOURCE" = "compact" ]; then
   if [ -f "$WM_FILE" ] && command -v jq &>/dev/null; then
     WM_AGE=$(( $(date +%s) - $(file_mtime "$WM_FILE") ))
     if [ "$WM_AGE" -lt 7200 ]; then   # only what was touched in the last two hours
-      WM_MODIFIED=$(jq -r '.modified_files // [] | .[0:8] | join(", ")' "$WM_FILE" 2>/dev/null)
-      WM_ACTIVE=$(jq -r '.active_files // [] | .[0:8] | join(", ")' "$WM_FILE" 2>/dev/null)
+      # A file of the project by its path in it, any other by its whole path
+      _files() {
+        jq -r --arg key "$1" --arg cwd "${CWD:-?}/" --arg home "$HOME/" '.[$key] // [] | .[0:8] | map(if startswith($cwd) then ltrimstr($cwd)
+          elif startswith($home) then "~/" + ltrimstr($home) else . end) | join(", ")' "$WM_FILE" 2>/dev/null
+      }
+      WM_MODIFIED=$(_files modified_files)
+      WM_ACTIVE=$(_files active_files)
       WM_SEARCH=$(jq -r '.search_patterns // [] | .[0:5] | join(", ")' "$WM_FILE" 2>/dev/null)
       if [ -n "$WM_MODIFIED" ] || [ -n "$WM_ACTIVE" ]; then
         WORKING_MEM="WORKING MEMORY (conversation momentum):"

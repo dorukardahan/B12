@@ -19,6 +19,10 @@ def test_files_of_old_sessions_go(hooks_dir, hook_env):
             file = state / name.format(session)
             file.write_text("1")
             os.utime(file, (time.time() - days * 86400,) * 2)
+    unused = [state.parent / name for name in ("memory-staging/working-memory.json", "memory-staging/working-memory.json.lock", "memory-summaries/cross-project-index.json")]
+    for file in unused:   # only older versions read these
+        file.write_text("{}")
     subprocess.run(["bash", str(hooks_dir / "memory-session-end.sh")], env=hook_env, check=True, capture_output=True, timeout=60,
                    input=json.dumps({"session_id": "s", "cwd": "/w/demo", "reason": "clear"}).encode())
     assert {p.name for p in state.iterdir()} == {k.format("new") for k in kinds + kept} | {k.format("old") for k in kept}
+    assert not [file for file in unused if file.exists()]

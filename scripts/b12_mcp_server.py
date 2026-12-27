@@ -1436,11 +1436,11 @@ async def memory_store(content: str, metadata: dict | None = None) -> str:
             ).fetchone()
             return memory_id if stored["deleted_at"] is None else 0, stored["content_hash"]
 
-        existing = db.execute(
-            "SELECT id, deleted_at FROM memories WHERE content_hash = ?",
+        existing = db.execute(   # deleted, or gone from the search by its age
+            "SELECT id, deleted_at IS NOT NULL OR valid_until <= datetime('now') AS hidden FROM memories WHERE content_hash = ?",
             (content_hash,),
         ).fetchone()
-        if existing and existing["deleted_at"] is not None:
+        if existing and existing["hidden"]:
             revived = db.execute(
                 """UPDATE memories SET deleted_at = NULL, strength = 1.0,
                    tags = ?, memory_type = ?, metadata = ?,
@@ -1864,6 +1864,9 @@ async def memory_update(
             # None clears dormancy/TTL, string sets it (ISO datetime or epoch)
             sets.append("valid_until = ?")
             vals.append(updates["valid_until"])
+            if updates["valid_until"] is None:   # counts as use, or the weekly job hides the memory again
+                sets.append("last_accessed_at = ?")
+                vals.append(_now()[0])
         if "deleted_at" in updates:
             # Soft-delete: set to epoch timestamp; None to un-delete
             sets.append("deleted_at = ?")
@@ -2109,7 +2112,7 @@ def _names_of_session(db, session: str) -> list[str]:
 # Each kind of file that the hooks name after a session. An id can hold "-" and ".", so only this list tells where it begins and ends.
 _FILE_OF_A_SESSION = re.compile(
     r"(?:\.buffer|\.call-counter|\.last-flush|\.search-seq|active-codex-goal|active-goal|codex-goal-progress|embed-\d+|instr-loaded-dedup|precompact"
-    r"|session-injected|session-tok|session-turn-counter|spillover|summary-\d+|topicshift|working-memory)-(.+?)(?:\.(?:jsonl?|log|md|py|txt))?(?:\.lock)?")
+    r"|session-agents|session-injected|session-tok|session-turn-counter|spillover|summary-\d+|topicshift|working-memory)-(.+?)(?:\.(?:jsonl?|log|md|py|txt))?(?:\.lock)?")
 
 
 def _drop_notes_of(names: list[str], everything: bool = True) -> None:
