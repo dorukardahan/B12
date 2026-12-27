@@ -8,6 +8,14 @@ import * as daemon from "../lib/daemon.js"
 const B12_BASE = process.env.B12_DATA_DIR || join(homedir(), ".B12")
 const B12_HOOK_DIR = process.env.B12_HOOK_DIR || join(B12_BASE, "hooks")
 const SEMANTIC_CANDIDATE_LIMIT = 25
+const MAX_KEYWORDS = 30   // a pasted log has thousands, and the search takes longer with each
+const DAEMON_BUDGET_MS = 800   // the prompt waits for this, and the keywords have found something already
+
+function within<T>(ms: number, work: Promise<T>, otherwise: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>
+  const late = new Promise<T>((resolve) => { timer = setTimeout(() => resolve(otherwise), ms) })
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
 
 interface SemanticClient {
   health(): Promise<{ alive: boolean }>
@@ -159,8 +167,9 @@ export async function messageRetrieval(
     return ""
   }
 
-  const keywords = extractKeywords(userMessage)
+  const keywords = extractKeywords(userMessage).slice(0, MAX_KEYWORDS)
   if (keywords.length === 0) return ""
+  const daemonTimeLeft = () => Math.max(0, startTime + DAEMON_BUDGET_MS - Date.now())
 
   const rawQuery = keywords.join(" ")
 
@@ -174,13 +183,13 @@ export async function messageRetrieval(
 
   let semanticResults: Array<{ id: number; display: string; score: number }> = []
   try {
-    const daemonAlive = await semanticClient.health()
+    const daemonAlive = await within(daemonTimeLeft(), semanticClient.health(), { alive: false })
     if (daemonAlive.alive) {
-      const semanticCandidates = await semanticClient.semanticSearch(
+      const semanticCandidates = await within(daemonTimeLeft(), semanticClient.semanticSearch(
         keywords.join(" "),
         getDbPath(),
         SEMANTIC_CANDIDATE_LIMIT
-      )
+      ), [])
       semanticResults = db.filterSearchResultsByTags(
         semanticCandidates,
         [`proj:${project}`],
@@ -214,11 +223,11 @@ export async function messageRetrieval(
   let reranked = false
   if (merged.length > 1) {
     try {
-      const rankedIds = await semanticClient.rerank(
+      const rankedIds = await within(daemonTimeLeft(), semanticClient.rerank(
         keywords.join(" "),
         getDbPath(),
         merged.map((m) => m.id)
-      )
+      ), [])
       if (rankedIds.length > 0) {
         reranked = true
         const idOrder = new Map(rankedIds.map((id, i) => [id, i]))

@@ -1,60 +1,9 @@
-import { expect, test, describe, beforeEach, afterEach, mock } from "bun:test"
-import { Database as BunSqlite } from "bun:sqlite"
+import { expect, test, describe, beforeEach, afterEach } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
-
-// better-sqlite3 is a native Node addon that Bun's test runner cannot load
-// (https://github.com/oven-sh/bun/issues/4290). The production plugin externalizes
-// it at build time so the host Bun runtime resolves it; for unit tests we swap it
-// for Bun's built-in bun:sqlite, whose Database API (prepare/all/get/run/exec/
-// transaction/pragma/close) is compatible with the subset B12Database uses.
-// This lets us exercise the real db.ts logic against a real SQLite engine.
-mock.module("better-sqlite3", () => ({
-  default: class Database {
-    private inner: BunSqlite
-    constructor(path: string, _opts?: Record<string, unknown>) {
-      this.inner = new BunSqlite(path)
-    }
-    prepare(sql: string) {
-      const statement = this.inner.prepare(sql)
-      return {
-        all: (...args: unknown[]) => statement.all(...args),
-        get: (...args: unknown[]) => statement.get(...args) ?? undefined,
-        run: (...args: unknown[]) => statement.run(...args),
-      }
-    }
-    exec(sql: string) {
-      return this.inner.exec(sql)
-    }
-    transaction(fn: (...args: never[]) => unknown) {
-      return this.inner.transaction(fn as (...args: never[]) => void)
-    }
-    pragma(str: string) {
-      // bun:sqlite has no .pragma() method; better-sqlite3 accepts both pragma
-      // strings ("journal_mode = WAL") and "key=value" forms, returning rows.
-      const normalized = str.includes("=") && !str.trim().startsWith("PRAGMA")
-        ? `PRAGMA ${str}`
-        : str.startsWith("PRAGMA")
-          ? str
-          : `PRAGMA ${str}`
-      try {
-        return this.inner.prepare(normalized).all()
-      } catch {
-        // some pragmas (e.g. journal_mode on :memory:) are write-style and
-        // return no rows — better-sqlite3 still returns []; emulate that.
-        this.inner.exec(normalized)
-        return []
-      }
-    }
-    close() {
-      return this.inner.close()
-    }
-  },
-}))
-
-const { B12Database, computeContentHash, normalizeTags, getDbPath } =
-  await import("../src/lib/db.js")
+import { B12Database, computeContentHash, normalizeTags, getDbPath } from "../src/lib/db"
 
 // Recreates the production schema for the tables/columns the plugin queries
 // touch (parity with scripts/b12_mcp_server.py _ensure_schema). The plugin
@@ -291,6 +240,30 @@ describe("B12Database.store", () => {
     const b = ctx.db.store({ content: "phoenix memory" })
     expect(b.id).toBe(a.id)
     expect(ctx.db.getById(a.id)).toBeDefined()
+  })
+
+  test("leaves a forgotten memory as it is when nobody asked to store it", () => {
+    const a = ctx.db.store({ content: "forgotten memory", tags: "tag-a" })
+    ctx.db.update(a.hash, { deleted_at: 1 })
+
+    expect(ctx.db.store({ content: "forgotten memory", tags: "tag-b", keepForgotten: true }).id).toBe(a.id)
+
+    expect(ctx.raw.prepare("SELECT deleted_at, tags FROM memories").all()).toEqual([{ deleted_at: 1, tags: "tag-a" }])
+  })
+
+  test("waits at most about a second for another writer, and hardly at all to count a memory as used", () => {
+    const a = ctx.db.store({ content: "shared store" })
+    const other = new Database(ctx.db.path)
+    other.exec("BEGIN IMMEDIATE")
+    const took = (work: () => unknown) => { const start = Date.now(); work(); return Date.now() - start }
+
+    expect(took(() => ctx.db.search({ query: "shared store" }))).toBeLessThan(500)
+    expect(took(() => expect(() => ctx.db.store({ content: "second" })).toThrow("locked"))).toBeLessThan(2500)
+    other.exec("ROLLBACK")
+    other.close()
+
+    ctx.db.store({ content: "second" })
+    expect(ctx.db.getById(a.id)?.strength).toBe(1.0)
   })
 
   test("defaults memory_type to general", () => {

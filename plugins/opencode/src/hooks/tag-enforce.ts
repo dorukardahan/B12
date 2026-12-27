@@ -58,11 +58,11 @@ export function tagEnforce(
   }
 
   metadata.tags = tags
-  const nextArgs: Record<string, unknown> = { ...args, metadata }
+  // Changed in place: OpenCode calls the tool with the object it passed, whatever output.args holds afterwards.
+  args.metadata = metadata
   if (input.tool === "mcp__B12__memory_store") {
-    delete nextArgs.tags
+    delete args.tags
   } else {
-    nextArgs.tags = tags.join(",")
+    args.tags = tags.join(",")
   }
-  output.args = nextArgs
 }

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "fs"
+import { mkdtempSync, readFileSync, rmSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { postTool } from "../src/hooks/post-tool"
@@ -102,4 +102,18 @@ test("postTool stores nothing from file contents and command output", async () =
   }
 
   expect(stores).toBe(0)
+})
+
+test("postTool records the files of a patch, and keeps every line of the usage log", async () => {
+  const base = makeBase()
+  const d = deps(base)
+  const metadata = { files: [{ filePath: join(base, "a.ts") }, { filePath: join(base, "b.ts"), movePath: join(base, "c.ts") }] }
+
+  const first = await postTool({ tool: "apply_patch", args: { patchText: "..." } }, { args: { metadata }, result: "Success" }, d)
+  await postTool({ tool: "bash", args: {} }, { args: {}, result: "ok" }, d)
+
+  expect(first.workingMemory.modified_files).toEqual(["c.ts", "a.ts"])
+  expect(JSON.parse(readFileSync(join(d.stagingDir, "working-memory.json"), "utf-8")).modified_files).toEqual(["c.ts", "a.ts"])
+  const log = readFileSync(join(d.stagingDir, "feedback.jsonl"), "utf-8").trim().split("\n").map((line) => JSON.parse(line).data.tool)
+  expect(log).toEqual(["apply_patch", "bash"])
 })

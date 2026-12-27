@@ -10,10 +10,10 @@ declare const Buffer: {
 declare const process: {
   env: Record<string, string | undefined>
   pid: number
+  versions: Record<string, string | undefined>
   getuid?: () => number
 }
 
-declare const require: (name: string) => any
 declare function setTimeout(fn: (...args: any[]) => void, ms?: number): any
 declare function clearTimeout(timer: any): void
 
@@ -66,6 +66,15 @@ declare module "node:child_process" {
     options: { timeout?: number; maxBuffer?: number; env?: Record<string, string | undefined> },
     callback: (err: (Error & { killed?: boolean }) | null, stdout: string, stderr: string) => void,
   ): { stdin: { on(event: string, callback: () => void): void; end(data: string): void } }
+  interface ChildProcess {
+    on(event: string, callback: (err: Error) => void): ChildProcess
+    unref(): void
+  }
+  export function spawn(
+    file: string,
+    args: string[],
+    options: { detached?: boolean; stdio?: string; env?: Record<string, string | undefined> },
+  ): ChildProcess
 }
 
 declare module "os" {
@@ -100,56 +109,10 @@ declare module "net" {
   export function connect(path: string): Socket
 }
 
-declare module "bun" {
-  export interface Subprocess {
-    pid: number
-    exited: Promise<number>
-    kill(signal?: string): void
-  }
-  export function spawn(options: {
-    cmd: string[]
-    stdout?: string
-    stderr?: string
-    detached?: boolean
-    env?: Record<string, string | undefined>
-  }): Subprocess
-  export function spawn(command: string[], options?: Record<string, unknown>): Subprocess
+declare module "node:module" {
+  export function createRequire(from: string): (name: string) => any
 }
 
-declare const Bun: {
-  write(path: string, data: string | Uint8Array, options?: { create?: boolean; append?: boolean }): Promise<unknown>
-  file(path: string): {
-    exists(): Promise<boolean>
-    text(): Promise<string>
-  }
-}
-
-declare module "better-sqlite3" {
-  namespace BetterSqlite3 {
-    interface RunResult {
-      changes: number
-      lastInsertRowid: number | bigint
-    }
-    interface Statement {
-      run(...params: any[]): RunResult
-      get(...params: any[]): any
-      all(...params: any[]): any[]
-    }
-    interface Database {
-      pragma(sql: string): unknown
-      close(): void
-      prepare(sql: string): Statement
-      exec(sql: string): unknown
-      transaction<T extends (...args: any[]) => any>(fn: T): T
-    }
-  }
-  class BetterSqlite3 implements BetterSqlite3.Database {
-    constructor(path: string, options?: Record<string, unknown>)
-    pragma(sql: string): unknown
-    close(): void
-    prepare(sql: string): BetterSqlite3.Statement
-    exec(sql: string): unknown
-    transaction<T extends (...args: any[]) => any>(fn: T): T
-  }
-  export = BetterSqlite3
+interface ImportMeta {
+  url: string
 }

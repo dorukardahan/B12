@@ -22,11 +22,7 @@ export async function sessionStart(
 ): Promise<string> {
   const B12_BASE = b12Base()
   const B12_HOOK_DIR = b12HookDir(B12_BASE)
-  const venvPython = join(homedir(), ".local", "b12-venv", "bin", "python3")
-  const scriptPath = join(B12_HOOK_DIR, "scripts", "embed_daemon.py")
-  if (existsSync(venvPython) && existsSync(scriptPath)) {
-    await daemon.startDaemon(venvPython, scriptPath)
-  }
+  daemon.startDaemon(join(homedir(), ".local", "b12-venv", "bin", "python3"), join(B12_HOOK_DIR, "scripts")).catch(() => {})
 
   const sections: string[] = []
   let totalChars = 0
@@ -55,7 +51,7 @@ export async function sessionStart(
   }
 
   try {
-    const memories = (await runPython("start_memories.py", [db.path, project], "", 5_000)).trim()
+    const memories = (await runPython("start_memories.py", [db.path, project], "", 2_000)).trim()
     const section = `## ${memories}`
     if (memories && totalChars + section.length < CHAR_BUDGET) {
       sections.push(section)

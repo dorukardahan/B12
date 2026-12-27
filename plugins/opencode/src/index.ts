@@ -1,9 +1,7 @@
 import { join, basename } from "path"
-import { randomUUID } from "node:crypto"
 import { existsSync } from "fs"
 import { homedir } from "os"
 import { B12Database, getDbPath } from "./lib/db.js"
-import { applyThinkingOption } from "./lib/chat-options.js"
 import { isTrustedB12PermissionTool } from "./lib/permission.js"
 import { sessionStart } from "./hooks/session-start.js"
 import { messageRetrieval, shouldAttemptMessageRetrieval } from "./hooks/message-retrieval.js"
@@ -11,13 +9,17 @@ import { tagEnforce } from "./hooks/tag-enforce.js"
 import { postTool } from "./hooks/post-tool.js"
 import { preCompact } from "./hooks/pre-compact.js"
 import { sessionEnd } from "./hooks/session-end.js"
+import { logError } from "./lib/python.js"
 import {
   createWorkingMemory,
   loadWorkingMemory,
+  saveWorkingMemory,
   type WorkingMemory,
 } from "./lib/state.js"
 import { fetchSessionMessages, type SessionMessagesResponse } from "./lib/session-messages.js"
 
+const DISPOSE_LIMIT_MS = 1000
+const TITLE_PROMPT = /^\s*You are a title generator/   // of OpenCode's own agent that names a session
 const B12_BASE = process.env.B12_DATA_DIR || join(homedir(), ".B12")
 
 interface PluginContext {
@@ -40,6 +42,26 @@ interface PluginState {
   stagingDir: string
 }
 
+const reported = new Set<string>()
+
+/** For what can fail at every call: one line for each kind in a process, not one for each time. */
+function logOnce(what: string, err: unknown): void {
+  if (reported.has(what)) return
+  reported.add(what)
+  logError(what, err)
+}
+
+/** OpenCode ends the turn when a hook throws. */
+function safe<A extends unknown[]>(name: string, hook: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+  return async (...args) => {
+    try {
+      await hook(...args)
+    } catch (err) {
+      logOnce(name, err)
+    }
+  }
+}
+
 export const B12Plugin = async (ctx: PluginContext) => {
   const { client, directory } = ctx
   const dbPath = getDbPath()
@@ -48,20 +70,18 @@ export const B12Plugin = async (ctx: PluginContext) => {
   function tryOpenDatabase(): B12Database | null {
     if (db) return db
     try {
-      if (existsSync(dbPath)) {
-        db = new B12Database(dbPath)
-      }
-    } catch {
-      db = null
+      if (!existsSync(dbPath)) throw new Error(`${dbPath} does not exist; the B12 MCP server creates it`)
+      db = new B12Database(dbPath)
+    } catch (err) {
+      logOnce("store", err)
     }
     return db
   }
 
-  tryOpenDatabase()
-
   const projectName = basename(directory)
   const states = new Map<string, PluginState>()
   const postToolQueues = new Map<string, Promise<void>>()
+  const unfinished = new Set<Promise<void>>()
 
   async function enqueuePostTool(sessionId: string | undefined, task: () => Promise<void>): Promise<void> {
     const key = sessionId || "default"
@@ -97,7 +117,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
       db: currentDb,
       workingMemory,
       sessionId,
-      isFirstMessage: true,
+      isFirstMessage: !workingMemory.start_text_shown,
       currentSessionId: key,
       stagingDir,
     }
@@ -105,92 +125,82 @@ export const B12Plugin = async (ctx: PluginContext) => {
     return state
   }
 
+  const afterTurn = safe("session end", async (sessionID: string | undefined) => {
+    if (!sessionID) return
+    const state = await getPluginState(sessionID)
+    if (!state.db) return
+    await sessionEnd(
+      await fetchSessionMessages(client, sessionID),
+      state.sessionId,
+      projectName,
+      directory,
+      state.db,
+    )
+  })
+
   return {
-    "experimental.chat.system.transform": async (
-      _input: { sessionID?: string; model: unknown },
+    "experimental.chat.system.transform": safe("start text", async (
+      input: { sessionID?: string; model: unknown },
       output: { system: string[] },
     ) => {
-      const state = await getPluginState(_input.sessionID)
-      const hasSessionId = Boolean(_input.sessionID)
-      if (hasSessionId && !state.isFirstMessage) return
-      if (!state.db) return
-      if (hasSessionId) state.isFirstMessage = false
+      // The first request of a session is the one for its title, and its model has no use for memories.
+      if (!input.sessionID || TITLE_PROMPT.test(output.system[0] ?? "")) return
+      const state = await getPluginState(input.sessionID)
+      if (!state.isFirstMessage || !state.db) return
+      state.isFirstMessage = false
 
-      try {
-        const context = await sessionStart(projectName, directory, state.db)
-        if (context) {
-          output.system.push(context)
-        }
-      } catch {}
-    },
+      const context = await sessionStart(projectName, directory, state.db)
+      if (context) output.system.push(context)
+      state.workingMemory = { ...state.workingMemory, start_text_shown: true }   // for "opencode run --continue"
+      await saveWorkingMemory(state.stagingDir, state.workingMemory)
+    }),
 
-    "permission.ask": async (
+    "permission.ask": safe("permission", async (
       input: { id: string; type: string; pattern?: string | string[]; title: string; metadata: Record<string, unknown> },
       output: { status: "ask" | "deny" | "allow" },
     ) => {
       if (isTrustedB12PermissionTool(input)) {
         output.status = "allow"
       }
-    },
+    }),
 
-    "chat.params": async (
-      _input: {
-        sessionID: string
-        agent: string
-        model: unknown
-        provider: unknown
-        message: unknown
-      },
-      output: {
-        temperature: number
-        topP: number
-        topK: number
-        options: Record<string, unknown>
-      },
-    ) => {
-      applyThinkingOption(_input.provider, _input.model, output.options)
-    },
-
-    "chat.message": async (
+    "chat.message": safe("prompt", async (
       input: { sessionID: string; agent?: string },
       output: {
         message: { id?: string; role: string; content?: string }
-        parts: Array<{ id?: string; sessionID?: string; messageID?: string; type: string; text?: string }>
+        parts: Array<{ id?: string; sessionID?: string; messageID?: string; type: string; text?: string; synthetic?: boolean }>
       },
     ) => {
       const state = await getPluginState(input.sessionID)
       if (!state.db) return
 
-      const userText = output.parts
-        ?.filter((p) => p.type === "text" && p.text)
-        .map((p) => p.text!)
-        .join(" ")
-        .trim()
-
+      const typed = output.parts.filter((p) => p.type === "text" && p.text && !p.synthetic)
+      const userText = typed.map((p) => p.text!).join(" ").trim()
       if (!shouldAttemptMessageRetrieval(userText)) return
 
-      try {
-        const memoryContext = await messageRetrieval(userText, projectName, state.db)
-        if (memoryContext) {
-          output.parts.unshift({
-            id: `b12-memory-${randomUUID()}`,
-            sessionID: input.sessionID,
-            messageID: output.message.id || input.sessionID,
-            type: "text",
-            text: memoryContext,
-          })
-        }
-      } catch {}
-    },
+      const memoryContext = await messageRetrieval(userText, projectName, state.db)
+      if (!memoryContext) return
+      // OpenCode takes only ids that begin with "prt" and sorts the parts by them: this one comes last.
+      // Synthetic parts reach the model and are not shown as something the user wrote.
+      const last = output.parts[output.parts.length - 1]
+      output.parts.push({
+        id: `${last.id}b12`,
+        sessionID: input.sessionID,
+        messageID: last.messageID,
+        type: "text",
+        synthetic: true,
+        text: memoryContext,
+      })
+    }),
 
-    "tool.execute.before": async (
+    "tool.execute.before": safe("tags", async (
       input: { tool: string; sessionID: string; callID: string },
       output: { args: Record<string, unknown> },
     ) => {
       tagEnforce(input, output, projectName, "opencode")
-    },
+    }),
 
-    "tool.execute.after": async (
+    "tool.execute.after": safe("tool", async (
       input: {
         tool: string
         sessionID: string
@@ -202,89 +212,75 @@ export const B12Plugin = async (ctx: PluginContext) => {
       await enqueuePostTool(input.sessionID, async () => {
         const state = await getPluginState(input.sessionID)
         if (!state.db) return
-        try {
-          const result = await postTool(
-            {
-              tool: input.tool,
-              args: input.args,
-            },
-            {
-              args: output,
-              result: output.output,
-            },
-            {
-              db: state.db,
-              project: projectName,
-              cwd: directory,
-              sessionId: state.sessionId,
-              workingMemory: state.workingMemory,
-              stagingDir: state.stagingDir,
-            },
-          )
-          state.workingMemory = result.workingMemory
-          if (result.surfaced) {
-            output.output = output.output
-              ? `${output.output}\n\n${result.surfaced}`
-              : result.surfaced
-            output.metadata = {
-              ...(typeof output.metadata === "object" && output.metadata ? output.metadata : {}),
-              b12SurfacedMemories: true,
-            }
+        const result = await postTool(
+          {
+            tool: input.tool,
+            args: input.args,
+          },
+          {
+            args: output,
+            result: output.output,
+          },
+          {
+            db: state.db,
+            project: projectName,
+            cwd: directory,
+            sessionId: state.sessionId,
+            workingMemory: state.workingMemory,
+            stagingDir: state.stagingDir,
+          },
+        )
+        state.workingMemory = result.workingMemory
+        if (result.surfaced) {
+          output.output = output.output
+            ? `${output.output}\n\n${result.surfaced}`
+            : result.surfaced
+          output.metadata = {
+            ...(typeof output.metadata === "object" && output.metadata ? output.metadata : {}),
+            b12SurfacedMemories: true,
           }
-        } catch {}
+        }
       })
-    },
+    }),
 
-    "experimental.session.compacting": async (
+    "experimental.session.compacting": safe("compaction", async (
       input: { sessionID: string },
       output: { context: string[]; prompt?: string },
     ) => {
       const state = await getPluginState(input.sessionID)
       if (!state.db) return
-      try {
-        const msgs = await fetchSessionMessages(client, input.sessionID)
-        const summary = await preCompact(
-          msgs,
-          state.sessionId,
-          projectName,
-          directory,
-          state.db,
-          state.workingMemory.modified_files,
-        )
-        output.context.push(summary)
-      } catch {}
-    },
+      const msgs = await fetchSessionMessages(client, input.sessionID)
+      const summary = await preCompact(
+        msgs,
+        state.sessionId,
+        projectName,
+        directory,
+        state.db,
+        state.workingMemory.modified_files,
+      )
+      output.context.push(summary)
+    }),
 
     event: async (input: {
       event: { type: string; properties?: Record<string, unknown> }
     }) => {
-      const evt = input.event
-      if (evt.type !== "session.idle") return
-
-      const sid =
-        (evt.properties?.sessionID as string) ||
-        "default"
-      const state = await getPluginState(sid)
-      if (!state.db) return
-
-      try {
-        let msgs: Array<{ role: "user" | "assistant" | "system"; content: string }> = []
-        if (sid) {
-          try {
-            msgs = await fetchSessionMessages(client, sid)
-          } catch {}
-        }
-        if (!msgs.some((msg) => msg.content.trim())) return
-
-        await sessionEnd(
-          msgs,
-          state.sessionId,
-          projectName,
-          directory,
-          state.db,
-        )
-      } catch {}
+      if (input.event.type !== "session.idle") return
+      const work = afterTurn(input.event.properties?.sessionID as string | undefined)
+      unfinished.add(work)
+      await work.finally(() => unfinished.delete(work))
     },
+
+    // OpenCode does not wait for `event`, and "opencode run" ends right after the turn. It does wait for this.
+    dispose: safe("end", async () => {
+      let timer: ReturnType<typeof setTimeout>
+      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), DISPOSE_LIMIT_MS) })
+      const isLate = await Promise.race([Promise.all(unfinished).then(() => false), late])
+      clearTimeout(timer!)
+      if (isLate) throw new Error(`OpenCode ended before the last turn was stored (waited ${DISPOSE_LIMIT_MS} ms)`)
+      db?.close()
+      db = null
+      states.clear()
+    }),
   }
 }
 

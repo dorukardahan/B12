@@ -83,6 +83,15 @@ export async function postTool(
     }
   }
 
+  if (toolName === "apply_patch") {   // GPT models edit with this tool; the files stand in its result
+    const files = (output.args.metadata as { files?: Array<{ filePath: string; movePath?: string }> })?.files ?? []
+    for (const file of files) {
+      entity = projectRelativePath(file.movePath || file.filePath, cwd)
+      entityType = "modified"
+      result.workingMemory = addActiveFile(addModifiedFile(result.workingMemory, entity), entity)
+    }
+  }
+
   if (entity) {
     if (entityType === "modified") {
       result.workingMemory = addModifiedFile(result.workingMemory, entity)

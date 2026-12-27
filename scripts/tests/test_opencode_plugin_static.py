@@ -16,12 +16,12 @@ def test_opencode_regexes_do_not_use_inline_case_flags():
     assert "(?i)" not in source
 
 
-def test_opencode_build_keeps_native_dependencies_external():
+def test_opencode_plugin_needs_no_native_module():
+    """Nothing installs one beside the plugin, and Bun, in which OpenCode runs it, cannot load better-sqlite3."""
     package_json = json.loads(_read("package.json"))
-    build_args = shlex.split(package_json["scripts"]["build"])
 
-    assert "--external" in build_args
-    assert "better-sqlite3" in build_args
+    assert "better-sqlite3" not in json.dumps(package_json)
+    assert "better-sqlite3" not in _read("dist/index.js")
 
 
 def test_opencode_package_test_builds_dist_and_disables_daemon():

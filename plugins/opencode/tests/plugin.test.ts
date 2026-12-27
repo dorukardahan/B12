@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
+import { join } from "path"
+import { tmpdir } from "os"
+
+// The home directory and the B12 folders are read when the module loads, so each case runs in a process of its own.
+let home = ""
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "b12-opencode-plugin-"))
+})
+
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true })
+})
+
+function run(body: string): any {
+  const script = `
+    import { existsSync, mkdirSync } from "fs"
+    import { dirname } from "path"
+    import { B12Database, getDbPath } from ${JSON.stringify(join(import.meta.dir, "../src/lib/db"))}
+    import plugin from ${JSON.stringify(join(import.meta.dir, "../src/index"))}
+    const seed = () => {
+      const db = new B12Database(getDbPath())
+      db.raw.exec("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, content_hash TEXT UNIQUE, memory_type TEXT, tags TEXT, metadata TEXT, created_at REAL, updated_at REAL, created_at_iso TEXT, updated_at_iso TEXT, deleted_at REAL, strength REAL, last_accessed_at REAL, valid_until TEXT)")
+      db.raw.exec("INSERT INTO memories (content, memory_type, tags, created_at) VALUES ('Never name customers.', 'guardrail', '', 1)")
+      db.close()
+    }
+    let messages = async () => [{ info: { role: "user", id: "m" }, parts: [{ type: "text", text: "please look at the queue" }] }]
+    const load = () => plugin({ client: { session: { messages: () => messages() } }, directory: "/work/demo" } as any) as any
+    const system = async (hooks: any, sessionID?: string, prompt = "You are a coding agent.") => {
+      const output = { system: [prompt] }
+      await hooks["experimental.chat.system.transform"]({ sessionID }, output)
+      return output.system.length - 1
+    }
+    const idle = (hooks: any) => hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } })
+    ${body}
+  `
+  const file = join(home, "case.ts")
+  writeFileSync(file, script)
+  const result = Bun.spawnSync([process.execPath, file], {
+    env: { PATH: process.env.PATH, HOME: home, B12_DATA_DIR: join(home, ".B12"), B12_HOOK_DIR: join(home, "none"), B12_DISABLE_DAEMON: "1" },
+  })
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString())
+  return JSON.parse(result.stdout.toString())
+}
+
+const errors = () => {
+  const file = join(home, ".B12", "memory-logs", "memory-errors.log")
+  return existsSync(file) ? readFileSync(file, "utf-8").trim().split("\n") : []
+}
+
+test("the start text goes to the first request of a session, not to the one for its title, and once", () => {
+  const code = `
+    const hooks = await load()
+    console.log(JSON.stringify([await system(hooks, "ses_1", "You are a title generator. You output ONLY a thread title."),
+      await system(hooks, "ses_1"), await system(hooks, "ses_1"), await system(hooks, "ses_2"), await system(hooks)]))`
+
+  expect(run(`seed(); ${code}`)).toEqual([0, 1, 0, 1, 0])
+  expect(run(code)).toEqual([0, 0, 0, 0, 0])   // the next process: "opencode run --continue"
+})
+
+test("a store that cannot be opened costs one line in the log and no turn", () => {
+  const hooks = `
+    for (let i = 0; i < 3; i++) {
+      const hooks = await load()
+      await system(hooks, "ses_1")
+      await hooks["chat.message"]({ sessionID: "ses_1" }, { message: {}, parts: [{ id: "prt_1", type: "text", text: "where is the queue" }] })
+      await hooks["tool.execute.after"]({ tool: "read", sessionID: "ses_1", args: {} }, { output: "x" })
+      await idle(hooks)
+      await hooks.dispose()
+    }
+    console.log("true")`
+
+  expect(run(hooks)).toBe(true)
+  expect(errors()).toHaveLength(1)
+  expect(errors()[0]).toContain("OpenCode store: Error:")
+  expect(errors()[0]).toContain("does not exist")
+
+  run(`mkdirSync(dirname(getDbPath()), { recursive: true }); await Bun.write(getDbPath(), "no database, only a text that is long enough"); ${hooks}`)
+  expect(errors()).toHaveLength(2)
+  expect(errors()[1]).toContain("file is not a database")
+})
+
+test("no hook throws into OpenCode, whatever it is given", () => {
+  const thrown = run(`
+    seed()
+    const hooks = await load(), thrown = []
+    messages = async () => { throw new Error("no connection") }
+    for (const [name, hook] of Object.entries(hooks) as any) {
+      for (const args of [[], [{}, {}], [{ sessionID: "ses_1", tool: "B12_memory_store", event: { type: "session.idle", properties: { sessionID: "ses_1" } } }, {}]]) {
+        if (name === "event" && !args[0]?.event) continue   // OpenCode always sends one
+        try { await hook(...args) } catch (err) { thrown.push(name + ": " + err) }
+      }
+    }
+    console.log(JSON.stringify(thrown))`)
+
+  expect(thrown).toEqual([])
+  expect(errors().some((line) => line.includes("no connection"))).toBe(true)
+})
+
+test("the end of OpenCode waits for the work after the last turn, but not longer than a second", () => {
+  const summary = join(home, ".B12", "memory-summaries", "demo-latest.md")
+  const end = (delay: number) => run(`
+    if (!existsSync(getDbPath())) seed()
+    const hooks = await load(), all = messages
+    messages = async () => { await Bun.sleep(${delay}); return all() }
+    void idle(hooks)   // as OpenCode does
+    const start = Date.now()
+    await hooks.dispose()
+    console.log(Date.now() - start)
+    process.exit()`)
+
+  expect(end(3000)).toBeLessThan(1500)
+  expect(existsSync(summary)).toBe(false)
+  expect(errors()).toHaveLength(1)
+  expect(errors()[0]).toContain("ended before the last turn was stored")
+
+  expect(end(200)).toBeLessThan(1000)
+  expect(readFileSync(summary, "utf-8")).toContain("please look at the queue")
+  expect(errors()).toHaveLength(1)
+})

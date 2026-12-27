@@ -66,3 +66,27 @@ test("messageRetrieval filters semantic candidates after a larger project-aware 
   expect(requestedLimit).toBeGreaterThan(5)
   expect(context).toContain("scoped auth memory")
 })
+
+test("messageRetrieval shows what the keywords found when the daemon hangs, and cuts a pasted text", async () => {
+  const hangs = () => new Promise<never>(() => {})
+  let query = ""
+  const db = {
+    search: (options: { query: string }) => {
+      query = options.query
+      return [{ id: 1, display: "[fact] first", score: 0.9 }, { id: 2, display: "[fact] second", score: 0.8 }]
+    },
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: () => {},
+  }
+  const start = Date.now()
+
+  const context = await messageRetrieval(
+    Array.from({ length: 5000 }, (_, n) => `word${n}`).join(" "), "demo", db as any,
+    { health: async () => ({ alive: true }), semanticSearch: hangs, rerank: hangs },
+  )
+
+  expect(Date.now() - start).toBeLessThan(1500)
+  expect(context).toContain("first")
+  expect(query.split(" ").length).toBeLessThanOrEqual(30)
+})

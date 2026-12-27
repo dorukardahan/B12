@@ -2,10 +2,10 @@ import { join, basename, dirname } from "path"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import type { B12Database } from "../lib/db.js"
-import * as daemon from "../lib/daemon.js"
+import { isBusy, type B12Database } from "../lib/db.js"
 import { extractMacroVerbs, summaryFilter, dedup } from "../lib/patterns.js"
 import { extractStatements, type Statement } from "../lib/statements.js"
+import { logError } from "../lib/python.js"
 
 function getB12Base(): string {
   return process.env.B12_DATA_DIR || join(homedir(), ".B12")
@@ -197,23 +197,14 @@ export async function sessionEnd(
     .sort((a, b) => b.score - a.score)
     .slice(0, 20)
 
-  let embeddings: string[] | null = null
-  if (topItems.length > 0) {
-    const texts = topItems.map((item) => `[${item.category}] ${item.content}`)
-    try {
-      embeddings = await daemon.encodeBatch(texts)
-    } catch {}
-  }
-
-  for (let i = 0; i < topItems.length; i++) {
-    const item = topItems[i]
+  for (const item of topItems) {
     const prefixed = `[${item.category}] ${item.content}`
     try {
-      const stored = db.store({
+      db.store({
         content: prefixed,
         tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        embedding: embeddings?.[i] ?? null,
+        keepForgotten: true,
         metadata: {
           type: item.category,
           source: "session_end",
@@ -224,8 +215,10 @@ export async function sessionEnd(
           whole: true,
         },
       })
-      if (embeddings?.[i]) db.storeEmbedding(stored.id, embeddings[i])
-    } catch {}
+    } catch (err) {
+      logError("store", err)
+      if (isBusy(err)) break   // the next ones would wait as long; the next turn stores them all
+    }
   }
 
   // OpenCode `[M#]` macro verbs (Codex review PR #50). Gated on
@@ -240,6 +233,7 @@ export async function sessionEnd(
           content: mv.content,
           tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
           memory_type: mv.type,
+          keepForgotten: true,
           metadata: {
             type: mv.type,
             source: "session_end",

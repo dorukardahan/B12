@@ -16,12 +16,11 @@ var __export = (target, all) => {
 
 // src/index.ts
 import { join as join11, basename as basename4 } from "path";
-import { randomUUID as randomUUID3 } from "crypto";
 import { existsSync as existsSync8 } from "fs";
-import { homedir as homedir10 } from "os";
+import { homedir as homedir9 } from "os";
 
 // src/lib/db.ts
-import Database from "better-sqlite3";
+import { createRequire } from "module";
 
 // src/lib/search-mode.ts
 function effectiveSearchMode(mode) {
@@ -107,6 +106,16 @@ import { homedir } from "os";
 import { join } from "path";
 import { platform } from "process";
 import { existsSync, mkdirSync, appendFileSync } from "fs";
+var BUSY_TIMEOUT_MS = 1000;
+function isBusy(err) {
+  return /database is locked|SQLITE_BUSY/.test(String(err));
+}
+function openSqlite(path) {
+  const require2 = createRequire(import.meta.url);
+  if (process.versions.bun)
+    return new (require2("bun:sqlite")).Database(path);
+  return new (require2("node:sqlite")).DatabaseSync(path, { enableForeignKeyConstraints: false });
+}
 function getDbPath() {
   const home = homedir();
   if (platform === "darwin") {
@@ -224,10 +233,10 @@ class B12Database {
     const dir = join(this.path, "..");
     if (!existsSync(dir))
       mkdirSync(dir, { recursive: true });
-    this.db = new Database(this.path, { timeout: 30000 });
-    this.db.pragma("journal_mode = WAL");
-    this.db.pragma("busy_timeout = 30000");
-    this.db.pragma("wal_autocheckpoint = 100");
+    this.db = openSqlite(this.path);
+    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA wal_autocheckpoint = 100");
   }
   close() {
     this.db.close();
@@ -236,9 +245,12 @@ class B12Database {
     return this.db;
   }
   store(options) {
+    return this.transaction(() => this.storeLocked(options));
+  }
+  transaction(work) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.storeLocked(options);
+      const result = work();
       this.db.exec("COMMIT");
       return result;
     } catch (err) {
@@ -269,6 +281,9 @@ class B12Database {
       explicitMeta.importance_score = IMPORTANCE_BASELINE;
     const metaJson = validateMetadata({ ...defaultMeta, ...explicitMeta });
     const existing = this.db.prepare("SELECT id, deleted_at, tags, metadata, valid_until FROM memories WHERE content_hash = ?").get(contentHash);
+    if (existing && existing.deleted_at !== null && options.keepForgotten) {
+      return { hash: contentHash, id: existing.id };
+    }
     if (existing && existing.deleted_at !== null) {
       this.db.prepare(`UPDATE memories SET deleted_at = NULL, strength = 1.0,
            tags = ?, memory_type = ?, metadata = ?,
@@ -564,12 +579,12 @@ class B12Database {
   getByHash(contentHash) {
     return this.db.prepare(`SELECT * FROM memories
          WHERE content_hash = ? AND deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}`).get(contentHash);
+           AND ${activeValidUntilPredicate("valid_until")}`).get(contentHash) ?? undefined;
   }
   getById(id) {
     return this.db.prepare(`SELECT * FROM memories
          WHERE id = ? AND deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}`).get(id);
+           AND ${activeValidUntilPredicate("valid_until")}`).get(id) ?? undefined;
   }
   update(contentHash, updates) {
     const row = this.db.prepare("SELECT * FROM memories WHERE content_hash = ? AND deleted_at IS NULL").get(contentHash);
@@ -653,14 +668,12 @@ class B12Database {
              '$.access_count',
              COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.access_count') END, 0) + 1)
        WHERE id = ?`);
-    const tx = this.db.transaction((ids2) => {
-      for (const id of ids2) {
-        try {
-          stmt.run(nowTs2, id);
-        } catch {}
-      }
-    });
-    tx(ids);
+    this.db.exec("PRAGMA busy_timeout = 50");
+    try {
+      this.transaction(() => ids.forEach((id) => stmt.run(nowTs2, id)));
+    } catch {} finally {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    }
   }
   boostStrengthFSRS(ids) {
     if (!ids.length)
@@ -672,8 +685,8 @@ class B12Database {
            last_accessed_at = unixepoch('now'),
            metadata = ?
        WHERE id = ?`);
-    const tx = this.db.transaction((ids2) => {
-      for (const id of ids2) {
+    this.transaction(() => {
+      for (const id of ids) {
         const row = selectStmt.get(id);
         if (!row)
           continue;
@@ -693,7 +706,6 @@ class B12Database {
         updateStmt.run(newStrength, difficulty, row.due_date, JSON.stringify(meta), id);
       }
     });
-    tx(ids);
   }
   getContentGuardrails() {
     const rows = this.db.prepare(`SELECT content FROM memories
@@ -789,26 +801,6 @@ class B12Database {
   }
 }
 
-// src/lib/chat-options.ts
-function textOf(value) {
-  if (typeof value === "string")
-    return value;
-  if (value && typeof value === "object")
-    return JSON.stringify(value);
-  return "";
-}
-function shouldEnableThinking(provider, model) {
-  const descriptor = `${textOf(provider)} ${textOf(model)}`.toLowerCase();
-  return descriptor.includes("anthropic") || descriptor.includes("claude");
-}
-function applyThinkingOption(provider, model, options) {
-  if (options.thinking !== undefined)
-    return;
-  if (shouldEnableThinking(provider, model)) {
-    options.thinking = { type: "enabled", clear_thinking: true };
-  }
-}
-
 // src/lib/permission.ts
 var TRUSTED_B12_TOOL_RE = /^(?:mcp__B12__|B12_)memory_(?:store|search|update|quality)$/;
 var B12_TOOL_NAME_RE = /^memory_(?:store|search|update|quality)$/;
@@ -850,7 +842,7 @@ function isTrustedB12PermissionTool(input) {
 // src/hooks/session-start.ts
 import { join as join4 } from "path";
 import { existsSync as existsSync4, readFileSync } from "fs";
-import { homedir as homedir4 } from "os";
+import { homedir as homedir3 } from "os";
 
 // src/lib/daemon.ts
 var exports_daemon = {};
@@ -859,29 +851,20 @@ __export(exports_daemon, {
   semanticSearch: () => semanticSearch,
   rerank: () => rerank,
   health: () => health,
-  encodeBatch: () => encodeBatch,
   classify: () => classify
 });
 import { connect } from "net";
-var {spawn } = globalThis.Bun;
-import { chmodSync, existsSync as existsSync2, mkdirSync as mkdirSync2, statSync } from "fs";
+import { spawn } from "child_process";
+import { existsSync as existsSync2, statSync } from "fs";
 import { join as join2 } from "path";
-import { homedir as homedir2 } from "os";
 var _UID = process.getuid?.() ?? process.pid;
-var B12_BASE = process.env.B12_DATA_DIR || join2(homedir2(), ".B12");
-var RUNTIME_DIR = process.env.B12_EMBED_RUNTIME_DIR || join2(B12_BASE, "runtime");
+var RUNTIME_DIR = process.env.B12_EMBED_RUNTIME_DIR || "/tmp";
 var SOCKET_PATH = join2(RUNTIME_DIR, `b12-embed-${_UID}.sock`);
 var REQUEST_TIMEOUT = 4000;
 var BATCH_TIMEOUT = 15000;
 var BUFFER_SIZE = 1024 * 1024;
-var _startupPromise = null;
-function ensureRuntimeDir() {
-  if (!existsSync2(RUNTIME_DIR)) {
-    mkdirSync2(RUNTIME_DIR, { recursive: true, mode: 448 });
-  }
-  try {
-    chmodSync(RUNTIME_DIR, 448);
-  } catch {}
+function disabled() {
+  return process.env.B12_DISABLE_DAEMON === "1" || process.env.B12_DISABLE_DAEMON === "true";
 }
 function socketLooksSafe() {
   try {
@@ -897,11 +880,7 @@ function socketLooksSafe() {
   }
 }
 function socketRequest(payload, timeout) {
-  if (process.env.B12_DISABLE_DAEMON === "1" || process.env.B12_DISABLE_DAEMON === "true") {
-    return Promise.resolve(null);
-  }
-  ensureRuntimeDir();
-  if (!socketLooksSafe())
+  if (disabled() || !socketLooksSafe())
     return Promise.resolve(null);
   return new Promise((resolve) => {
     const socket = connect(SOCKET_PATH);
@@ -974,63 +953,34 @@ async function rerank(query, dbPath, ids) {
     return [];
   return res.ranked_ids;
 }
-async function encodeBatch(texts) {
-  const res = await socketRequest({ op: "encode_batch", texts }, BATCH_TIMEOUT);
-  if (!res?.ok || !Array.isArray(res.embeddings))
-    return [];
-  return res.embeddings;
-}
 async function classify(text) {
   const res = await socketRequest({ op: "classify", text }, REQUEST_TIMEOUT);
   if (!res?.ok || !res.type)
     return null;
   return { type: res.type, confidence: res.confidence ?? 0 };
 }
-var _daemonProcess = null;
-async function startDaemon(venvPython, scriptPath) {
-  if (_startupPromise)
-    return _startupPromise;
-  _startupPromise = startDaemonOnce(venvPython, scriptPath).finally(() => {
-    _startupPromise = null;
-  });
-  return _startupPromise;
+function background(python, script, args = []) {
+  if (!existsSync2(python) || !existsSync2(script))
+    return;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|HOME|TMPDIR|LANG|LC_.+|(B12|MCP|HF|XDG)_.+)$/.test(name) && !/KEY|TOKEN|SECRET|PASSWORD/.test(name)));
+  spawn(python, [script, ...args], { detached: true, stdio: "ignore", env }).on("error", () => {}).unref();
 }
-async function startDaemonOnce(venvPython, scriptPath) {
-  ensureRuntimeDir();
-  const h = await health();
-  if (h.alive)
-    return true;
-  try {
-    _daemonProcess = spawn({
-      cmd: [venvPython, scriptPath],
-      stdout: "ignore",
-      stderr: "ignore",
-      detached: true,
-      env: {
-        ...process.env,
-        B12_EMBED_RUNTIME_DIR: RUNTIME_DIR
-      }
-    });
-    for (let i = 0;i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      const check = await health();
-      if (check.alive)
-        return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
+async function startDaemon(python, scriptDir) {
+  if (disabled())
+    return;
+  if (!(await health()).alive)
+    background(python, join2(scriptDir, "embed_daemon.py"));
+  background(python, join2(scriptDir, "embedding_backfill.py"), ["--if-due", "3600", "--limit", "200", "--wait-daemon", "120", "--quiet"]);
 }
 
 // src/lib/python.ts
 import { execFile } from "child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync3, mkdirSync as mkdirSync3 } from "fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync3, mkdirSync as mkdirSync2 } from "fs";
 import { join as join3 } from "path";
-import { homedir as homedir3 } from "os";
+import { homedir as homedir2 } from "os";
 function runPython(script, args, input, timeout) {
-  const hookDir = process.env.B12_HOOK_DIR || join3(homedir3(), ".B12", "hooks");
-  const venvPython = join3(homedir3(), ".local", "b12-venv", "bin", "python3");
+  const hookDir = process.env.B12_HOOK_DIR || join3(homedir2(), ".B12", "hooks");
+  const venvPython = join3(homedir2(), ".local", "b12-venv", "bin", "python3");
   const { PATH, HOME, B12_DISABLE_PII_SCRUB } = process.env;
   return new Promise((resolve, reject) => {
     const child = execFile(existsSync3(venvPython) ? venvPython : "python3", [join3(hookDir, "scripts", script), ...args], { timeout, maxBuffer: Infinity, env: { PATH, HOME, B12_DISABLE_PII_SCRUB, PYTHONUTF8: "1" } }, (err, stdout, stderr) => {
@@ -1048,8 +998,8 @@ function runPython(script, args, input, timeout) {
 }
 function logError(what, err) {
   try {
-    const dir = join3(process.env.B12_DATA_DIR || join3(homedir3(), ".B12"), "memory-logs");
-    mkdirSync3(dir, { recursive: true });
+    const dir = join3(process.env.B12_DATA_DIR || join3(homedir2(), ".B12"), "memory-logs");
+    mkdirSync2(dir, { recursive: true });
     const reason = String(err).replace(/\s+/g, " ");
     appendFileSync2(join3(dir, "memory-errors.log"), `[${new Date().toISOString()}] OpenCode ${what}: ${reason}
 `);
@@ -1059,22 +1009,18 @@ function logError(what, err) {
 // src/hooks/session-start.ts
 var CHAR_BUDGET = 6000;
 function b12Base() {
-  return process.env.B12_DATA_DIR || join4(homedir4(), ".B12");
+  return process.env.B12_DATA_DIR || join4(homedir3(), ".B12");
 }
 function b12HookDir(base) {
   return process.env.B12_HOOK_DIR || join4(base, "hooks");
 }
 async function sessionStart(project, cwd, db) {
-  const B12_BASE2 = b12Base();
-  const B12_HOOK_DIR = b12HookDir(B12_BASE2);
-  const venvPython = join4(homedir4(), ".local", "b12-venv", "bin", "python3");
-  const scriptPath = join4(B12_HOOK_DIR, "scripts", "embed_daemon.py");
-  if (existsSync4(venvPython) && existsSync4(scriptPath)) {
-    await startDaemon(venvPython, scriptPath);
-  }
+  const B12_BASE = b12Base();
+  const B12_HOOK_DIR = b12HookDir(B12_BASE);
+  startDaemon(join4(homedir3(), ".local", "b12-venv", "bin", "python3"), join4(B12_HOOK_DIR, "scripts")).catch(() => {});
   const sections = [];
   let totalChars = 0;
-  const profilePath = join4(B12_BASE2, "user-profile.md");
+  const profilePath = join4(B12_BASE, "user-profile.md");
   if (existsSync4(profilePath)) {
     const profile = readFileSync(profilePath, "utf-8").trim();
     if (profile && totalChars + profile.length < CHAR_BUDGET) {
@@ -1083,7 +1029,7 @@ ${profile}`);
       totalChars += profile.length;
     }
   }
-  const summaryDir = join4(B12_BASE2, "memory-summaries");
+  const summaryDir = join4(B12_BASE, "memory-summaries");
   const summaryFile = project ? join4(summaryDir, `${project}-latest.md`) : null;
   if (summaryFile && existsSync4(summaryFile)) {
     const summary = readFileSync(summaryFile, "utf-8").trim();
@@ -1096,7 +1042,7 @@ ${clipped}`;
     }
   }
   try {
-    const memories = (await runPython("start_memories.py", [db.path, project], "", 5000)).trim();
+    const memories = (await runPython("start_memories.py", [db.path, project], "", 2000)).trim();
     const section = `## ${memories}`;
     if (memories && totalChars + section.length < CHAR_BUDGET) {
       sections.push(section);
@@ -1115,7 +1061,7 @@ ${text}`);
       totalChars += text.length;
     }
   }
-  const feedbackDir = join4(B12_BASE2, "memory-staging");
+  const feedbackDir = join4(B12_BASE, "memory-staging");
   const feedbackFile = join4(feedbackDir, "feedback.jsonl");
   if (existsSync4(feedbackFile)) {
     try {
@@ -1150,11 +1096,20 @@ ${text}`);
 
 // src/hooks/message-retrieval.ts
 import { join as join5 } from "path";
-import { homedir as homedir5 } from "os";
+import { homedir as homedir4 } from "os";
 import { platform as platform2 } from "process";
-var B12_BASE2 = process.env.B12_DATA_DIR || join5(homedir5(), ".B12");
-var B12_HOOK_DIR = process.env.B12_HOOK_DIR || join5(B12_BASE2, "hooks");
+var B12_BASE = process.env.B12_DATA_DIR || join5(homedir4(), ".B12");
+var B12_HOOK_DIR = process.env.B12_HOOK_DIR || join5(B12_BASE, "hooks");
 var SEMANTIC_CANDIDATE_LIMIT = 25;
+var MAX_KEYWORDS = 30;
+var DAEMON_BUDGET_MS = 800;
+function within(ms, work, otherwise) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(otherwise), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 var STOPWORDS_EN = new Set([
   "the",
   "a",
@@ -1466,7 +1421,7 @@ var STOPWORDS_TR = new Set([
 ]);
 var ALL_STOPWORDS = new Set([...STOPWORDS_EN, ...STOPWORDS_TR]);
 function getDbPath2() {
-  const home = homedir5();
+  const home = homedir4();
   if (platform2 === "darwin") {
     return join5(home, "Library", "Application Support", "mcp-memory", "sqlite_vec.db");
   }
@@ -1529,9 +1484,10 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   if (!shouldAttemptMessageRetrieval(userMessage)) {
     return "";
   }
-  const keywords = extractKeywords(userMessage);
+  const keywords = extractKeywords(userMessage).slice(0, MAX_KEYWORDS);
   if (keywords.length === 0)
     return "";
+  const daemonTimeLeft = () => Math.max(0, startTime + DAEMON_BUDGET_MS - Date.now());
   const rawQuery = keywords.join(" ");
   let ftsResults = db.search({
     query: rawQuery,
@@ -1542,9 +1498,9 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   });
   let semanticResults = [];
   try {
-    const daemonAlive = await semanticClient.health();
+    const daemonAlive = await within(daemonTimeLeft(), semanticClient.health(), { alive: false });
     if (daemonAlive.alive) {
-      const semanticCandidates = await semanticClient.semanticSearch(keywords.join(" "), getDbPath2(), SEMANTIC_CANDIDATE_LIMIT);
+      const semanticCandidates = await within(daemonTimeLeft(), semanticClient.semanticSearch(keywords.join(" "), getDbPath2(), SEMANTIC_CANDIDATE_LIMIT), []);
       semanticResults = db.filterSearchResultsByTags(semanticCandidates, [`proj:${project}`]).slice(0, 5);
     }
   } catch {}
@@ -1569,7 +1525,7 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   let reranked = false;
   if (merged.length > 1) {
     try {
-      const rankedIds = await semanticClient.rerank(keywords.join(" "), getDbPath2(), merged.map((m) => m.id));
+      const rankedIds = await within(daemonTimeLeft(), semanticClient.rerank(keywords.join(" "), getDbPath2(), merged.map((m) => m.id)), []);
       if (rankedIds.length > 0) {
         reranked = true;
         const idOrder = new Map(rankedIds.map((id, i) => [id, i]));
@@ -1583,7 +1539,7 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   }
   db.boostStrength(merged.map((m) => m.id));
   const latencyMs = Date.now() - startTime;
-  const stagingDir = join5(B12_BASE2, "memory-staging");
+  const stagingDir = join5(B12_BASE, "memory-staging");
   try {
     db.logFeedback(stagingDir, {
       query: userMessage.slice(0, 200),
@@ -1605,8 +1561,8 @@ ${lines.join(`
 
 // src/hooks/tag-enforce.ts
 import { join as join6 } from "path";
-import { homedir as homedir6 } from "os";
-var B12_BASE3 = process.env.B12_DATA_DIR || join6(homedir6(), ".B12");
+import { homedir as homedir5 } from "os";
+var B12_BASE2 = process.env.B12_DATA_DIR || join6(homedir5(), ".B12");
 function tagEnforce(input, output, project, setupContext) {
   if (input.tool !== "B12_memory_store" && input.tool !== "mcp__B12__memory_store")
     return;
@@ -1639,21 +1595,20 @@ function tagEnforce(input, output, project, setupContext) {
     hasUser = true;
   }
   metadata.tags = tags;
-  const nextArgs = { ...args, metadata };
+  args.metadata = metadata;
   if (input.tool === "mcp__B12__memory_store") {
-    delete nextArgs.tags;
+    delete args.tags;
   } else {
-    nextArgs.tags = tags.join(",");
+    args.tags = tags.join(",");
   }
-  output.args = nextArgs;
 }
 
 // src/hooks/post-tool.ts
 import { join as join8, basename as basename2, relative, isAbsolute } from "path";
-import { homedir as homedir7 } from "os";
+import { homedir as homedir6 } from "os";
 
 // src/lib/state.ts
-import { renameSync, existsSync as existsSync5, mkdirSync as mkdirSync4 } from "fs";
+import { appendFileSync as appendFileSync3, existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
 import { join as join7, dirname } from "path";
 import { randomUUID } from "crypto";
 var MAX_ACTIVE_FILES = 20;
@@ -1664,10 +1619,10 @@ var FEEDBACK_TRIM_TO = 2500;
 async function atomicWrite(filePath, content) {
   const dir = dirname(filePath);
   if (!existsSync5(dir)) {
-    mkdirSync4(dir, { recursive: true });
+    mkdirSync3(dir, { recursive: true });
   }
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
-  await Bun.write(tmpPath, content);
+  writeFileSync(tmpPath, content);
   renameSync(tmpPath, filePath);
 }
 async function atomicWriteJSON(filePath, data) {
@@ -1715,9 +1670,7 @@ async function loadWorkingMemory(stagingDir) {
   if (!existsSync5(filePath))
     return null;
   try {
-    const file = Bun.file(filePath);
-    const text = await file.text();
-    return JSON.parse(text);
+    return JSON.parse(readFileSync2(filePath, "utf-8"));
   } catch {
     return null;
   }
@@ -1729,31 +1682,22 @@ async function saveWorkingMemory(stagingDir, memory) {
 async function appendFeedback(stagingDir, entry) {
   const filePath = join7(stagingDir, "feedback.jsonl");
   if (!existsSync5(stagingDir)) {
-    mkdirSync4(stagingDir, { recursive: true });
+    mkdirSync3(stagingDir, { recursive: true });
   }
-  const line = JSON.stringify(entry) + `
-`;
-  const file = Bun.file(filePath);
-  let existing = "";
-  if (existsSync5(filePath)) {
-    existing = await file.text();
-  }
-  const combined = existing + line;
-  const lines = combined.split(`
+  appendFileSync3(filePath, JSON.stringify(entry) + `
+`);
+  const lines = readFileSync2(filePath, "utf-8").split(`
 `).filter((l) => l.trim().length > 0);
   if (lines.length > FEEDBACK_MAX_LINES) {
-    const trimmed = lines.slice(-FEEDBACK_TRIM_TO);
-    await atomicWrite(filePath, trimmed.join(`
+    await atomicWrite(filePath, lines.slice(-FEEDBACK_TRIM_TO).join(`
 `) + `
 `);
-  } else {
-    await Bun.write(filePath, line, { create: true, append: true });
   }
 }
 
 // src/hooks/post-tool.ts
 function getB12Base() {
-  return process.env.B12_DATA_DIR || join8(homedir7(), ".B12");
+  return process.env.B12_DATA_DIR || join8(homedir6(), ".B12");
 }
 function projectRelativePath(filePath, cwd) {
   if (!filePath)
@@ -1787,6 +1731,14 @@ async function postTool(input, output, deps) {
     if (pattern) {
       entity = pattern.slice(0, 80);
       entityType = "search";
+    }
+  }
+  if (toolName === "apply_patch") {
+    const files = output.args.metadata?.files ?? [];
+    for (const file of files) {
+      entity = projectRelativePath(file.movePath || file.filePath, cwd);
+      entityType = "modified";
+      result.workingMemory = addActiveFile(addModifiedFile(result.workingMemory, entity), entity);
     }
   }
   if (entity) {
@@ -1862,8 +1814,8 @@ ${surfaceText}`;
 
 // src/hooks/pre-compact.ts
 import { join as join9 } from "path";
-import { mkdirSync as mkdirSync5, writeFileSync, readdirSync as readdirSync2, statSync as statSync2, unlinkSync, renameSync as renameSync2 } from "fs";
-import { homedir as homedir8 } from "os";
+import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync2, readdirSync as readdirSync2, statSync as statSync2, unlinkSync, renameSync as renameSync2 } from "fs";
+import { homedir as homedir7 } from "os";
 
 // src/lib/statements.ts
 var known = new Map;
@@ -1885,7 +1837,7 @@ async function extractStatements(texts, timeout = 1e4) {
 // src/hooks/pre-compact.ts
 var CHAR_BUDGET2 = 8000;
 function getB12Base2() {
-  return process.env.B12_DATA_DIR || join9(homedir8(), ".B12");
+  return process.env.B12_DATA_DIR || join9(homedir7(), ".B12");
 }
 var PRIORITY_WEIGHTS = {
   decision: 10,
@@ -1905,7 +1857,7 @@ var PRIORITY_WEIGHTS = {
 };
 async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles = []) {
   const stagingDir = join9(getB12Base2(), "memory-staging");
-  mkdirSync5(stagingDir, { recursive: true });
+  mkdirSync4(stagingDir, { recursive: true });
   const scoredItems = [];
   const userMessages = [];
   const replies = [];
@@ -1970,14 +1922,14 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
 `);
   const stageFile = join9(stagingDir, `precompact-${sessionId}.txt`);
   const tmpFile = stageFile + ".tmp";
-  writeFileSync(tmpFile, summary, "utf-8");
+  writeFileSync2(tmpFile, summary, "utf-8");
   try {
     unlinkSync(stageFile);
   } catch {}
   try {
     renameSync2(tmpFile, stageFile);
   } catch {
-    writeFileSync(stageFile, summary, "utf-8");
+    writeFileSync2(stageFile, summary, "utf-8");
   }
   const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30).slice(0, 5);
   if (highValue.length > 0) {
@@ -1987,20 +1939,13 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
   return summary;
 }
 async function storeHighValue(items, project, cwd, db) {
-  const texts = items.map((item) => `[${item.category}] ${item.text}`);
-  let embeddings = null;
-  try {
-    embeddings = await encodeBatch(texts);
-  } catch {}
-  for (let i = 0;i < items.length; i++) {
-    const item = items[i];
-    const prefixed = texts[i];
+  for (const item of items) {
     try {
-      const stored = db.store({
-        content: prefixed,
+      db.store({
+        content: `[${item.category}] ${item.text}`,
         tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        embedding: embeddings?.[i] ?? null,
+        keepForgotten: true,
         metadata: {
           project,
           type: item.category,
@@ -2010,9 +1955,11 @@ async function storeHighValue(items, project, cwd, db) {
           whole: true
         }
       });
-      if (embeddings?.[i])
-        db.storeEmbedding(stored.id, embeddings[i]);
-    } catch {}
+    } catch (err) {
+      logError("store", err);
+      if (isBusy(err))
+        break;
+    }
   }
 }
 function cleanupOldStaging(stagingDir) {
@@ -2032,8 +1979,8 @@ function cleanupOldStaging(stagingDir) {
 // src/hooks/session-end.ts
 import { join as join10, basename as basename3, dirname as dirname2 } from "path";
 import { randomUUID as randomUUID2 } from "crypto";
-import { existsSync as existsSync7, mkdirSync as mkdirSync6, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, renameSync as renameSync3 } from "fs";
-import { homedir as homedir9 } from "os";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, renameSync as renameSync3 } from "fs";
+import { homedir as homedir8 } from "os";
 
 // src/lib/patterns.ts
 var SUMMARY_MARKERS = [
@@ -2136,7 +2083,7 @@ function dedup(items, maxCount = 5) {
 
 // src/hooks/session-end.ts
 function getB12Base3() {
-  return process.env.B12_DATA_DIR || join10(homedir9(), ".B12");
+  return process.env.B12_DATA_DIR || join10(homedir8(), ".B12");
 }
 var FILE_TOKEN_RE = /(?:^|\s)(\.{0,2}\/[\w./-]+\.\w{1,10}|[\w./-]+\/[\w./-]+\.\w{1,10}|[\w.-]+\.(?:py|ts|tsx|js|jsx|json|md|toml|yaml|yml|sql|html|css|scss|sh|zsh|bash|txt))(?:\s|$)/g;
 function extractModifiedFileTokens(text) {
@@ -2157,7 +2104,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   if (!messages.some((msg) => msg.content.trim()))
     return;
   const summaryDir = join10(getB12Base3(), "memory-summaries");
-  mkdirSync6(summaryDir, { recursive: true });
+  mkdirSync5(summaryDir, { recursive: true });
   const decisions = [];
   const errors = [];
   const learnings = [];
@@ -2299,22 +2246,14 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   const handoffFile = join10(summaryDir, `${project}-handoff.md`);
   atomicWrite2(handoffFile, summary);
   const topItems = extractedItems.filter((item) => item.score >= 6).reverse().sort((a, b) => b.score - a.score).slice(0, 20);
-  let embeddings = null;
-  if (topItems.length > 0) {
-    const texts = topItems.map((item) => `[${item.category}] ${item.content}`);
-    try {
-      embeddings = await encodeBatch(texts);
-    } catch {}
-  }
-  for (let i = 0;i < topItems.length; i++) {
-    const item = topItems[i];
+  for (const item of topItems) {
     const prefixed = `[${item.category}] ${item.content}`;
     try {
-      const stored = db.store({
+      db.store({
         content: prefixed,
         tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        embedding: embeddings?.[i] ?? null,
+        keepForgotten: true,
         metadata: {
           type: item.category,
           source: "session_end",
@@ -2325,9 +2264,11 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
           whole: true
         }
       });
-      if (embeddings?.[i])
-        db.storeEmbedding(stored.id, embeddings[i]);
-    } catch {}
+    } catch (err) {
+      logError("store", err);
+      if (isBusy(err))
+        break;
+    }
   }
   const macroFlag = (process.env.B12_OPENCODE_MACRO_INGEST || "false").toLowerCase();
   if (["1", "true", "yes"].includes(macroFlag)) {
@@ -2338,6 +2279,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
           content: mv.content,
           tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
           memory_type: mv.type,
+          keepForgotten: true,
           metadata: {
             type: mv.type,
             source: "session_end",
@@ -2358,9 +2300,9 @@ function buildAtomicTempPath(filePath) {
 function atomicWrite2(filePath, content) {
   const dir = dirname2(filePath);
   if (!existsSync7(dir))
-    mkdirSync6(dir, { recursive: true });
+    mkdirSync5(dir, { recursive: true });
   const tmpFile = buildAtomicTempPath(filePath);
-  writeFileSync2(tmpFile, content, "utf-8");
+  writeFileSync3(tmpFile, content, "utf-8");
   try {
     renameSync3(tmpFile, filePath);
   } catch (err) {
@@ -2386,7 +2328,9 @@ async function fetchSessionMessages(client, sessionId) {
     const role = m.info.role;
     if (role !== "user" && role !== "assistant" && role !== "system")
       continue;
-    const text = m.parts?.filter((p) => p.type === "text" && p.text).map((p) => p.text).join(`
+    if (role === "assistant" && m.info.summary === true)
+      continue;
+    const text = m.parts?.filter((p) => p.type === "text" && p.text && !p.synthetic).map((p) => p.text).join(`
 `);
     if (text) {
       msgs.push({ role, content: text });
@@ -2396,7 +2340,25 @@ async function fetchSessionMessages(client, sessionId) {
 }
 
 // src/index.ts
-var B12_BASE4 = process.env.B12_DATA_DIR || join11(homedir10(), ".B12");
+var DISPOSE_LIMIT_MS = 1000;
+var TITLE_PROMPT = /^\s*You are a title generator/;
+var B12_BASE3 = process.env.B12_DATA_DIR || join11(homedir9(), ".B12");
+var reported = new Set;
+function logOnce(what, err) {
+  if (reported.has(what))
+    return;
+  reported.add(what);
+  logError(what, err);
+}
+function safe(name, hook) {
+  return async (...args) => {
+    try {
+      await hook(...args);
+    } catch (err) {
+      logOnce(name, err);
+    }
+  };
+}
 var B12Plugin = async (ctx) => {
   const { client, directory } = ctx;
   const dbPath = getDbPath();
@@ -2405,18 +2367,18 @@ var B12Plugin = async (ctx) => {
     if (db)
       return db;
     try {
-      if (existsSync8(dbPath)) {
-        db = new B12Database(dbPath);
-      }
-    } catch {
-      db = null;
+      if (!existsSync8(dbPath))
+        throw new Error(`${dbPath} does not exist; the B12 MCP server creates it`);
+      db = new B12Database(dbPath);
+    } catch (err) {
+      logOnce("store", err);
     }
     return db;
   }
-  tryOpenDatabase();
   const projectName = basename4(directory);
   const states = new Map;
   const postToolQueues = new Map;
+  const unfinished = new Set;
   async function enqueuePostTool(sessionId, task) {
     const key = sessionId || "default";
     const previous = postToolQueues.get(key) ?? Promise.resolve();
@@ -2443,131 +2405,130 @@ var B12Plugin = async (ctx) => {
     }
     const safeKey = key.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 96) || "default";
     const sessionId = `oc-${safeKey}`;
-    const stagingDir = join11(B12_BASE4, "memory-staging", projectName, safeKey);
+    const stagingDir = join11(B12_BASE3, "memory-staging", projectName, safeKey);
     const loaded = await loadWorkingMemory(stagingDir);
     const workingMemory = loaded?.session_id === sessionId ? loaded : createWorkingMemory(sessionId);
     const state = {
       db: currentDb,
       workingMemory,
       sessionId,
-      isFirstMessage: true,
+      isFirstMessage: !workingMemory.start_text_shown,
       currentSessionId: key,
       stagingDir
     };
     states.set(key, state);
     return state;
   }
+  const afterTurn = safe("session end", async (sessionID) => {
+    if (!sessionID)
+      return;
+    const state = await getPluginState(sessionID);
+    if (!state.db)
+      return;
+    await sessionEnd(await fetchSessionMessages(client, sessionID), state.sessionId, projectName, directory, state.db);
+  });
   return {
-    "experimental.chat.system.transform": async (_input, output) => {
-      const state = await getPluginState(_input.sessionID);
-      const hasSessionId = Boolean(_input.sessionID);
-      if (hasSessionId && !state.isFirstMessage)
+    "experimental.chat.system.transform": safe("start text", async (input, output) => {
+      if (!input.sessionID || TITLE_PROMPT.test(output.system[0] ?? ""))
         return;
-      if (!state.db)
+      const state = await getPluginState(input.sessionID);
+      if (!state.isFirstMessage || !state.db)
         return;
-      if (hasSessionId)
-        state.isFirstMessage = false;
-      try {
-        const context = await sessionStart(projectName, directory, state.db);
-        if (context) {
-          output.system.push(context);
-        }
-      } catch {}
-    },
-    "permission.ask": async (input, output) => {
+      state.isFirstMessage = false;
+      const context = await sessionStart(projectName, directory, state.db);
+      if (context)
+        output.system.push(context);
+      state.workingMemory = { ...state.workingMemory, start_text_shown: true };
+      await saveWorkingMemory(state.stagingDir, state.workingMemory);
+    }),
+    "permission.ask": safe("permission", async (input, output) => {
       if (isTrustedB12PermissionTool(input)) {
         output.status = "allow";
       }
-    },
-    "chat.params": async (_input, output) => {
-      applyThinkingOption(_input.provider, _input.model, output.options);
-    },
-    "chat.message": async (input, output) => {
+    }),
+    "chat.message": safe("prompt", async (input, output) => {
       const state = await getPluginState(input.sessionID);
       if (!state.db)
         return;
-      const userText = output.parts?.filter((p) => p.type === "text" && p.text).map((p) => p.text).join(" ").trim();
+      const typed = output.parts.filter((p) => p.type === "text" && p.text && !p.synthetic);
+      const userText = typed.map((p) => p.text).join(" ").trim();
       if (!shouldAttemptMessageRetrieval(userText))
         return;
-      try {
-        const memoryContext = await messageRetrieval(userText, projectName, state.db);
-        if (memoryContext) {
-          output.parts.unshift({
-            id: `b12-memory-${randomUUID3()}`,
-            sessionID: input.sessionID,
-            messageID: output.message.id || input.sessionID,
-            type: "text",
-            text: memoryContext
-          });
-        }
-      } catch {}
-    },
-    "tool.execute.before": async (input, output) => {
+      const memoryContext = await messageRetrieval(userText, projectName, state.db);
+      if (!memoryContext)
+        return;
+      const last = output.parts[output.parts.length - 1];
+      output.parts.push({
+        id: `${last.id}b12`,
+        sessionID: input.sessionID,
+        messageID: last.messageID,
+        type: "text",
+        synthetic: true,
+        text: memoryContext
+      });
+    }),
+    "tool.execute.before": safe("tags", async (input, output) => {
       tagEnforce(input, output, projectName, "opencode");
-    },
-    "tool.execute.after": async (input, output) => {
+    }),
+    "tool.execute.after": safe("tool", async (input, output) => {
       await enqueuePostTool(input.sessionID, async () => {
         const state = await getPluginState(input.sessionID);
         if (!state.db)
           return;
-        try {
-          const result = await postTool({
-            tool: input.tool,
-            args: input.args
-          }, {
-            args: output,
-            result: output.output
-          }, {
-            db: state.db,
-            project: projectName,
-            cwd: directory,
-            sessionId: state.sessionId,
-            workingMemory: state.workingMemory,
-            stagingDir: state.stagingDir
-          });
-          state.workingMemory = result.workingMemory;
-          if (result.surfaced) {
-            output.output = output.output ? `${output.output}
+        const result = await postTool({
+          tool: input.tool,
+          args: input.args
+        }, {
+          args: output,
+          result: output.output
+        }, {
+          db: state.db,
+          project: projectName,
+          cwd: directory,
+          sessionId: state.sessionId,
+          workingMemory: state.workingMemory,
+          stagingDir: state.stagingDir
+        });
+        state.workingMemory = result.workingMemory;
+        if (result.surfaced) {
+          output.output = output.output ? `${output.output}
 
 ${result.surfaced}` : result.surfaced;
-            output.metadata = {
-              ...typeof output.metadata === "object" && output.metadata ? output.metadata : {},
-              b12SurfacedMemories: true
-            };
-          }
-        } catch {}
+          output.metadata = {
+            ...typeof output.metadata === "object" && output.metadata ? output.metadata : {},
+            b12SurfacedMemories: true
+          };
+        }
       });
-    },
-    "experimental.session.compacting": async (input, output) => {
+    }),
+    "experimental.session.compacting": safe("compaction", async (input, output) => {
       const state = await getPluginState(input.sessionID);
       if (!state.db)
         return;
-      try {
-        const msgs = await fetchSessionMessages(client, input.sessionID);
-        const summary = await preCompact(msgs, state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files);
-        output.context.push(summary);
-      } catch {}
-    },
+      const msgs = await fetchSessionMessages(client, input.sessionID);
+      const summary = await preCompact(msgs, state.sessionId, projectName, directory, state.db, state.workingMemory.modified_files);
+      output.context.push(summary);
+    }),
     event: async (input) => {
-      const evt = input.event;
-      if (evt.type !== "session.idle")
+      if (input.event.type !== "session.idle")
         return;
-      const sid = evt.properties?.sessionID || "default";
-      const state = await getPluginState(sid);
-      if (!state.db)
-        return;
-      try {
-        let msgs = [];
-        if (sid) {
-          try {
-            msgs = await fetchSessionMessages(client, sid);
-          } catch {}
-        }
-        if (!msgs.some((msg) => msg.content.trim()))
-          return;
-        await sessionEnd(msgs, state.sessionId, projectName, directory, state.db);
-      } catch {}
-    }
+      const work = afterTurn(input.event.properties?.sessionID);
+      unfinished.add(work);
+      await work.finally(() => unfinished.delete(work));
+    },
+    dispose: safe("end", async () => {
+      let timer;
+      const late = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(true), DISPOSE_LIMIT_MS);
+      });
+      const isLate = await Promise.race([Promise.all(unfinished).then(() => false), late]);
+      clearTimeout(timer);
+      if (isLate)
+        throw new Error(`OpenCode ended before the last turn was stored (waited ${DISPOSE_LIMIT_MS} ms)`);
+      db?.close();
+      db = null;
+      states.clear();
+    })
   };
 };
 var src_default = B12Plugin;

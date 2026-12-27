@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import { createRequire } from "node:module";
 import { effectiveSearchMode, type SearchMode } from "./search-mode.js";
 import { scrubSecrets, isSecret, IMPORTANCE_BASELINE } from "./scrubber.js";
 import { createHash } from "crypto";
@@ -6,6 +6,30 @@ import { homedir } from "os";
 import { join } from "path";
 import { platform } from "process";
 import { readdirSync, existsSync, mkdirSync, appendFileSync } from "fs";
+
+/** Every call blocks OpenCode as a whole while another program writes to the store. */
+const BUSY_TIMEOUT_MS = 1000;
+
+export function isBusy(err: unknown): boolean {
+  return /database is locked|SQLITE_BUSY/.test(String(err));
+}
+
+interface Sqlite {
+  prepare(sql: string): {
+    run(...params: unknown[]): unknown;
+    get(...params: unknown[]): any;   // no row: null in Bun, undefined in Node
+    all(...params: unknown[]): any[];
+  };
+  exec(sql: string): unknown;
+  close(): void;
+}
+
+/** The SQLite of the runtime: a native module would have to be installed and built beside the plugin. */
+function openSqlite(path: string): Sqlite {
+  const require = createRequire(import.meta.url);
+  if (process.versions.bun) return new (require("bun:sqlite").Database)(path);
+  return new (require("node:sqlite").DatabaseSync)(path, { enableForeignKeyConstraints: false });
+}
 
 export interface MemoryRow {
   id: number;
@@ -54,6 +78,8 @@ export interface StoreOptions {
   metadata?: Record<string, unknown>;
   embedding?: string | Uint8Array | null;
   valid_until?: string | null;
+  /** Leave a memory that was forgotten as it is. For what is stored without being asked. */
+  keepForgotten?: boolean;
 }
 
 export interface SearchOptions {
@@ -207,7 +233,7 @@ function formatMemory(row: MemoryRow, score?: number): string {
 }
 
 export class B12Database {
-  private db: Database.Database;
+  private db: Sqlite;
   readonly path: string;
 
   constructor(dbPath?: string) {
@@ -215,24 +241,28 @@ export class B12Database {
     const dir = join(this.path, "..");
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
-    this.db = new Database(this.path, { timeout: 30000 });
-    this.db.pragma("journal_mode = WAL");
-    this.db.pragma("busy_timeout = 30000");
-    this.db.pragma("wal_autocheckpoint = 100");
+    this.db = openSqlite(this.path);
+    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA wal_autocheckpoint = 100");
   }
 
   close(): void {
     this.db.close();
   }
 
-  get raw(): Database.Database {
+  get raw(): Sqlite {
     return this.db;
   }
 
   store(options: StoreOptions): { hash: string; id: number } {
+    return this.transaction(() => this.storeLocked(options));
+  }
+
+  private transaction<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.storeLocked(options);
+      const result = work();
       this.db.exec("COMMIT");
       return result;
     } catch (err) {
@@ -274,8 +304,11 @@ export class B12Database {
 
     const existing = this.db
       .prepare("SELECT id, deleted_at, tags, metadata, valid_until FROM memories WHERE content_hash = ?")
-      .get(contentHash) as { id: number; deleted_at: number | null; tags?: string; metadata?: string; valid_until?: string | null } | undefined;
+      .get(contentHash) as { id: number; deleted_at: number | null; tags?: string; metadata?: string; valid_until?: string | null } | null;
 
+    if (existing && existing.deleted_at !== null && options.keepForgotten) {
+      return { hash: contentHash, id: existing.id };
+    }
     if (existing && existing.deleted_at !== null) {
       this.db
         .prepare(
@@ -721,7 +754,7 @@ export class B12Database {
          WHERE content_hash = ? AND deleted_at IS NULL
            AND ${activeValidUntilPredicate("valid_until")}`,
       )
-      .get(contentHash) as MemoryRow | undefined;
+      .get(contentHash) ?? undefined;
   }
 
   getById(id: number): MemoryRow | undefined {
@@ -731,7 +764,7 @@ export class B12Database {
          WHERE id = ? AND deleted_at IS NULL
            AND ${activeValidUntilPredicate("valid_until")}`,
       )
-      .get(id) as MemoryRow | undefined;
+      .get(id) ?? undefined;
   }
 
   update(
@@ -859,16 +892,14 @@ export class B12Database {
              COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.access_count') END, 0) + 1)
        WHERE id = ?`,
     );
-    const tx = this.db.transaction((ids: number[]) => {
-      for (const id of ids) {
-        try {
-          stmt.run(nowTs, id);
-        } catch {
-          // non-critical
-        }
-      }
-    });
-    tx(ids);
+    // Not worth a wait: a prompt or a file that was read stands behind it, and the memories are shown all the same.
+    this.db.exec("PRAGMA busy_timeout = 50");
+    try {
+      this.transaction(() => ids.forEach((id) => stmt.run(nowTs, id)));
+    } catch {
+    } finally {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    }
   }
 
   boostStrengthFSRS(ids: number[]): void {
@@ -886,7 +917,7 @@ export class B12Database {
        WHERE id = ?`,
     );
 
-    const tx = this.db.transaction((ids: number[]) => {
+    this.transaction(() => {
       for (const id of ids) {
         const row = selectStmt.get(id) as {
           strength: number;
@@ -925,7 +956,6 @@ export class B12Database {
         );
       }
     });
-    tx(ids);
   }
 
   getContentGuardrails(): string[] {

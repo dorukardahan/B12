@@ -1,4 +1,4 @@
-import { renameSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -14,6 +14,7 @@ export interface WorkingMemory {
   search_patterns: string[];
   session_id: string;
   updated_at: number;
+  start_text_shown?: boolean;
 }
 
 export interface FeedbackEntry {
@@ -29,7 +30,7 @@ async function atomicWrite(filePath: string, content: string): Promise<void> {
     mkdirSync(dir, { recursive: true });
   }
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
-  await Bun.write(tmpPath, content);
+  writeFileSync(tmpPath, content);
   renameSync(tmpPath, filePath);
 }
 
@@ -89,9 +90,7 @@ export async function loadWorkingMemory(stagingDir: string): Promise<WorkingMemo
   const filePath = join(stagingDir, "working-memory.json");
   if (!existsSync(filePath)) return null;
   try {
-    const file = Bun.file(filePath);
-    const text = await file.text();
-    return JSON.parse(text) as WorkingMemory;
+    return JSON.parse(readFileSync(filePath, "utf-8")) as WorkingMemory;
   } catch {
     return null;
   }
@@ -113,19 +112,10 @@ export async function appendFeedback(
   if (!existsSync(stagingDir)) {
     mkdirSync(stagingDir, { recursive: true });
   }
-  const line = JSON.stringify(entry) + "\n";
-  const file = Bun.file(filePath);
-  let existing = "";
-  if (existsSync(filePath)) {
-    existing = await file.text();
-  }
-  const combined = existing + line;
-  const lines = combined.split("\n").filter((l) => l.trim().length > 0);
+  appendFileSync(filePath, JSON.stringify(entry) + "\n");
+  const lines = readFileSync(filePath, "utf-8").split("\n").filter((l) => l.trim().length > 0);
   if (lines.length > FEEDBACK_MAX_LINES) {
-    const trimmed = lines.slice(-FEEDBACK_TRIM_TO);
-    await atomicWrite(filePath, trimmed.join("\n") + "\n");
-  } else {
-    await Bun.write(filePath, line, { create: true, append: true });
+    await atomicWrite(filePath, lines.slice(-FEEDBACK_TRIM_TO).join("\n") + "\n");
   }
 }
 
@@ -135,8 +125,7 @@ export async function loadFeedback(
 ): Promise<FeedbackEntry[]> {
   const filePath = join(stagingDir, "feedback.jsonl");
   if (!existsSync(filePath)) return [];
-  const file = Bun.file(filePath);
-  const text = await file.text();
+  const text = readFileSync(filePath, "utf-8");
   const lines = text.split("\n").filter((l) => l.trim().length > 0);
   const selected = limit ? lines.slice(-limit) : lines;
   const entries: FeedbackEntry[] = [];

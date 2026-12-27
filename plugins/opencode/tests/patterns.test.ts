@@ -4,7 +4,6 @@ import { join } from "path"
 import { tmpdir } from "os"
 import { extractMacroVerbs } from "../src/lib/patterns"
 import { effectiveSearchMode } from "../src/lib/search-mode"
-import { applyThinkingOption } from "../src/lib/chat-options"
 import { isTrustedB12PermissionTool } from "../src/lib/permission"
 import { fetchSessionMessages } from "../src/lib/session-messages"
 import { DEFAULT_FSRS_PARAMS, shouldReview, simpleReview } from "../src/lib/scoring"
@@ -266,20 +265,6 @@ test("permission auto-allow requires exact trusted B12 tool ids", () => {
   })).toBe(true)
 })
 
-test("thinking options are provider gated and preserve user settings", () => {
-  const openaiOptions: Record<string, unknown> = {}
-  applyThinkingOption("openai", "gpt-5.4", openaiOptions)
-  expect(openaiOptions.thinking).toBeUndefined()
-
-  const claudeOptions: Record<string, unknown> = {}
-  applyThinkingOption("anthropic", "claude-opus-4-6", claudeOptions)
-  expect(claudeOptions.thinking).toEqual({ type: "enabled", clear_thinking: true })
-
-  const existing = { thinking: { type: "disabled" } as Record<string, unknown> }
-  applyThinkingOption("anthropic", "claude", existing)
-  expect(existing.thinking).toEqual({ type: "disabled" })
-})
-
 test("fetchSessionMessages unwraps SDK response data", async () => {
   const client = {
     session: {
@@ -301,6 +286,24 @@ test("fetchSessionMessages unwraps SDK response data", async () => {
   const messages = await fetchSessionMessages(client, "session-1")
 
   expect(messages).toEqual([{ role: "user", content: "hello" }])
+})
+
+test("fetchSessionMessages leaves out what nobody wrote: added files, memories and the summary of a compaction", async () => {
+  const text = (text: string, more = {}) => ({ type: "text", text, ...more })
+  const client = {
+    session: {
+      messages: async () => [
+        { info: { role: "user", id: "m1", summary: { diffs: [] } }, parts: [text("hello"), text("a memory", { synthetic: true })] },
+        { info: { role: "assistant", id: "m2", summary: true }, parts: [text("## Goal")] },
+        { info: { role: "assistant", id: "m3" }, parts: [text("done")] },
+      ],
+    },
+  }
+
+  expect(await fetchSessionMessages(client, "session-1")).toEqual([
+    { role: "user", content: "hello" },
+    { role: "assistant", content: "done" },
+  ])
 })
 
 test("FSRS review grades produce distinct strength changes", () => {

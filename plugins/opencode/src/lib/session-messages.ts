@@ -1,6 +1,6 @@
 export interface SessionMessagesResult {
-  info: { role: string; id: string }
-  parts: Array<{ type: string; text?: string }>
+  info: { role: string; id: string; summary?: unknown }
+  parts: Array<{ type: string; text?: string; synthetic?: boolean }>
 }
 
 export type SessionMessagesResponse =
@@ -30,8 +30,9 @@ export async function fetchSessionMessages(
   for (const m of rawMsgs) {
     const role = m.info.role
     if (role !== "user" && role !== "assistant" && role !== "system") continue
+    if (role === "assistant" && m.info.summary === true) continue   // what a compaction wrote
     const text = m.parts
-      ?.filter((p) => p.type === "text" && p.text)
+      ?.filter((p) => p.type === "text" && p.text && !p.synthetic)   // synthetic: files and memories added to a prompt
       .map((p) => p.text!)
       .join("\n")
     if (text) {

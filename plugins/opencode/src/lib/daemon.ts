@@ -1,12 +1,11 @@
 import { connect } from "net";
-import { spawn, type Subprocess } from "bun";
-import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "os";
 
 const _UID = process.getuid?.() ?? process.pid;
-const B12_BASE = process.env.B12_DATA_DIR || join(homedir(), ".B12");
-const RUNTIME_DIR = process.env.B12_EMBED_RUNTIME_DIR || join(B12_BASE, "runtime");
+// The folder of the daemon and of all hooks. With another one OpenCode would start a second daemon and model.
+const RUNTIME_DIR = process.env.B12_EMBED_RUNTIME_DIR || "/tmp";
 const SOCKET_PATH = join(RUNTIME_DIR, `b12-embed-${_UID}.sock`);
 
 const REQUEST_TIMEOUT = 4000;
@@ -25,17 +24,8 @@ interface DaemonResponse {
   requests_served?: number;
 }
 
-let _startupPromise: Promise<boolean> | null = null;
-
-function ensureRuntimeDir(): void {
-  if (!existsSync(RUNTIME_DIR)) {
-    mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
-  }
-  try {
-    chmodSync(RUNTIME_DIR, 0o700);
-  } catch {
-    // Best effort; socket owner/mode check still protects connects.
-  }
+function disabled(): boolean {
+  return process.env.B12_DISABLE_DAEMON === "1" || process.env.B12_DISABLE_DAEMON === "true";
 }
 
 function socketLooksSafe(): boolean {
@@ -51,11 +41,7 @@ function socketLooksSafe(): boolean {
 }
 
 function socketRequest<T>(payload: object, timeout: number): Promise<T | null> {
-  if (process.env.B12_DISABLE_DAEMON === "1" || process.env.B12_DISABLE_DAEMON === "true") {
-    return Promise.resolve(null);
-  }
-  ensureRuntimeDir();
-  if (!socketLooksSafe()) return Promise.resolve(null);
+  if (disabled() || !socketLooksSafe()) return Promise.resolve(null);
   return new Promise((resolve) => {
     const socket = connect(SOCKET_PATH);
     let buffer = Buffer.alloc(0);
@@ -155,17 +141,6 @@ export async function rerank(
   return res.ranked_ids;
 }
 
-export async function encodeBatch(
-  texts: string[],
-): Promise<string[]> {
-  const res = await socketRequest<DaemonResponse>(
-    { op: "encode_batch", texts },
-    BATCH_TIMEOUT,
-  );
-  if (!res?.ok || !Array.isArray(res.embeddings)) return [];
-  return res.embeddings;
-}
-
 export async function classify(
   text: string,
 ): Promise<{ type: string; confidence: number } | null> {
@@ -177,47 +152,20 @@ export async function classify(
   return { type: res.type, confidence: res.confidence ?? 0 };
 }
 
-let _daemonProcess: Subprocess | null = null;
-
-export async function startDaemon(
-  venvPython: string,
-  scriptPath: string,
-): Promise<boolean> {
-  if (_startupPromise) return _startupPromise;
-  _startupPromise = startDaemonOnce(venvPython, scriptPath).finally(() => {
-    _startupPromise = null;
-  });
-  return _startupPromise;
+/** A Python script that goes on by itself, also after OpenCode has ended. */
+function background(python: string, script: string, args: string[] = []): void {
+  if (!existsSync(python) || !existsSync(script)) return;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    /^(PATH|HOME|TMPDIR|LANG|LC_.+|(B12|MCP|HF|XDG)_.+)$/.test(name) && !/KEY|TOKEN|SECRET|PASSWORD/.test(name)));
+  spawn(python, [script, ...args], { detached: true, stdio: "ignore", env }).on("error", () => {}).unref();
 }
 
-async function startDaemonOnce(
-  venvPython: string,
-  scriptPath: string,
-): Promise<boolean> {
-  ensureRuntimeDir();
-  const h = await health();
-  if (h.alive) return true;
-
-  try {
-    _daemonProcess = spawn({
-      cmd: [venvPython, scriptPath],
-      stdout: "ignore",
-      stderr: "ignore",
-      detached: true,
-      env: {
-        ...process.env,
-        B12_EMBED_RUNTIME_DIR: RUNTIME_DIR,
-      },
-    });
-
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      const check = await health();
-      if (check.alive) return true;
-    }
-
-    return false;
-  } catch {
-    return false;
-  }
+/**
+ * Starts the embed daemon when none answers, and fills in the vectors of what was stored without one, at most once an
+ * hour. Nobody waits for either: the model takes seconds to load, and the first answer would have to wait as long.
+ */
+export async function startDaemon(python: string, scriptDir: string): Promise<void> {
+  if (disabled()) return;
+  if (!(await health()).alive) background(python, join(scriptDir, "embed_daemon.py"));
+  background(python, join(scriptDir, "embedding_backfill.py"), ["--if-due", "3600", "--limit", "200", "--wait-daemon", "120", "--quiet"]);
 }

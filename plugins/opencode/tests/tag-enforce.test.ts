@@ -150,3 +150,10 @@ test("handles missing args.tags and missing metadata", () => {
   expect(out.metadata.tags).toContain("proj:demo")
   expect(out.metadata.tags).toContain("user:opencode")
 })
+
+test("changes the arguments in place, because OpenCode calls the tool with the object it passed", () => {
+  const args: Record<string, unknown> = { content: "x" }
+  tagEnforce({ tool: "B12_memory_store" }, { args }, PROJ, SETUP)
+
+  expect((args.metadata as any).tags).toEqual(["proj:demo", "user:opencode"])
+})

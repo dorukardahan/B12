@@ -1,9 +1,9 @@
 import { join } from "path"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import type { B12Database } from "../lib/db.js"
-import * as daemon from "../lib/daemon.js"
+import { isBusy, type B12Database } from "../lib/db.js"
 import { extractStatements } from "../lib/statements.js"
+import { logError } from "../lib/python.js"
 
 const CHAR_BUDGET = 8000
 
@@ -138,23 +138,13 @@ async function storeHighValue(
   cwd: string,
   db: B12Database
 ): Promise<void> {
-  const texts = items.map((item) => `[${item.category}] ${item.text}`)
-
-  let embeddings: string[] | null = null
-  try {
-    embeddings = await daemon.encodeBatch(texts)
-  } catch {}
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]
-    const prefixed = texts[i]
-
+  for (const item of items) {
     try {
-      const stored = db.store({
-        content: prefixed,
+      db.store({
+        content: `[${item.category}] ${item.text}`,
         tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
         memory_type: item.category,
-        embedding: embeddings?.[i] ?? null,
+        keepForgotten: true,
         metadata: {
           project,
           type: item.category,
@@ -164,8 +154,10 @@ async function storeHighValue(
           whole: true,
         },
       })
-      if (embeddings?.[i]) db.storeEmbedding(stored.id, embeddings[i])
-    } catch {}
+    } catch (err) {
+      logError("store", err)
+      if (isBusy(err)) break   // the next ones would wait as long; the next turn stores them all
+    }
   }
 }
 
