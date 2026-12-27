@@ -69,10 +69,14 @@ _ELSEWHERE = r"(?:process|import\.meta)\.env\b|os\.environ\b"
 # some-word-2, src/auth/v2, settings.key_1: words with a short number. As short as this no key can be told from them.
 _WORDS = rf"/?[a-zıİ]{{2,30}}[0-9]{{0,2}}(?:[._\-/][a-zıİ]{{1,30}}[0-9]{{0,2}}|[._\-/][0-9]{{1,2}}[a-zıİ]?){{1,8}}/?{_STOP}"
 # The public address of a contract or an account on a chain, also as a link in Markdown. A private key has 64 hex characters,
-# and one that was cut or wrapped after 40 is no address.
+# and one that was cut or wrapped after 40 is no address. It stays readable after the name of a token only: no public address
+# stands after a name that holds "secret", "private key" or "API key", and there it can be the first part of a key.
 _ACCOUNT = rf"\[?0x[0-9a-f]{{40}}(?!\.\.|…|\s{{1,40}}[0-9a-f]{{24}}(?![0-9a-z]))(?:{_STOP}|(?=\]\(|&[a-zıİ_]{{1,30}}=))"
+_A_TOKEN = rf"token(?!(?:[_\-][a-z0-9ıİ_\-]{{1,30}})?[\x60*'\"]{{0,9}}\s{{0,40}}[=:]{_IS_LONG}{_ACCOUNT})"
+_TOKEN = (r"(?:(?:secret|pr[iıİ]vate[_\- ]?key|ap[iıİ][_\- ]?key)s?[a-z0-9ıİ_.\-]{0,30}(?: {1,2}[a-z0-9ıİ_.\-]{1,20}){0,2} {0,2}"
+          rf"token|{_A_TOKEN})")
 # A key of 12 characters or more keeps the rules it had, except for what is certainly none.
-_NO_LONG_KEY = rf"{_DATE}|{_ACCOUNT}|{_ADDRESS}|{_PATH}|{_ELSEWHERE}|{_LONG_CALL}"
+_NO_LONG_KEY = rf"{_DATE}|{_ADDRESS}|{_PATH}|{_ELSEWHERE}|{_LONG_CALL}"
 _NO_KEY = (rf"{_PLACEHOLDER}|{_CALL}|{_NO_LONG_KEY}|{_COUNT}|{_WORDS}|[$&][a-zıİ_][a-z0-9ıİ_]{{0,60}}{_STOP}|%[a-zıİ_][a-z0-9ıİ_]{{0,60}}%{_STOP}"
            rf"|![a-zıİ_]{{2,30}}(?:\s|$)|[a-zıİ_.]{{1,40}}\)[.,;:)]|[a-z0-9ıİ_.~%+\-]{{0,7}}&[a-zıİ_]{{2,30}}=")
 # In an address and in a list a plain value ends before the next name.
@@ -82,10 +86,17 @@ _NO_PASSWORD = (r"https?://|(?:[$&]|\*(?![^\s*]{1,80}\*))[a-zıİ_]{1,60}(?=[;,.
                 rf"|\*{{0,3}}(?:{_PLACEHOLDER}|{_CALL})")
 # Ab(cd: a bracket between two letters counts like a symbol.
 _BRACKET = r"(?<=[a-zıİ])[(){}<>\[\]]{1,3}[a-zıİ]"
-# Letters and signs that prove nothing are passed in one step: this is what keeps a long row of names fast.
+# Letters and signs that prove nothing are passed in one step: this is what keeps a long row of names fast. Where three more
+# names of the rule follow soon, as in "pwd=pwd=pwd=pwd=", each would read thousands of characters. There only a few steps count.
 _PLAIN = r"[^\s\x60'\"\\0-9!@#$%^&*+~?(){}<>\[\],;]"
-_A_PASSWORD = (rf"(?=(?:{_PLAIN}{{1,200}}(?!{_PLAIN})|(?!{_PLAIN}){_CHAR}){{0,40}}?(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|{_CHAR})|{_BRACKET}))"
-               rf"({_CHAR}{{6,}}|[^\s\x60'\"]{{6,}})")
+_PASSWORD_ROW = r"(?:\S{0,100}?(?:pass(?:word|wd|phrase)?|pwd|parola|[şs][iıİ]fre)[a-zçğıİöşü]{0,3}[\x60*'\"]{0,9}[=:]){3}"
+_KEY_ROW = r"(?:\S{0,100}?(?:key|secret|token|anahtar)[\x60*'\"]{0,9}[=:]){3}"
+_SHOWS = rf"(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|{_CHAR})|{_BRACKET})"
+_STEP = rf"(?:{_PLAIN}{{1,200}}(?!{_PLAIN})|(?!{_PLAIN}){_CHAR})"
+_A_PASSWORD = rf"(?=(?:{_PLAIN}{{1,60}}(?!{_PLAIN})|(?!{_PLAIN}){_CHAR}){{0,16}}?{_SHOWS}|(?!{_PASSWORD_ROW}){_STEP}{{0,40}}?{_SHOWS})({_CHAR}{{6,}}|[^\s\x60'\"]{{6,}})"
+_KEY_SHOWS = rf"(?:[0-9]|[!@#$%^&*+~?][a-z0-9ıİ]|{_BRACKET})"
+_KEY_STEP = rf"(?:{_PLAIN}{{1,60}}(?!{_PLAIN})|(?!{_PLAIN}){_KEY_CHAR})"
+_KEY_PROOF = rf"\*{{0,3}}(?!\*)(?:{_KEY_STEP}{{0,16}}?{_KEY_SHOWS}|(?!{_KEY_ROW}){_KEY_STEP}{{0,40}}?{_KEY_SHOWS})"
 # In a sentence no colon tells where the password begins, so it has to look like one: with a symbol (Kedi2024!x), with
 # digits between letters (a7bc9d), as a word and a longer number (kedi2024), as eight or more letters and digits, as three
 # groups of six (what a password manager suggests), or as letters and digits at the end.
@@ -116,9 +127,11 @@ _SIGN = r"[A-Za-z0-9+/=]"
 _FIRST_ROW = (rf"(?:(?:MII(?![BC]IjANBgkq)[A-P]|MI[E-H]{_SIGN}(?:Ag|M[A-P])|M[A-H]{_SIGN}CAQ|b3BlbnNz)[A-Za-z0-9+/=\\%]{{4,}}|DEK-Info: ?[A-Z0-9\-]{{3,20}},[0-9A-Fa-f]{{4,}}"
               rf"|(?:l[Q-Za-f]{_SIGN}{{2}}B[A-P]|xc{_SIGN}{{2}}B[A-P]|(?:l[FHI]|x[U-X]){_SIGN}E[Q-Zab])(?:(?<![A-Za-z0-9+/]{{7}})|(?<=\\[nr][A-Za-z0-9+/]{{6}})|(?={_SIGN}{{0,50}}[0-9+/]))[A-Za-z0-9+/=\\%]{{6,}})")
 # What is no row of a key: a path (a part in small letters before a slash), a name in code (KeyReaderV2Test), an address on a
-# chain, a part of a host name, the hash of a package or a host, and a public key.
+# chain, a part of a host name, the hash of a package or a host, and a public key. In a name each row of digits is read
+# in one way only: in parts of one to four, the time doubled with every digit.
 _A_PATH = rf"(?:{_SIGN}{{0,60}}?/)?[a-z]{{3,}}/"
-_A_NAME = rf"(?:[A-Z]{{0,8}}[a-z]{{2,}}|[A-Z]{{1,3}}[0-9]{{1,4}})(?:[A-Z]{{1,8}}[a-z]{{2,}}|[A-Z]{{1,3}}[0-9]{{1,4}}|[0-9]{{1,4}})+(?!{_SIGN})"
+_A_NAME = (rf"(?:[A-Z]{{1,3}}[0-9]{{2,}}|(?:[A-Z]{{0,8}}[a-z]{{2,}}|[A-Z]{{1,3}}[0-9]+(?![0-9]))"
+           rf"(?:[A-Z]{{1,8}}[a-z]{{2,}}|[A-Z]{{1,3}}[0-9]+(?![0-9])|[0-9]+(?![0-9]))+)(?!{_SIGN})")
 _NO_NAME = rf"(?<!{_SIGN})(?<!\.)(?<!sha[0-9]{{3}}-)(?<!SHA256:)(?<!sha256=\")(?<!h1:)(?!0x|AAAA[A-Z][23]|MII[BC]IjANBg|MFkwEwYH|MHYwEAYH|MCowBQYD|{_A_PATH}|{_A_NAME})"
 # A row of a key that begins in another way: letters of both cases and digits all over. A shorter one counts near the header.
 _LONG_ROW = (rf"{_NO_NAME}(?={_SIGN}{{60}}|(?={_SIGN}{{40}}){_SIGN}{{0,60}}[+/=])(?={_SIGN}{{0,60}}[A-Z])(?={_SIGN}{{0,60}}[a-z])"
@@ -213,8 +226,8 @@ _PATTERNS = [
         rf"(\b[Cc]url\b(?:(?![Cc]url|(?:&&|[|;])\s)(?:[^\n\\]|\\\n?)){{0,400}}?\s(?:-[A-Za-z]{{0,5}}u|--user)[\s=]{{0,3}}\\{{0,3}}['\"]?(?![0-9]{{1,6}}:[0-9]{{1,6}}{_STOP})[^\s:'\"\\]{{0,80}}:)"
         rf"(?!\$[A-Za-z_({{]|<[^<>\n]{{1,80}}>|\[REDACTED:)({_KEY_CHAR}+)"
     )),
-    # JWT (three base64url segments)
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")),
+    # JWT (three base64url segments). Inside of a row a start ends before the next one, or "eyJ-eyJ-eyJ-" is read again and again.
+    ("jwt", re.compile(r"(?:(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+|\beyJ(?=[A-Za-z0-9_\-])[A-Za-z0-9_]*(?:-(?!eyJ)[A-Za-z0-9_]*)*)\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")),
     # Google API keys (AIza…)
     ("google_api", re.compile(r"\bAIza[A-Za-z0-9_\-]{35}\b")),
     # Stripe secret / restricted keys (sk_live_/sk_test_/rk_live_/rk_test_)
@@ -257,14 +270,14 @@ _PATTERNS = [
     )),
     # client_secret, SECRET_KEY, ACCESS_TOKEN: names that end like this. The value has a letter, and a digit or a symbol inside.
     ("generic", re.compile(
-        rf"(?i)((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|secret|token|g[iıİ]zl[iıİ][_\- ]?anahtar)(?!{_QUOTE}{{0,2}}\s{{0,3}}(?:::|=>)|[\x60*'\"]{{0,9}}\s{{0,40}}:{_ALIAS}){_IS})"
-        rf"(?!\*{{0,3}}(?:{_NO_KEY}))(?={_KEY_CHAR}{{0,200}}?[a-zıİ])(?=\*{{0,3}}(?!\*)(?:{_PLAIN}{{1,60}}(?!{_PLAIN})|(?!{_PLAIN}){_KEY_CHAR}){{0,40}}?(?:[0-9]|[!@#$%^&*+~?][a-z0-9ıİ]|{_BRACKET}))"
+        rf"(?i)((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|secret|{_TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)(?!{_QUOTE}{{0,2}}\s{{0,3}}(?:::|=>)|[\x60*'\"]{{0,9}}\s{{0,40}}:{_ALIAS}){_IS})"
+        rf"(?!\*{{0,3}}(?:{_NO_KEY}))(?={_KEY_CHAR}{{0,200}}?[a-zıİ])(?={_KEY_PROOF})"
         rf"([a-z0-9ıİ_\-.~%+/=]{{8,200}}(?={_NEXT_NAME})|{_KEY_CHAR}{{8,}})"
     )),
     # DB_PASSWORD, XAI_API_KEY, api-key-prod: keywords inside of a longer name. The value has letters
     # and digits, unlike a word or a count. A name that says something about the key (api_key_path) keeps its value.
     ("generic", re.compile(
-        r"(?i)((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|token)"
+        rf"(?i)((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|{_TOKEN})"
         r"(?![a-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url|endpo[iıİ]nt|name|env|ref|type|model|vers[iıİ]on|at|exp[iıİ]res|exp[iıİ]ry)[\x60*'\"]*\s*[=:])(?:[_\-][a-z0-9ıİ_\-]{1,30})?"
         rf"[\x60*'\"]{{0,9}}\s{{0,40}}[=:](?!{_ALIAS}){_IS_LONG})(?!{_NO_LONG_KEY})(?=[a-zıİ_\-+=/.]{{0,200}}[0-9])(?=[0-9_\-+=/.]{{0,200}}[a-zıİ])(?=[a-z0-9ıİ_\-+=/.]{{12}})"
         rf"([a-z0-9ıİ_\-.~%+/=]{{12,200}}(?={_NEXT_NAME}|\){{1,3}}(?:[\s.,;:]|$))|{_KEY_CHAR}{{12,}})"
@@ -273,7 +286,7 @@ _PATTERNS = [
     # Bilingual (EN + TR) credential keywords per the B12 language rule.
     # Limit length so we don't redact short config keys without secret payload.
     ("generic", re.compile(
-        rf"(?i)((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|token|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!{_ALIAS}|{_IS_LONG}(?:{_NO_LONG_KEY}))"
+        rf"(?i)((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|{_A_TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!{_ALIAS}|{_IS_LONG}(?:{_NO_LONG_KEY}))"
         rf"|(?:password|passwd|parola|[şs][iıİ]fre)[\x60*'\"]*\s*[=:](?!{_IS_LONG}{_LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9ıİ_\-+=/.]{{12}})"
         rf"([a-z0-9ıİ_\-.~%+/=]{{12,200}}(?={_NEXT_NAME}|\){{1,3}}(?:[\s.,;:]|$))|{_KEY_CHAR}{{12,}})"
     )),
@@ -354,7 +367,7 @@ def scrub_all(value, names=()):
     """The same value with every text in it scrubbed, however deep it lies in lists and dicts. The names of the fields around
     it count too: {"password": "..."}, {"passwords": {"prod": "..."}}."""
     if isinstance(value, str):
-        for name in names:
+        for name in dict.fromkeys(name[-200:] for name in names):   # what stands further ahead in a name says nothing about the value
             named = scrub(f"{name}: {value}")
             value = named[len(name) + 2:] if named.startswith(f"{name}: ") else value
         return scrub(value)

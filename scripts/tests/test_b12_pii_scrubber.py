@@ -3,7 +3,9 @@
 Run via:  python3 -m pytest scripts/tests/test_b12_pii_scrubber.py -v
 """
 import base64
+import hashlib
 import os
+import signal
 import sys
 import time
 
@@ -216,6 +218,36 @@ def test_the_length_of_a_text_does_not_matter(between):
     assert time.monotonic() - start < 20
 
 
+@pytest.fixture
+def at_most_five_seconds():
+    """A rule that is kept busy would never come back."""
+    def stop(*_):
+        raise AssertionError("still busy")
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(5)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, before)
+
+
+SUMS = {kind: [hashlib.new(kind, f"zebra {n}".encode()).hexdigest().upper() for n in range(400)] for kind in ("sha256", "sha1")}
+
+
+@pytest.mark.parametrize("tokens", [["Zebra" + "7" * 40 + "x"], ["AB" + "1234567890" * 4 + "cd"], SUMS["sha256"], SUMS["sha1"], ["ZB" + "0" * 40 + "zb"], ["ZebraBackup202612280120001234567894711Z.tar"],
+                                    ["Zebra" + "7" * 2000 + "x"]],
+                         ids=["digits in a word", "digits between letters", "SHA-256", "SHA-1", "zeros", "time stamp", "2,000 digits"])
+def test_a_token_with_many_digits_does_not_keep_the_scrubber_busy(tokens, at_most_five_seconds):
+    """Behind the header a row of digits could be cut into parts in very many ways, and each was tried."""
+    for token in tokens:
+        for text in (f"{HEADER}\n{token}", f"The file begins with {HEADER}, and the check gave {token} for it.", f"{HEADER}\n{ROWS[0]}\n{token}\n", f"- We refuse {HEADER}.\n- The name is {token}."):
+            assert HIDDEN in scrub(text)
+
+
+def test_a_name_in_capitals_with_a_number_stays():
+    for line in ("B12", "PR281", "ZB7000 and more", "KeyReaderV2Test"):
+        assert scrub(f"The reader wants {HEADER}\n{line}\nThen on.") == f"The reader wants {HIDDEN}\n{line}\nThen on."
+
+
 @pytest.mark.parametrize("size, gap", [(4, " "), (5, "-"), (8, " "), (6, " | ")])
 def test_a_key_in_groups_is_covered(size, gap):
     whole = "".join(ROWS)
@@ -239,6 +271,26 @@ def test_the_address_of_a_contract_is_no_key(form):
         assert ACCOUNT not in scrub(f"Token: {value}")
     for value in (ACCOUNT[:-1], ACCOUNT + "f", "0x" + "a1B2c3D4" * 8, ACCOUNT[2:], ACCOUNT + "-" + "z7" * 8, ACCOUNT + "." + "z7" * 8):
         assert value not in scrub(form.format(value)) and value[-12:] not in scrub(form.format(value))
+
+
+@pytest.mark.parametrize("name", ["Secret", "client_secret", "API key", "api-key", "apiKey", "private_key", "Private key", "ZEBRA_SECRET_KEY", "secret_token", "ZEBRA_SECRET_ACCESS_TOKEN", "clientSecretToken", "token_secret",
+                                  "The secret token", "privateKeyToken", "gizli anahtar", "Private Key Token", "Secret access token", "secret.token", "API key for the token"])
+def test_an_address_after_the_name_of_a_secret_is_covered(name):
+    """No public address stands there, but the first 40 characters of a wallet key that was wrapped can."""
+    rest = "a1B2c3D4" * 3
+    for form in ("{}: {}", "{}={}", "**{}:** `{}`", '"{}": "{}"', "{}: [{}](https://example.org/a)", "> 1 | {}: {}\n> 2 | " + rest, "{}: {}\\n" + rest):
+        assert ACCOUNT not in scrub(form.format(name, ACCOUNT)), form
+
+
+@pytest.mark.parametrize("name", ["Token", "The token", "ZEBRA_TOKEN", "token_address", "Token contract", "contract", "address", "No secret, but the token", "privateSaleToken"])
+def test_an_address_after_the_name_of_a_token_stays(name):
+    for form in ("{}: {}", "{}: `{}`, on two chains", '"{}": "{}"'):
+        assert scrub(form.format(name, ACCOUNT)) == form.format(name, ACCOUNT)
+
+
+@pytest.mark.parametrize("line", ["secret_token=settings.webhook_secret", "private_token=self.private_token", "reader.open(url, secret_token=config.reader_secret)", "secret_token: configuration", "apiKeyToken: authentication", "client_secret=settings.client_secret"])
+def test_a_line_of_code_with_such_a_name_stays(line):
+    assert scrub(line) == line
 
 
 @pytest.mark.parametrize("name", ["Token", "Secret", "API key", "private_key", "client_secret", "gizli anahtar"])

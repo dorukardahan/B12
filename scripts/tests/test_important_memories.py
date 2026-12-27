@@ -4,6 +4,7 @@ The weekly job is told in tests/hooks/test_fading.py. Here it is about the ways 
 """
 from __future__ import annotations
 
+import signal
 import sys
 import time
 from pathlib import Path
@@ -43,6 +44,20 @@ def test_a_faded_memory_can_be_brought_back(store):  # noqa: F811
         db.execute(fade)
     store.add(PLAIN, importance_score=1.5)   # said "Stored memory", and nobody found it
     assert store.rows(faded, time.time() - 60) == [(0,)] and _marked(store) == [PLAIN]
+
+
+def test_a_memory_with_many_digits_is_stored_at_once(store):  # noqa: F811
+    """The scrubber runs in the server that all open sessions share, and it never came back."""
+    def stop(*_):
+        raise AssertionError("still busy")
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(10)
+    try:
+        store.call("memory_store", "The file begins with -----BEGIN " + "PRIVATE KEY-----, and its sum is " + "ZB" + "7012345689" * 5 + "zebra.", {"tags": ["proj:demo"], "type": "learning"})
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+    assert len(store.live()) == 1
 
 
 FADED, LATER = "2026-01-01T03:00:00+00:00", "2099-01-01T03:00:00+00:00"

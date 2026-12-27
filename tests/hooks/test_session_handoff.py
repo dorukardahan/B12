@@ -153,6 +153,16 @@ def test_a_sentence_about_a_key_file_costs_the_summary_nothing(hooks_dir, hook_e
     assert f"The reader looks for {hidden} now." in handoff and "publish the reader before Friday" in handoff and "**Question to the user**: Shall I publish it today?" in handoff
 
 
+def test_a_token_with_many_digits_does_not_stop_the_end_of_a_session(hooks_dir, hook_env, tmp_path):
+    """The scrubber never came back, the hook was stopped after 25 seconds, and no note of the session was written."""
+    header, token = "-----BEGIN " + "PRIVATE KEY-----", "ZebraBackup" + "20261228012000123456" * 2 + "Z"
+    start = time.monotonic()
+    handoff, summary = _end(hooks_dir, hook_env, tmp_path, user(f"What does the reader do after {header} in {token}?", **HUMAN), reply(f"We decided to refuse a file with {header} as its only line, because {token} was cut off."))
+    assert time.monotonic() - start < 20 and "We decided to refuse a file" in summary and "We decided to refuse a file" in handoff
+    notes = Path(hook_env["B12_DATA_DIR"]) / "memory-summaries"
+    assert sorted(f.name for f in notes.iterdir()) == ["demo-exec.md", "demo-handoff.md", "demo-history.md", "demo-latest.md", "global-exec.md", "global-latest.md"]
+
+
 def test_an_answer_nobody_acted_on_is_shown(hooks_dir, hook_env, tmp_path):
     handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser again.", **HUMAN), reply("It works. Shall I publish it?"), user("Yes", **HUMAN))[0]
     assert handoff == ("**Asked last**:\n  - Test the parser again.\n  - Yes (no reply yet)\n**Last reply** (its opening): It works.\n"

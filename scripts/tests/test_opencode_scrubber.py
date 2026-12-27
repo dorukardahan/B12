@@ -1,6 +1,7 @@
 """The scrubber of the OpenCode plugin hides what b12_pii_scrubber.py hides: the same invented examples run through both."""
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import shutil
@@ -15,6 +16,20 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from b12_pii_scrubber import scrub  # noqa: E402
+
+
+
+@pytest.fixture(autouse=True)
+def _comes_to_an_end():
+    """A rule that is kept busy would never come back."""
+    def stop(*_):
+        raise AssertionError("still busy")
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(120)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, before)
+
 
 Z = "z" * 60
 TOKENS = ["sk-ant-" + Z, "sk-proj-" + Z, "ghp_" + Z, "github_pat_" + Z, "xoxb-" + "1" * 10 + "-" + "2" * 10 + "-" + Z, "sk-" + Z, "AKIA" + "Z" * 16,
@@ -69,7 +84,10 @@ SECRETS += [(f"{HEADER}\n{ROWS[0]}" + "".join(between + row for row in ROWS[:3] 
 SENTENCES = [f"{HEADER}{behind}" for behind in (" is the first line.", "\nThis file was empty.", " satırı yok.\n\n## Dosyalar\n- a2.py", '", "a": "b c"}', "\n\nReader\n\nIt stops there.", " is missing.\n- The contract 0x" + "a1B2c3D4e5" * 4 + " is live.\n- See https://example.org/Zebra/Reader2/commit/" + "0a1b2c3d4e" * 4, "\\nIt was empty.\\n## Files\\n- a2.py")]
 ADDRESS = "0x" + "a1B2c3D4e5" * 4
 SECRETS += [(f"{name}: {value}", value) for name in ("Token", "Secret", "API key", "private_key") for value in (ADDRESS[:-1] + "zebra", ADDRESS + "f7f7", "0x" + "0a" * 32)]
-PLAIN = [*(form.format(ADDRESS) for form in ("Token: {}", "token={}", "**Token:** `{}`", '{{"token": "{}", "n": 1}}', "Token: [{}](https://example.org/a)", "https://example.org/?token={}&chain=1", "Secret: {}.")), "secret: *default_secret", "API_KEY: *key2, next: 1",
+SECRETS += [(form.format(name, ADDRESS), ADDRESS) for name in ("Secret", "client_secret", "API key", "private_key", "secret_token", "SECRET_ACCESS_TOKEN", "token_secret") for form in ("{}: {}", "{}={}", "{}: [{}](https://example.org/a)", "> 1 | {}: {}\n> 2 | zebra")]
+MANY_DIGITS = ["Zebra" + "7" * 40 + "x", *(hashlib.sha256(f"zebra {n}".encode()).hexdigest().upper() for n in range(40)), "ZB" + "0" * 40 + "zb", "ZebraBackup202612280120001234567894711Z.tar"]
+SENTENCES += [f"{HEADER}\n{token}\n{HEADER}\n{ROWS[0]}\n{token}\n{ROWS[1]}" for token in MANY_DIGITS]
+PLAIN = [*(form.format(ADDRESS) for form in ("Token: {}", "token={}", "**Token:** `{}`", '{{"token": "{}", "n": 1}}', "Token: [{}](https://example.org/a)", "https://example.org/?token={}&chain=1", "ZEBRA_TOKEN={}", "token_address: {}")), "secret_token=settings.webhook_secret", "private_token=self.private_token", "secret: *default_secret", "API_KEY: *key2, next: 1",
          "The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
          "password: required", "password: required!", "password=$DB_PASSWORD", "password=$DB_PASSWORD;", "password: !vault |", "password: &default_pw", "export PGPASSWORD=$PGPASS psql", "password: !secret db_password", "password: *default_pw", "Reset password: http://localhost:3000/reset?step=2",
          "token_expires_at: 2026-12-27T10:00:00Z", "API_KEY_ENV=OPENAI_API_KEY_V2", "secret_name: prod-db-credentials-v2", "token_model: some-model-4-5-20251101",
@@ -130,8 +148,8 @@ def test_no_short_text_keeps_the_rules_busy():
             scrub(made.choice(["token = ", "password: ", "DB_PASS=", "secret=f(", "token={", "pwd=a.b([", "The password is ", "curl -u a:", "seed phrase: ", HEADER, f"{HEADER}\n{ROWS[0]}\n", "token: *"])
                   + "".join(made.choice(parts) for _ in range(made.randrange(1, 7))) * made.choice([8, 60, 150]) + made.choice(["", ")", "]", "}", "!x"]))
     finally:
-        signal.alarm(0)
         signal.signal(signal.SIGALRM, before)
+        signal.alarm(120)
 
 
 def test_a_url_keeps_what_follows_the_key():

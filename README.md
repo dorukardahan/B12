@@ -611,6 +611,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.89.2 (2026-12-28)
+
+- Since v11.89.1 one kind of text could keep the scrubber busy for ever: the first line of a private key file together with a long row of digits. That is repaired, and a `0x` address after the name of a secret is covered again. Run the installer again soon, with the flags of the tools you use. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.89.1 (2026-12-28)
 
 - Small gaps of v11.89.0: a sentence about the first line of a key file no longer cuts the summary of its session, a key in italics is covered, and the address of a contract stays readable. Of two copies of a memory the one that is still in the search is kept. Run the installer again; with OpenCode, add `--opencode`. See [CHANGELOG.md](CHANGELOG.md) for details.

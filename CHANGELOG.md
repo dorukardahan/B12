@@ -2,6 +2,20 @@
 
 All notable changes to B12 are documented in this file.
 
+## [v11.89.2] — 2026-12-28
+
+One text could keep the scrubber busy for ever.
+
+### Fixed
+- The scrubber comes to an end on every text. Since v11.89.1 it ran on without end when a text held the first line of a private key file and a word with a long row of digits, such as a checksum in capitals or a file name with a time stamp. Then the end of a session wrote no notes, and the server that all open sessions share answered nobody. In the OpenCode plugin the rule was given up instead, and a key that was cut off could stay readable. (#282)
+- A name with "secret", "private key" or "API key" in it hides `0x` and 40 hex characters again. A wallet key that was wrapped at that place could be read as a whole. The public address of a contract still shows behind names such as `Token:` or `token_address`. (#282)
+- Rows of the same beginning (`pwd=pwd=pwd=...`, `eyJ-eyJ-eyJ-...`) and long field names in the metadata of a memory took the scrubber up to some seconds. Now the time only grows with the length of the text. (#282)
+
+**Update from v11.89.1 soon: run the installer again with the flags of the tools you use**, with OpenCode also `--opencode`.
+
+### Internal
+- A test writes 3,000 texts from the structure of all rules, lets each place that can repeat do so and repeats their beginnings, in Python and in the plugin. It finds the fault of v11.89.1. (#282)
+
 ## [v11.89.1] — 2026-12-28
 
 Small gaps of v11.89.0.
