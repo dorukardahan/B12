@@ -34,8 +34,8 @@ default `~/.B12/hooks`), so that OpenCode does the same as the other tools:
   5 before a compaction), the latest of equal weight go first.
 - `scripts/start_memories.py` lists the memories a session starts with: up to
   five that were stored on purpose for the project, the newest first. Only this list
-  looks at the project above a subfolder, too: what is stored there, and the memories for
-  a prompt or a file, belong to the subfolder.
+  looks at the project above a subfolder, too. What a session in the subfolder stores, and
+  the memories for a prompt or a file, belong to the subfolder.
 
 When a script fails or the store cannot be opened, the plugin goes on without that
 part and writes the reason to `memory-logs/memory-errors.log` in the B12 data

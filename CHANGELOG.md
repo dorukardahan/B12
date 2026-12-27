@@ -18,6 +18,7 @@ All notable changes to B12 are documented in this file.
 - The OpenCode plugin did not load: no memory came up in a session, nothing of it was stored, and nothing said so. Now it works in OpenCode 1, in the terminal and with `opencode run`; OpenCode 2 has another plugin interface and does not run it. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too.
 - The OpenCode plugin needs neither Bun nor a native module on your machine, writes to `memory-logs/memory-errors.log` when it cannot open the memory store, and leaves the thinking settings of Claude models alone.
 - The health check no longer calls an OpenCode plugin fine whose `package.json` names a file that is not there.
+- One very long word in a reply, such as an image written as text, no longer keeps a hook busy for a second or more.
 - Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months.
 - Codex: the log of file changes names the files again. It said `files=` for every patch.
 - Codex does not wait any more for the log entry that a hook writes after a tool call. The hook kept an output open until the entry was written.
