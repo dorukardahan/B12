@@ -199,7 +199,7 @@ captured when the host calls `memory_store`.
 | Cline | **Automatic** | Run **Developer: Reload Window** in VS Code. | Open the Cline panel → **MCP Servers**; the `B12` server must be running and list its tools. | In Cline settings → **Feature Settings**, enable hooks and confirm `TaskStart` and `UserPromptSubmit` exist under `~/Documents/Cline/Hooks/`. |
 | Continue.dev | **Automatic** | Reload the VS Code/JetBrains window that hosts Continue. | Open the Continue panel → **MCP**; `B12` must be enabled and list its tools. | `~/.continue/settings.json` or `~/.claude/settings.json` should contain the B12 lifecycle hook commands; the installer accepts either hook source. |
 | OpenCode | **Automatic** | Exit OpenCode and start a new session. | Run `/mcp`; `B12` must be connected and expose its tools. | `~/.config/opencode/opencode.json` should register `./plugins/b12`, and `python3 ~/.B12/hooks/scripts/b12_health.py` should show the plugin as loadable. After the first reply `~/.B12/memory-summaries/<project>-latest.md` holds its summary; if not, `~/.B12/memory-logs/memory-errors.log` says why. The plugin needs OpenCode 1. The first start after the installation needs network and can take a minute, because OpenCode fetches its own package for plugins. The memories for the first prompt also reach the request for the title of the session. |
-| Grok CLI | **Automatic** | Exit Grok and open a new session. | Run `grok mcp list`; `B12` must be connected. `grok inspect` should show the `B12__memory_*` tools. | `grok inspect` should also show the `b12` plugin, and `/skills` should show `b12-memory` (the plugin owns `PreCompact` and `SessionEnd`). |
+| Grok CLI | **Automatic** | Exit Grok and open a new session. | Run `grok inspect`; `B12` must stand under MCP Servers. | `grok inspect` must also show the plugin as `b12 (user, enabled)`, and `b12-memory` under Skills (the plugin owns `PreCompact` and `SessionEnd`). |
 | VS Code / Copilot | MCP-only | Run **Developer: Reload Window**. | In Copilot Chat, choose **Show MCP servers**; `B12` must be running and list its tools. | No lifecycle hook check is expected. |
 | Cursor | MCP-only | Quit Cursor and reopen the workspace. | Open **Cursor Settings → MCP**; the `B12` row must be enabled/green and list its tools. | No lifecycle hook check is expected. |
 | Kimi Code | MCP-only | Exit Kimi and start a new session. | Run `/mcp`; `B12` must be connected and expose its tools. | No lifecycle hook check is expected. |
@@ -609,7 +609,7 @@ Pick the flag matching your editor / CLI, run it once, restart the host.
 | OpenCode | `./install.sh --opencode` | `config/opencode-config-template.json` + `config/opencode-instructions-template.md` | `opencode /mcp` |
 | Zed | `./install.sh --zed` | `config/mcp-b12-template.json` | Zed Settings → Context Servers |
 | Amp | `./install.sh --amp` | `config/amp-settings-template.json` | Amp Settings → MCP |
-| Grok CLI (xAI) | `./install.sh --grok` | `config/grok-config-template.toml` + `config/grok-instructions-template.md` | `grok /mcp` |
+| Grok CLI (xAI) | `./install.sh --grok` | `config/grok-config-template.toml` + `config/grok-instructions-template.md` | `grok inspect` |
 | Continue.dev (VS Code / JetBrains) | `./install.sh --continue` | `config/continue-mcp-template.yaml` + `config/continue-instructions-template.md` | Continue panel → MCP |
 | JetBrains AI Assistant | (manual) | `config/jetbrains-ai-mcp-template.json` | JetBrains → AI Assistant → MCP |
 

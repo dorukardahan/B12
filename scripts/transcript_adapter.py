@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from session_note import reply_blocks, typed_text  # noqa: E402
+from session_note import entries, reply_blocks, typed_text  # noqa: E402
 
 
 @dataclass
@@ -113,6 +113,8 @@ def detect_format(path: str) -> str:
                 return "codex"
             if 'message' in obj:
                 return "claude"
+            if 'params' in obj:   # updates.jsonl of Grok, which entries() turns into the form of Claude Code
+                return "claude"
     except (json.JSONDecodeError, IOError, KeyError):
         pass
     return "unknown"
@@ -162,17 +164,7 @@ def _parse_claude(path: str, tail_lines: int = 0) -> tuple:
     """Parse Claude Code transcript JSONL."""
     info = SessionInfo(platform="claude")
     messages = []
-    lines = _read_lines(path, tail_lines)
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-
+    for obj in entries(_read_lines(path, tail_lines)):
         msg_type = obj.get('type', '')
 
         # Extract session metadata from any entry that has it

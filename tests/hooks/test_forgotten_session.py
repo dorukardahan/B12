@@ -319,28 +319,6 @@ def test_the_extractor_stops_too(when, home, hook_env, monkeypatch):
     assert len(asked) == (when != "before") and _sessions(home, "the shed") == ({FORGOTTEN} if when == "never" else set())
 
 
-@pytest.mark.parametrize("hook", ["b12-session-end.py", "b12-precompact.py"])
-def test_nothing_is_written_about_a_forgotten_grok_session(hook, home, hook_env):
-    scripts = Path(__file__).resolve().parents[2] / ".grok/plugins-available/b12/hooks/scripts"
-    for session, thing in ((FORGOTTEN, "shed"), (KEPT, "fence")):
-        chat = home / ".grok" / "sessions" / "%2Fw%2Fdemo" / session / "chat_history.jsonl"
-        chat.parent.mkdir(parents=True)
-        chat.write_text(json.dumps({"type": "assistant", "content": _decision(thing)}) + "\n")
-        subprocess.run([sys.executable, str(scripts / hook)], env=hook_env, check=True, capture_output=True, timeout=60, input=json.dumps({"session_id": session, "cwd": "/w/demo"}).encode())
-    assert _sessions(home) == {KEPT} and b"the shed" not in _written(home)
-
-
-def test_a_grok_session_forgotten_while_the_model_works(home, daemon, hook_env):
-    _list(home)
-    chat = home / ".grok" / "sessions" / "%2Fw%2Fdemo" / FORGOTTEN / "chat_history.jsonl"
-    chat.parent.mkdir(parents=True)
-    chat.write_text(json.dumps({"type": "assistant", "content": _decision("shed")}) + "\n")
-    daemon.append(lambda: _forget(home))
-    subprocess.run([sys.executable, str(Path(__file__).resolve().parents[2] / ".grok/plugins-available/b12/hooks/scripts/b12-session-end.py")], env=hook_env, check=True,
-                   capture_output=True, timeout=60, input=json.dumps({"session_id": FORGOTTEN, "cwd": "/w/demo"}).encode())
-    assert not daemon and not _sessions(home, "the shed")
-
-
 def _sessions(home, words="the fence"):
     path = next(home.rglob("sqlite_vec.db"))
     with sqlite3.connect(path) as db:

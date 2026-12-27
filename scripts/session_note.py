@@ -14,8 +14,9 @@ import os
 import re
 import sys
 from collections import deque
+from datetime import datetime, timezone
 
-from shared_patterns import _CLOSERS, _HEADING_RE, _LIST_ITEM_RE, _NOT_PROSE_RE, _OPENERS, _is_whole, _sentences
+from shared_patterns import _CLOSERS, _HEADING_RE, _LIST_ITEM_RE, _NOT_PROSE_RE, _OPENERS, _is_whole, _sentences, clip
 
 try:
     from b12_pii_scrubber import scrub as _without_secrets
@@ -100,6 +101,112 @@ def _without_summaries(entries: list) -> list:
     return kept
 
 
+_GROK_FILE_TOOLS = {'write': 'Write', 'search_replace': 'Edit', 'hashline_edit': 'Edit'}
+
+
+class _FromGrok:
+    """The lines of Grok's updates.jsonl in the form of Claude Code.
+
+    A reply comes in pieces. Lines about hooks, usage or a tool that is done can stand between them, so a reply ends
+    where somebody else speaks, a tool is called or the turn is over. The entries come at the end of the file:
+    what stands in it can be taken back later.
+    """
+
+    def __init__(self):
+        self.entries, self.calls = [], {}
+        self.prompt, self.begins, self.typed_at = None, {}, 0   # the number of a prompt -> where its entries begin
+        self.side, self.pieces, self.stamp = '', [], None
+        self.rewound = False
+
+    def message(self, stopped=False):
+        """What was said since the last one."""
+        parts = self.pieces if self.side == 'user' else [''.join(self.pieces)]
+        if stopped and self.side == 'assistant':   # in the middle of a sentence, which says nothing then
+            parts = [clip(parts[0] + '  ', len(parts[0]) + 1)]
+        if any(part.strip() for part in parts):
+            self.entries.append({'type': self.side, 'timestamp': self.stamp,
+                                 'message': {'content': [{'type': 'text', 'text': part} for part in parts]}})
+        self.side, self.pieces = '', []
+
+    def take_back(self, number):
+        """The prompts from this number on, with all that came after them."""
+        places = [self.begins.pop(n) for n in list(self.begins) if n >= number]
+        del self.entries[min(places, default=len(self.entries)):]
+
+    def add(self, update, seconds):
+        kind, mark = update['sessionUpdate'], update.get('_meta') or {}
+        side = {'user_message_chunk': 'user', 'agent_message_chunk': 'assistant'}.get(kind, '')
+        prompt = mark.get('promptIndex') if side == 'user' else None
+        if prompt in self.begins and seconds > self.typed_at + 1:
+            # The parts of a prompt come together. A later one with the same number was typed anew: Grok takes a
+            # prompt back that is stopped before anything was answered, and writes no line about it.
+            self.side, self.pieces = '', []
+            self.take_back(prompt)
+        if (side and side != self.side or prompt not in (None, self.prompt)
+                or kind in ('agent_thought_chunk', 'tool_call', 'turn_completed', 'rewind_marker')):
+            self.message(stopped=update.get('stop_reason') == 'cancelled')
+        if side:
+            self.side = side
+            if prompt is not None:
+                self.prompt, self.typed_at = prompt, seconds
+                self.begins.setdefault(prompt, len(self.entries))
+            said = update['content']
+            # Grok writes prompts of its own ("a command has printed something"), and commands typed behind a "!"
+            if not mark.get('syntheticPrompt') and 'bash_command' not in (said.get('_meta') or {}):
+                if not self.pieces:
+                    self.stamp = datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+                self.pieces.append(said.get('text') or '')
+        elif kind == 'tool_call':
+            self.tool(update, mark.get('x.ai/tool') or {}, datetime.fromtimestamp(seconds, timezone.utc).isoformat())
+        elif kind == 'tool_call_update' and update.get('status') == 'failed' and update.get('toolCallId') in self.calls:
+            self.calls[update['toolCallId']].clear()   # refused, or it did not work
+        elif kind == 'plan':
+            self.entries.append({'type': 'plan', 'timestamp': self.stamp, 'plan': update['entries']})
+        elif kind == 'rewind_marker':
+            self.take_back(update['target_prompt_index'])
+            self.prompt, self.rewound = None, True
+
+    def tool(self, update, mark, stamp):
+        name, given = mark.get('name') or update['title'], update.get('rawInput') or {}
+        if name == 'use_tool':   # a tool of an MCP server: "B12__memory_store"
+            name, given = f"mcp__{given['tool_name']}", given.get('tool_input') or {}
+        path = given.get('file_path')
+        blocks = [{'type': 'tool_use', 'name': _GROK_FILE_TOOLS.get(name, name), 'input': {'file_path': path} if path else {}}]
+        self.calls[update.get('toolCallId')] = blocks
+        self.entries.append({'type': 'assistant', 'timestamp': stamp, 'message': {'content': blocks}})
+
+    def result(self):
+        self.message(stopped=True)   # what is left at the end belongs to a turn that did not end
+        plan = next((e for e in reversed(self.entries) if e['type'] == 'plan'), None)
+        for n, task in enumerate(plan['plan'] if plan else []):
+            yield {'type': 'user', 'timestamp': plan['timestamp'], 'toolUseResult': {'task': {
+                'id': str(n), 'subject': task.get('content'), 'status': task.get('status')}}}
+        yield from (e for e in self.entries if e['type'] != 'plan')
+        if self.rewound and not self.entries:   # unlike a session in which nobody said anything
+            yield {'type': 'all-taken-back'}
+
+
+def entries(lines):
+    """The entries of a transcript, those of Grok in the form of Claude Code. A damaged line costs only itself."""
+    grok = _FromGrok()
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        update = entry['params'].get('update') if isinstance(entry.get('params'), dict) else None
+        if not isinstance(update, dict) or 'sessionUpdate' not in update:
+            yield entry
+            continue
+        try:
+            grok.add(update, entry.get('timestamp'))
+        except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError):
+            continue
+    yield from grok.result()
+
+
 def read_transcript(path: str, window: int = 3000):
     """The entries of a transcript in their order, as (entry, recent).
 
@@ -122,7 +229,7 @@ def read_transcript(path: str, window: int = 3000):
                 line = last.popleft()
                 if b'"tool_result"' not in line and (b'"user"' in line or b'"queued_command"' in line):
                     yield from ((entry, False) for entry in parsed(line))
-    yield from ((entry, True) for entry in _without_summaries([entry for line in last for entry in parsed(line)]))
+    yield from ((entry, True) for entry in _without_summaries(list(entries(last))))
 
 
 # What the host puts in front of the typed text, or writes in its place

@@ -4,7 +4,7 @@ description: >
   B12 cross-session memory for Grok. Use when a task needs a fact from an earlier session that is absent from the visible conversation and project files, when something is settled that a later session will need, or when the user asks to remember, correct, or forget something. Not for current-chat recall, routine work, or session start and end.
 short-description: Persistent memory via B12 (MCP + embeddings + Ebbinghaus decay + consolidation)
 when-to-use: "a fact from an earlier session is missing, a decision, correction or lasting fact is settled, the user asks to remember, correct or forget"
-allowed-tools: "B12__memory_search, B12__memory_store, B12__memory_update, B12__memory_delete, B12__memory_forget, B12__memory_session_context, B12__memory_surface, B12__memory_consolidate, B12__memory_refine, B12__memory_quality, B12__memory_dashboard, B12__memory_export, B12__memory_import, task"
+allowed-tools: "B12__memory_search, B12__memory_store, B12__memory_update, B12__memory_delete, B12__memory_forget, B12__memory_session_context, B12__memory_surface, B12__memory_consolidate, B12__memory_refine, B12__memory_quality, B12__memory_dashboard, B12__memory_export, B12__memory_import, spawn_subagent"
 ---
 
 # B12 Memory for Grok
@@ -48,5 +48,5 @@ To correct a text, find the old memory, soft-delete it, then store the corrected
 ## Grok Specifics
 
 - Tool names are namespaced: `B12__memory_search`, `B12__memory_store` and so on.
-- For a large audit of the memory, start a worker with the `task` tool (`fork_context: true`) instead of reading everything yourself.
-- `grok inspect` shows the loaded MCP server, skills and hooks; `grok mcp list` shows whether B12 is connected.
+- For a large audit of the memory, start a subagent (`spawn_subagent`) instead of reading everything yourself.
+- `grok inspect` shows the loaded MCP server, skills and plugins.

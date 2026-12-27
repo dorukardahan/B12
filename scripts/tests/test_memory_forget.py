@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ import b12_cli  # noqa: E402
 import b12_gc  # noqa: E402
 import codex_session_end  # noqa: E402
 import export_import  # noqa: E402
+from shared_patterns import notes_lock  # noqa: E402
 from write_time_merge import merge_or_insert, upsert_session_summary  # noqa: E402
 
 server = pytest.importorskip("b12_mcp_server")
@@ -306,11 +308,11 @@ def test_every_kind_of_file_that_is_named_after_a_session_is_known():
     root = Path(server.__file__).resolve().parents[1]
     sources = [*(root / "hooks").glob("*.sh"), *(root / "scripts").glob("*.py"), *(root / "plugins" / "opencode" / "src").rglob("*.ts")]
     names = {name for path in sources for name in re.findall(
-        r"""([.\w-]+-)[$]?\{(?:SESSION_ID(?:12)?(?::0:12)?|SID|sid|sessionId|_sid12\(session_id\))\}([.\w]*)""", path.read_text(encoding="utf-8"))}
+        r"""([.\w-]+-(?:[$][$]-)?)[$]?\{(?:SESSION_ID(?:12)?(?::0:12)?|SID|sid|sessionId|_sid12\(session_id\))\}([.\w]*)""", path.read_text(encoding="utf-8"))}
     assert len(names) > 12
     for before, after in names:
         for session in (SESSION, "ses_1.b:c-2", f"my-{SESSION}"):
-            match = server._FILE_OF_A_SESSION.fullmatch(f"{before}{session}{after}")
+            match = server._FILE_OF_A_SESSION.fullmatch(f"{before.replace('$$', '4711')}{session}{after}")   # $$: the number of a process
             assert match and match[1] == session, before
 
 
@@ -742,3 +744,23 @@ def test_a_nightly_run_with_an_old_copy(hidden, step, store, monkeypatch):
     assert store.live() == [texts[1 - hidden]]
     store.call("memory_forget", digests[hidden], mode="restore")
     assert store.live() == texts
+
+
+def test_a_session_that_ends_now_does_not_write_the_notes_back(store):
+    """The hook holds the lock while it writes. The notes go when it is done, so what it writes goes too."""
+    late = store.notes / "shop-latest.md"
+    with notes_lock(store.notes.parent):
+        forget = threading.Thread(target=server._drop_notes_of, args=([SESSION],))
+        forget.start()
+        time.sleep(0.3)
+        late.write_text(f"- **Session**: {SESSION}\n")
+    forget.join(timeout=20)
+    assert not late.exists()
+
+
+def test_a_data_folder_that_begins_with_a_tilde_is_the_one_in_the_home_folder(tmp_path):
+    """Grok hands the environment of a server on as it stands in its config. The notes to forget were looked for in a folder "~"."""
+    code = "import b12_mcp_server, os; print(os.environ['B12_DATA_DIR'])"
+    env = {**{k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}, "HOME": str(tmp_path), "B12_DATA_DIR": "~/.B12", "PYTHONPATH": str(Path(server.__file__).parent)}
+    r = subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == f"{tmp_path}/.B12", r.stderr[-500:]

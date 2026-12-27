@@ -1,6 +1,4 @@
-<!-- B12-MEMORY-START -->
-
-# B12 Persistent Memory (Grok)
+## B12 Memory System
 
 The B12 plugin captures the session summary. Use the MCP tools (`B12__memory_search`, `B12__memory_store` and so on) only for targeted cross-session recall or explicit memory management.
 
@@ -9,5 +7,3 @@ The B12 plugin captures the session summary. Use the MCP tools (`B12__memory_sea
 - Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
 - Do not call `memory_session_context` at startup. Do not manually store a session summary at the end.
 - The `b12-memory` skill covers tool selection when these conditions are met.
-
-<!-- B12-MEMORY-END -->

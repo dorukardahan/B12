@@ -15,7 +15,9 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from functools import lru_cache
+from pathlib import Path
 
 
 _UNUSABLE_SESSION_IDS = frozenset(
@@ -50,6 +52,53 @@ def is_usable_identity_dimension(value: object) -> bool:
         and value == value.strip()
         and value.casefold() not in _UNUSABLE_IDENTITY_DIMENSIONS
     )
+
+
+def notes_lock(data_dir, seconds=5):
+    """Holds the notes of all projects for the caller, until the file that comes back is closed.
+
+    Without the lock after `seconds`, or where the folder or the system knows none: a note that
+    two sessions write in the same moment is better than none."""
+    os.makedirs(data_dir, exist_ok=True)
+    lock = open(os.path.join(data_dir, ".notes.lock"), "w")
+    try:
+        import fcntl
+    except ImportError:
+        return lock
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() < end:
+                time.sleep(0.02)
+                continue
+        except OSError:
+            pass
+        return lock
+
+
+def drop_notes(data_dir, names):
+    """Removes the notes of a session, with which the next one of its project would start. `names`: its id, also cut short."""
+    is_of_it = re.compile(r"(?m)^(?:- \*\*Session\*\*|Project: .*\| Session): (?:%s)(?!\S)" % "|".join(map(re.escape, names))).search
+    summaries = Path(data_dir) / "memory-summaries"
+    with notes_lock(data_dir):   # no session that ends now writes them back
+        for latest in summaries.glob("*-latest.md"):
+            if is_of_it(latest.read_text(encoding="utf-8", errors="replace")):   # the other two are of the same moment, and do not name the session
+                for part in ("latest", "handoff", "exec"):
+                    latest.with_name(latest.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
+        for history in summaries.glob("*-history.md"):
+            text = history.read_text(encoding="utf-8", errors="replace")
+            end = "<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text else "---"
+            entries = []
+            for part in text.split(end):
+                if entries and "- **Session**: " not in part:   # in the old form "---" can also stand in a summary
+                    entries[-1] += end + part
+                else:
+                    entries.append(part)
+            others = [entry.strip() for entry in entries if not is_of_it(entry)]
+            if len(others) < len(entries):
+                history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
 
 
 # Returned when macOS reports that a live process's binary no longer exists.
@@ -508,10 +557,13 @@ _NEXT_STEP_RE = re.compile(
     re.IGNORECASE)
 
 
+_CUT_RE = re.compile(r'(?<=[.!?…])([%s]*)\s|()\n(?=\s*\n|\s*[-*•] )' % re.escape(_CLOSERS))
+
+
 def clip(text, limit):
     """The first `limit` characters, cut back to the end of a sentence, paragraph or list item."""
-    ends = [m.start() for m in re.finditer(r'(?<=[.!?…])\s|\n(?=\s*\n|\s*[-*•] )', text[:limit])
-            if not _runs_on(text[max(0, m.start() - 16):m.start()], text[m.end():m.end() + 12])]
+    ends = [end for m in _CUT_RE.finditer(text[:limit]) for end in [m.end(m.lastindex)]
+            if not _runs_on(text[max(0, end - 16):end], text[m.end():m.end() + 12])]
     return text if len(text) <= limit else text[:ends[-1] if ends else 0]
 
 
@@ -676,33 +728,6 @@ def leading_sentences(text, max_len=300):
             break
         out = f'{out} {sentence}'.strip()
     return out if len(out.split()) > 3 else ''
-
-
-def _extract(pattern, text, min_words=4):
-    """Statements for the lightweight platform hooks; none from a recited session summary."""
-    if not text or summary_filter(text):
-        return []
-    return [s for s, _, _ in extract_statements(clip(text, 8000), [(pattern, '', 0)], min_words=min_words)]
-
-
-def extract_decisions(text):
-    """Decision-shaped statements (EN + TR) — `decided`, `chose`, `karar verdik`…"""
-    return _extract(DECISION_RE, text)
-
-
-def extract_gotchas(text):
-    """Error/fix/gotcha statements (EN + TR) — `fixed`, `root cause`, `düzelttik`…"""
-    return _extract(ERROR_RE, text)
-
-
-def extract_learnings(text):
-    """Learnings/insights (EN + TR) — `TIL`, `turns out`, `meğer`, `öğrendik`…"""
-    return _extract(LEARNING_RE, text)
-
-
-def extract_preferences(text):
-    """User preferences (EN + TR) — `user prefers`, `always use`, `kullanıcı tercih`…"""
-    return _extract(PREFERENCE_RE, text, min_words=3)
 
 
 # ── Layer 1: [Label] prefix auto-classification ─────────────

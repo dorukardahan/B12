@@ -145,7 +145,7 @@ B12's MCP server works with any tool that supports MCP stdio. The installer hand
 | Cline | `--cline` | **Automatic** (TaskStart/UserPromptSubmit) | VS Code globalStorage/.../cline_mcp_settings.json | ~/Documents/Cline/Rules/b12-memory.md + ~/Documents/Cline/Hooks/ |
 | Continue.dev | `--continue` | **Automatic** (hooks) | ~/.continue/mcpServers/b12.yaml | ~/.continue/rules/b12-memory.md |
 | OpenCode | `--opencode` | **Automatic** (TS plugin) | ~/.config/opencode/opencode.json | ~/.config/opencode/AGENTS.md + TypeScript plugin (auto-deployed) |
-| Grok CLI | `--grok` | **Automatic** (PreCompact/SessionEnd plugin) | ~/.grok/config.toml + `.grok/plugins/b12/` | plugin + skill (see [docs/grok-integration.md](docs/grok-integration.md)) |
+| Grok CLI | `--grok` | **Automatic** (PreCompact/SessionEnd plugin) | ~/.grok/config.toml + ~/.grok/plugins/b12/ | ~/.grok/AGENTS.md + skill (see [docs/grok-integration.md](docs/grok-integration.md)) |
 | VS Code / Copilot | `--vscode` | MCP-only | ~/Library/.../Code/User/mcp.json | .github/copilot-instructions.md \* |
 | Cursor | `--cursor` | MCP-only | ~/.cursor/mcp.json | ~/.cursor/rules/b12-memory.mdc |
 | Kimi Code | `--kimi` | MCP-only | ~/.kimi/mcp.json | ~/.kimi/AGENTS.md |
@@ -434,6 +434,8 @@ B12/
 │   ├── opencode_extract.py         #   Whole statements for the OpenCode plugin (JSON in, JSON out)
 │   ├── hook_adapter.py             #   Codex CLI hook adapter (translates Codex events to B12)
 │   ├── antigravity_hook_adapter.py #   Antigravity hook adapter (PreInvocation/PostToolUse/Stop)
+│   ├── run_detached.py            #   Starts a hook in the background, for hosts that stop hooks early (Grok)
+│   ├── grok_config.py             #   Server and plugin in ~/.grok/config.toml, for the installer and the health check
 │   ├── antigravity_install.py      #   Antigravity plugin staging/config helpers
 │   ├── embedding_backfill.py       #   Backfills missing vectors (also an hourly SessionStart safety net)
 │   ├── heal_embedding_model.py     #   Self-heals MCP_EMBEDDING_MODEL drift across deployed configs (DB-dim driven)

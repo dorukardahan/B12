@@ -22,8 +22,7 @@ WITH_HOOKS = [
     "skills/b12-memory/SKILL.md", "config/codex-agents-template.md", "config/codex-skills/b12-memory/SKILL.md",
     "config/gemini-instructions-template.md", "config/opencode-instructions-template.md", "config/continue-instructions-template.md",
     "plugins/antigravity/b12/rules/b12-memory.md", "install.sh"]
-TEXTS = sorted({*WITH_HOOKS, "AGENTS.md", "scripts/b12_mcp_server.py", ".grok/skills/b12-memory/SKILL.md",
-                ".grok/plugins-available/b12/skills/b12-memory/SKILL.md",
+TEXTS = sorted({*WITH_HOOKS, "scripts/b12_mcp_server.py", ".grok/skills/b12-memory/SKILL.md",
                 *(str(p.relative_to(ROOT)) for p in (ROOT / "config").glob("*-template.md"))})
 # What the old texts said instead.
 OLD = re.compile(

@@ -43,6 +43,7 @@ Usage
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import sys
@@ -104,8 +105,6 @@ TEMPLATES: list[dict[str, Any]] = [
     {"file": "grok-config-template.toml", "fmt": "toml",
      "keys": ["mcp_servers", "B12"], "env": "env", "script": ("args", 0)},
     {"path": ".mcp.json", "fmt": "json",
-     "keys": ["mcpServers", "B12"], "env": "env", "script": ("args", 0)},
-    {"path": ".grok/plugins-available/b12/.mcp.json", "fmt": "json",
      "keys": ["mcpServers", "B12"], "env": "env", "script": ("args", 0)},
 ]
 
@@ -372,41 +371,18 @@ def discover_mcp_template_paths(root: Path) -> set[str]:
 
 
 def validate_grok_installer_contract(root: Path) -> list[str]:
-    """Extract and structurally validate the Grok MCP block emitted by install.sh."""
-    path = Path(root) / "install.sh"
+    """Structurally validate the Grok MCP table that the installer writes with scripts/grok_config.py."""
+    name = "scripts/grok_config.py"
+    path = Path(root) / name
     if not path.is_file():
-        return ["install.sh: file missing"]
-    text = path.read_text()
-    marker = "b12_block = f'''"
-    start = text.find(marker)
-    if start < 0:
-        return ["install.sh: Grok MCP config block missing"]
-    start += len(marker)
-    end = text.find("'''", start)
-    if end < 0:
-        return ["install.sh: Grok MCP config block is unterminated"]
-
-    block = text[start:end]
-    block = block.replace("{venv_python}", "__VENV_PYTHON__")
-    block = block.replace("{server_script}", "__SCRIPT_PATH__")
-    block = re.sub(
-        r"\{os\.path\.expanduser\('[^']+'\)\}", "__B12_DATA_DIR__", block
-    )
+        return [f"{name}: file missing"]
     try:
-        doc = tomllib.loads(block) if tomllib is not None else None
+        module = importlib.util.module_from_spec(importlib.util.spec_from_file_location("grok_config", path))
+        module.__spec__.loader.exec_module(module)
+        node = module.server({}, "__VENV_PYTHON__", "__SCRIPT_PATH__", "__B12_DATA_DIR__")
     except Exception as exc:
-        return [f"install.sh: Grok MCP config failed to parse ({exc})"]
-    if doc is None:
-        return ["install.sh: Grok MCP config requires Python 3.11+ tomllib"]
-
-    spec = {
-        "fmt": "toml",
-        "keys": ["mcp_servers", "B12"],
-        "env": "env",
-        "script": ("args", 0),
-    }
-    node = _resolve_node(doc, spec, path)
-    return check_node(node, "install.sh: Grok MCP config", spec)
+        return [f"{name}: Grok MCP config cannot be made ({exc})"]
+    return check_node(node, f"{name}: Grok MCP config", {"fmt": "toml", "env": "env", "script": ("args", 0)})
 
 
 def validate_repo(root: Path) -> dict[str, list[str]]:
@@ -440,7 +416,7 @@ def validate_repo(root: Path) -> dict[str, list[str]]:
 
     for rel in sorted(discover_mcp_template_paths(root) - registered):
         results[rel] = [f"{rel}: MCP template is not registered for validation"]
-    results["install.sh: Grok-generated MCP config"] = validate_grok_installer_contract(root)
+    results["scripts/grok_config.py: Grok-generated MCP config"] = validate_grok_installer_contract(root)
     return results
 
 

@@ -55,7 +55,6 @@ def test_all_mcp_templates_consistent(validator):
                      for p, issues in drift.items())
     )
     assert ".mcp.json" in results
-    assert ".grok/plugins-available/b12/.mcp.json" in results
 
 
 def test_validator_detects_drift(validator):
@@ -220,7 +219,7 @@ def test_yaml_loader_uses_fallback_when_pyyaml_is_unavailable(
 
 
 def test_grok_installer_config_follows_canonical_contract(validator):
-    """The Grok config emitted by install.sh is validated as structured TOML."""
+    """The Grok config that the installer writes is validated as structured TOML."""
     assert validator.validate_grok_installer_contract(ROOT) == []
 
 
@@ -228,18 +227,18 @@ def test_grok_installer_config_follows_canonical_contract(validator):
     "old,new,expected",
     [
         (
-            'command = "{venv_python}"',
-            'command = "node"',
+            "'command': python",
+            "'command': 'node'",
             "launch command",
         ),
         (
-            'args = ["{server_script}"]',
-            'args = ["old_b12_mcp_server.py.bak"]',
+            "'args': [script]",
+            "'args': ['old_b12_mcp_server.py.bak']",
             "does not reference",
         ),
         (
-            'MCP_MAX_RESPONSE_CHARS = "40000"',
-            'MCP_MAX_RESPONSE_CHARS = "123"',
+            "'MCP_MAX_RESPONSE_CHARS': '40000'",
+            "'MCP_MAX_RESPONSE_CHARS': '123'",
             "MCP_MAX_RESPONSE_CHARS",
         ),
     ],
@@ -248,12 +247,10 @@ def test_grok_installer_config_detects_structural_drift(
     validator, tmp_path, old, new, expected
 ):
     """A bad command, script, or env value in the generated block must fail."""
-    source = (ROOT / "install.sh").read_text()
-    marker = "b12_block = f'''"
-    prefix, grok_block = source.split(marker, 1)
-    assert old in grok_block
-    mutated = prefix + marker + grok_block.replace(old, new, 1)
-    (tmp_path / "install.sh").write_text(mutated)
+    source = (ROOT / "scripts" / "grok_config.py").read_text()
+    assert source.count(old) == 1
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "grok_config.py").write_text(source.replace(old, new))
     issues = validator.validate_grok_installer_contract(tmp_path)
     assert any(expected in issue for issue in issues), issues
 

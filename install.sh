@@ -3504,109 +3504,54 @@ inject_grok_mcp_config() {
     info "Created $CONFIG_TOML"
   fi
 
-  # Use line-based TOML injection (no external toml module dependency)
-  python3 - "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" << 'PYEOF'
-import sys, os
-
-config_path = sys.argv[1]
-venv_python = sys.argv[2]
-server_script = sys.argv[3]
-
-with open(config_path, 'r') as f:
-    lines = f.readlines()
-
-# Remove any existing [mcp_servers.B12] section (and its subkeys)
-filtered = []
-in_b12_section = False
-for line in lines:
-    stripped = line.strip()
-    if stripped.startswith('[') and not stripped.startswith('[['):
-        table_name = stripped.split(']')[0].lstrip('[').strip()
-        if table_name == 'mcp_servers.B12' or table_name.startswith('mcp_servers.B12.'):
-            in_b12_section = True
-            continue
-        else:
-            in_b12_section = False
-    if in_b12_section:
-        continue
-    filtered.append(line)
-
-content = ''.join(filtered).rstrip() + '\n'
-
-b12_block = f'''
-[mcp_servers.B12]
-command = "{venv_python}"
-args = ["{server_script}"]
-enabled = true
-startup_timeout_sec = 20
-tool_timeout_sec = 180
-
-[mcp_servers.B12.env]
-B12_DATA_DIR = "{os.path.expanduser('~/.B12')}"
-MCP_EMBEDDING_MODEL = "BAAI/bge-m3"
-MCP_MAX_RESPONSE_CHARS = "40000"
-'''
-
-content += b12_block
-
-with open(config_path, 'w') as f:
-    f.write(content)
-
-print("Added B12 MCP server to ~/.grok/config.toml")
-PYEOF
-
-  if [ $? -eq 0 ]; then
-    info "B12 MCP server registered in $CONFIG_TOML"
-  else
-    warn "Failed to update $CONFIG_TOML"
-    return 1
-  fi
-
-  return 0
+  local result=0
+  "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" register "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" "$HOME/.B12" || result=$?
+  case $result in
+    0) info "B12 MCP server registered in $CONFIG_TOML" ;;
+    3) warn "The B12 MCP server is switched off in $CONFIG_TOML and stays so. Switch it on with: grok mcp enable B12" ;;
+    *) warn "The B12 MCP server could not be written to $CONFIG_TOML. Set it by hand, as config/grok-config-template.toml shows." ;;
+  esac
+  return $result
 }
 
 # ─────────────────────────────────────────────
-# Grok: Deploy plugin and skills to ~/.grok/
+# Grok: Deploy the plugin with the hooks to ~/.grok/plugins/ and switch it on
 # ─────────────────────────────────────────────
 deploy_grok_plugin() {
   local PLUGIN_SRC="$SCRIPT_DIR/.grok/plugins-available/b12"
   local PLUGIN_DEST="$HOME/.grok/plugins/b12"
-  local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
-  local DATA_DIR="${B12_DATA_DIR:-$HOME/.B12}"
 
-  if [ ! -d "$PLUGIN_SRC" ]; then
-    warn "Grok plugin source not found at $PLUGIN_SRC (expected in plugins-available/)"
+  if [ ! -f "$PLUGIN_SRC/hooks/hooks.json" ]; then
+    warn "Grok plugin source not found at $PLUGIN_SRC"
     return 1
   fi
 
   b12_is_link "$PLUGIN_DEST" && return 0
-  rm -rf "$PLUGIN_DEST" 2>/dev/null || true
-  mkdir -p "$PLUGIN_DEST"
-  cp -r "$PLUGIN_SRC"/* "$PLUGIN_DEST"/ 2>/dev/null || true
-
-  # Substitute path markers in copied .mcp.json so the deployed plugin
-  # points at the user's actual B12 install (not the source-repo author).
-  if [ -f "$PLUGIN_DEST/.mcp.json" ]; then
-    sed -i.bak \
-      -e "s|__SCRIPT_PATH__|$SERVER_SCRIPT|g" \
-      -e "s|__B12_DATA_DIR__|$DATA_DIR|g" \
-      "$PLUGIN_DEST/.mcp.json"
-    rm -f "$PLUGIN_DEST/.mcp.json.bak"
+  rm -rf "$PLUGIN_DEST"
+  if ! { mkdir -p "$PLUGIN_DEST" && cp -R "$PLUGIN_SRC/." "$PLUGIN_DEST/"; }; then
+    warn "The B12 Grok plugin could not be written to $PLUGIN_DEST"
+    return 1
   fi
+  info "B12 Grok plugin deployed to $PLUGIN_DEST"
+  enable_grok_plugin
+}
 
-  # Substitute the plugin-root marker in hooks.json so the lifecycle hook
-  # commands resolve to absolute paths in the deployed location — Grok does not
-  # set ${CLAUDE_PLUGIN_ROOT}. The hook scripts then resolve the shared B12 core
-  # via $B12_HOOK_DIR (default ~/.B12/hooks), independent of plugin layout.
-  if [ -f "$PLUGIN_DEST/hooks/hooks.json" ]; then
-    sed -i.bak \
-      -e "s|__B12_PLUGIN_ROOT__|$PLUGIN_DEST|g" \
-      "$PLUGIN_DEST/hooks/hooks.json"
-    rm -f "$PLUGIN_DEST/hooks/hooks.json.bak"
+# Grok loads nothing from a plugin that [plugins].enabled does not name. `grok plugin enable`
+# knows only what `grok plugin install` installed, so the name is written here.
+enable_grok_plugin() {
+  local CONFIG_TOML="$HOME/.grok/config.toml" result=0
+  b12_is_link "$CONFIG_TOML" && return 0
+  if [ ! -x "$VENV_PYTHON" ]; then
+    result=1
+  else
+    "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" switch-on "$CONFIG_TOML" "$HOME/.grok/plugins/b12" || result=$?
   fi
-
-  info "B12 Grok plugin deployed to $PLUGIN_DEST (from plugins-available/)"
-  return 0
+  case $result in
+    0) info "B12 Grok plugin is switched on in $CONFIG_TOML" ;;
+    3) warn "The B12 plugin is switched off in $CONFIG_TOML ([plugins] disabled), so Grok captures nothing. Remove it there, or switch it on in Grok: /plugins, Enter on User, Space on b12." ;;
+    *) warn "The B12 plugin is not switched on in $CONFIG_TOML, so Grok captures nothing. Add \"b12\" to enabled under [plugins], or switch it on in Grok: /plugins, Enter on User, Space on b12." ;;
+  esac
+  return $result
 }
 
 # ─────────────────────────────────────────────
@@ -3630,36 +3575,11 @@ install_grok_skill() {
 }
 
 # ─────────────────────────────────────────────
-# Grok: Inject B12 instructions into AGENTS.md (project level)
+# Grok: Write the memory policy into ~/.grok/AGENTS.md, which every session reads
 # ─────────────────────────────────────────────
 inject_grok_agents() {
-  local TARGET="$SCRIPT_DIR/AGENTS.md"
-  b12_is_link "$TARGET" && return 0
-  local TEMPLATE="$SCRIPT_DIR/config/grok-instructions-template.md"
-
-  if [ ! -f "$TARGET" ]; then
-    warn "AGENTS.md not found at $TARGET — skipping Grok instructions injection"
-    return 0
-  fi
-
-  if [ ! -f "$TEMPLATE" ]; then
-    warn "Grok instructions template not found at $TEMPLATE"
-    return 1
-  fi
-
-  # Avoid duplicate injection
-  if grep -q 'B12-MEMORY-START' "$TARGET" 2>/dev/null; then
-    info "B12 instructions already present in AGENTS.md"
-    return 0
-  fi
-
-  {
-    echo ""
-    cat "$TEMPLATE"
-  } >> "$TARGET"
-
-  info "Added B12 Grok instructions to AGENTS.md"
-  return 0
+  mkdir -p "$HOME/.grok"
+  inject_b12_section "$HOME/.grok/AGENTS.md" "$SCRIPT_DIR/config/grok-instructions-template.md" "Grok"
 }
 
 # ─────────────────────────────────────────────
@@ -3674,17 +3594,25 @@ verify_grok() {
   echo ""
   info "Grok CLI Verification:"
 
-  if [ -f "$CONFIG_TOML" ] && grep -q '^\[mcp_servers\.B12\]' "$CONFIG_TOML" 2>/dev/null; then
+  if [ -x "$VENV_PYTHON" ] && "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" registered "$CONFIG_TOML" 2>/dev/null; then
     info "  ✓ B12 MCP server configured in $CONFIG_TOML"
   else
-    warn "  ✗ B12 MCP server NOT found in $CONFIG_TOML"
+    warn "  ✗ B12 MCP server is missing or switched off in $CONFIG_TOML"
     errors=$((errors + 1))
   fi
 
-  if [ -d "$PLUGIN_DIR" ]; then
-    info "  ✓ B12 plugin directory exists at $PLUGIN_DIR"
+  if [ -f "$PLUGIN_DIR/hooks/hooks.json" ] && [ -x "$VENV_PYTHON" ] &&
+     "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" is-on "$CONFIG_TOML" "$PLUGIN_DIR" 2>/dev/null; then
+    info "  ✓ B12 plugin is installed at $PLUGIN_DIR and switched on"
   else
-    warn "  ✗ B12 plugin directory NOT found at $PLUGIN_DIR"
+    warn "  ✗ B12 plugin at $PLUGIN_DIR is missing, or not switched on in $CONFIG_TOML ([plugins] enabled)"
+    errors=$((errors + 1))
+  fi
+
+  if grep -q 'B12-MEMORY-START' "$HOME/.grok/AGENTS.md" 2>/dev/null; then
+    info "  ✓ B12 instructions present in $HOME/.grok/AGENTS.md"
+  else
+    warn "  ✗ B12 instructions NOT found in $HOME/.grok/AGENTS.md"
     errors=$((errors + 1))
   fi
 
@@ -3699,7 +3627,7 @@ verify_grok() {
   if [ $errors -eq 0 ]; then
     info "Grok CLI integration looks good. Run 'grok inspect' to verify."
   else
-    warn "Some Grok verification checks failed. You may need to run 'grok' and trust the plugin/hooks manually."
+    warn "Some Grok verification checks failed."
   fi
 
   return $errors
@@ -4151,8 +4079,8 @@ if $INSTALL_GROK; then
   install_grok_skill
   inject_grok_agents
   echo ""
-  info "Grok CLI: After restart, run 'grok inspect' to verify B12 plugin and skill are loaded."
-  info "         If plugin shows as 'disabled', open Grok and trust it via Ctrl+L → Plugins."
+  info "Grok CLI: 'grok inspect' has to show the plugin b12 as enabled, the MCP server B12 and the skill b12-memory."
+  info "         In a terminal, Grok runs hooks only in a folder that you trust. It asks when you open one."
 fi
 
 # MCP daemon (v11.22.0+) — explicit opt-in via --daemon / --daemon-uninstall

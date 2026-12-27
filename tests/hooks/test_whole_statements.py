@@ -142,7 +142,7 @@ PATTERNS = [(sp.DECISION_RE, "decision", 8), (sp.ERROR_RE, "error", 8), (sp.LEAR
 
 
 @pytest.mark.parametrize("paragraphs", [EN, TR], ids=["en", "tr"])
-def test_codex_and_grok_paths_return_whole_sentences(paragraphs, tmp_path, monkeypatch):
+def test_codex_returns_whole_sentences(paragraphs, tmp_path, monkeypatch):
     import codex_session_end as codex
     rows = [{"type": "session_meta", "payload": {"id": "whole-codex-1", "cwd": "/w/demo", "timestamp": "2026-01-01T00:00:00Z"}}] + [
         {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "output_text", "text": _text(paragraphs)}]}}
@@ -153,9 +153,7 @@ def test_codex_and_grok_paths_return_whole_sentences(paragraphs, tmp_path, monke
     codex.process_rollout(str(tmp_path / "rollout.jsonl"), force=True)
     summary = next(t for t in reversed(seen) if t.startswith("# Session Summary"))
     bullets = [line[2:] for line in summary.split("## ", 1)[1].splitlines() if line.startswith("- ")]
-    grok = [c for extract in (sp.extract_decisions, sp.extract_gotchas) for c in extract(_text(paragraphs))]
-    assert bullets and grok and not [c for c in bullets + grok if c not in _runs(paragraphs)], (bullets, grok)
-    assert sp.extract_preferences("Always use pnpm.") == ["Always use pnpm."]   # a preference may have three words
+    assert bullets and not [c for c in bullets if c not in _runs(paragraphs)], bullets
 
 
 WHOLE = [  # stored exactly as written

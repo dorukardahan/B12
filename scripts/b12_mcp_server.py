@@ -27,7 +27,10 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:  # pragma: no cover — SDK v2, which CI starts too
     from mcp.server.mcpserver import MCPServer as FastMCP
-from shared_patterns import IS_FORGOTTEN, IS_PRIVATE, is_usable_identity_dimension, is_usable_session_id
+from shared_patterns import IS_FORGOTTEN, IS_PRIVATE, drop_notes, is_usable_identity_dimension, is_usable_session_id
+
+if os.environ.get("B12_DATA_DIR", "").startswith("~"):   # Grok hands it on as it stands in its config
+    os.environ["B12_DATA_DIR"] = os.path.expanduser(os.environ["B12_DATA_DIR"])
 
 # Consolidation engine (lazy import path — scripts/ is on sys.path)
 try:
@@ -2105,38 +2108,23 @@ def _names_of_session(db, session: str) -> list[str]:
 
 # Each kind of file that the hooks name after a session. An id can hold "-" and ".", so only this list tells where it begins and ends.
 _FILE_OF_A_SESSION = re.compile(
-    r"(?:\.buffer|\.call-counter|\.last-flush|\.search-seq|active-codex-goal|active-goal|codex-goal-progress|embed|instr-loaded-dedup|precompact"
-    r"|session-injected|session-tok|session-turn-counter|spillover|topicshift)-(.+?)(?:\.(?:jsonl|log|md|py|txt))?(?:\.lock)?")
+    r"(?:\.buffer|\.call-counter|\.last-flush|\.search-seq|active-codex-goal|active-goal|codex-goal-progress|embed-\d+|instr-loaded-dedup|precompact"
+    r"|session-injected|session-tok|session-turn-counter|spillover|summary-\d+|topicshift)-(.+?)(?:\.(?:jsonl|log|md|py|txt))?(?:\.lock)?")
 
 
 def _drop_notes_of(names: list[str], everything: bool = True) -> None:
     """What the hooks wrote about a session outside the store: its summaries, with which the next session of the project
     would start, and with `everything` also what waits to be stored, its goals and its lines in the logs."""
     data = Path(os.environ.get("B12_DATA_DIR") or Path.home() / ".B12")
+    drop_notes(data, names)
+    if not everything:
+        return
     name = "(?:" + "|".join(re.escape(n) for n in names) + ")"
     names_it = re.compile(rf'"{name}"|\bsid={name}(?!\S)').search   # a field of JSON, or the log of Codex
-    is_of_it = re.compile(rf"(?m)^(?:- \*\*Session\*\*|Project: .*\| Session): {name}(?!\S)").search
 
     def text(file: Path) -> str:
         return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else ""
 
-    for latest in (data / "memory-summaries").glob("*-latest.md"):
-        if is_of_it(text(latest)):   # the other two are of the same moment, and do not name the session
-            for part in ("latest", "handoff", "exec"):
-                latest.with_name(latest.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
-    for history in (data / "memory-summaries").glob("*-history.md"):
-        end = "<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text(history) else "---"
-        entries: list[str] = []
-        for part in text(history).split(end):
-            if entries and "- **Session**: " not in part:   # in the old form "---" can also stand in a summary
-                entries[-1] += end + part
-            else:
-                entries.append(part)
-        others = [entry.strip() for entry in entries if not is_of_it(entry)]
-        if len(others) < len(entries):
-            history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
-    if not everything:
-        return
     for folder in (data / "memory-staging").glob("*/*"):   # OpenCode has <project>/<session>
         if folder.name in names and folder.is_dir():
             shutil.rmtree(folder, ignore_errors=True)
