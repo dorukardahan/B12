@@ -611,6 +611,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.89.0 (2026-12-27)
+
+- What you mark as important stays in the search for good and is found when it is old; everything else leaves the search after about 14 weeks without use. What a session has worked out reaches the store also when several end together, and each sentence once. A session keeps B12 while its server starts anew. Run the installer again with the flags of the tools you use. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.88.1 (2026-12-27)
 
 - B12 works in Grok now: run `./install.sh --grok` once. Sessions that end at the same time keep their own summaries, and the note for the next session is that of the session that worked last. More kinds of passwords and keys stay out of the memory; with OpenCode, run `./install.sh --opencode` once for that. See [CHANGELOG.md](CHANGELOG.md) for details.
