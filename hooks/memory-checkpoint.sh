@@ -262,6 +262,7 @@ prefix_result = classify_by_prefix(scan_text)
 prefix_text = leading_sentences(scan_text) if prefix_result else ""
 if prefix_text:
     h = content_hash(prefix_text)
+    _stop_if_forgotten()
     with open(buffer_file, "a") as f:
         f.write(json.dumps({
             "content": _pii_scrub(prefix_text),

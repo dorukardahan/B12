@@ -230,7 +230,7 @@ def test_a_reader_can_keep_an_erased_text_in_the_file(tool, options, store, monk
         reader.execute("BEGIN")
         reader.execute("SELECT COUNT(*) FROM memories").fetchone()
         answer = store.call(tool, digest, **options)
-        assert b"zqxjkvbwpfg" in files() and "can still be in its file" in answer
+        assert b"zqxjkvbwpfg" in files() and "can still be in it" in answer
     again = store.call("memory_forget", digest, mode="hard_delete")
     assert b"zqxjkvbwpfg" not in files() and "out of the file" in again
 
@@ -355,10 +355,31 @@ def test_an_id_that_only_begins_like_another(store):
     assert "Nothing private" in store.call("memory_forget", "some-session", mode="restore")   # it compares the first 12 characters of all ids
 
 
-def test_a_part_of_an_id_is_no_id(store):
+@pytest.mark.parametrize("part", ["0aa0b0c0-1111", "0aa0b0c0-1111-4222-8333", "0aa0b0c0-1111-4222-8333-44445555666"])
+def test_a_part_of_an_id_is_no_id(part, store):
     """The hooks would not know the session by it."""
-    answer = store.call("memory_forget", "0aa0b0c0-1111-4222-8333", mode="forget_session")
+    answer = store.call("memory_forget", part, mode="forget_session")
     assert "Nothing done" in answer and not store.forgotten.exists()
+
+
+@pytest.mark.parametrize("name", ["20261227-101500", "0aa0b0c0-1111-4222-8333-444455556666"])
+def test_a_whole_id_is_taken(name, store):
+    store.add("The gate is green.", session_id=name)
+    store.call("memory_forget", name, mode="forget_session")
+    assert store.live() == [] and store.forgotten.read_text().split() == [name]
+
+
+def test_an_id_of_twelve_characters_and_a_longer_one(store):
+    for name in ("release-note", "release-note-2"):
+        store.call("memory_store", f"Written in {name}.", {"tags": ["proj:demo", f"session:{name}"]})
+    answer = store.call("memory_forget", "release-note", mode="forget_session")
+    assert "Nothing done" in answer and "release-note, release-note-2" in answer and len(store.live()) == 2
+
+
+def test_a_delete_of_a_private_memory_says_that_it_is_private(store):
+    digest = store.add(KEY)
+    store.call("memory_forget", digest)
+    assert "stays hidden" in store.call("memory_delete", digest)
 
 
 def test_a_session_can_be_forgotten_before_anything_is_stored(store):

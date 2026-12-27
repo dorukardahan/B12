@@ -186,7 +186,8 @@ def _wipe_what_was_deleted(db) -> bool:
         db.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
 
 
-_STILL_IN_THE_FILE = " Another program is using the store, so the text can still be in its file. Call this again later."
+_STILL_IN_THE_FILE = (" The file of the store could not be written anew (another program is using it, or the disk is full), "
+                      "so the text can still be in it. Call this again later.")
 
 
 def _ensure_fts_sync_triggers(db, table, cols, names):
@@ -1898,7 +1899,8 @@ async def memory_delete(
             (content_hash,),
         ).fetchone()
         if not row:
-            return f"Memory not found: {content_hash[:16]}"
+            private = db.execute(f"SELECT 1 FROM memories WHERE content_hash = ? AND {IS_PRIVATE}", (content_hash,)).fetchone()
+            return _still_private(content_hash) if private else f"Memory not found: {content_hash[:16]}"
         mem_id = int(row["id"])
 
         if hard:
@@ -2117,7 +2119,7 @@ async def memory_forget(
     if mode not in ("privatize", "forget_session", "restore", "hard_delete"):
         return f"Invalid mode '{mode}'. Use privatize, forget_session, restore or hard_delete."
     target = target.strip()
-    if not re.fullmatch(r"[\w.:-]{12,}", target) or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{4,26}", target):   # a part of a UUID
+    if not re.fullmatch(r"[\w.:-]{12,}", target) or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}(-[0-9a-f-]{0,21})?", target):   # a part of a UUID
         return "Nothing done: give the whole content_hash of a memory, or the whole id of a session or its first 12 characters."
     if mode == "forget_session":
         tracker["forgotten"] = True   # for _flush_session_tracker: its log of searches names no session
@@ -2131,7 +2133,7 @@ async def memory_forget(
             known = {r[0] for r in db.execute(f"SELECT DISTINCT {its_session} FROM memories")} | set(listed)
             for (tags,) in db.execute("SELECT tags FROM memories WHERE tags LIKE '%session:%'"):
                 known |= {tag.strip()[8:] for tag in tags.split(",") if tag.strip().startswith("session:")}
-            whole = sorted(s for s in known if s and s != target and s.startswith(target))
+            whole = sorted(s for s in known if s and s.startswith(target))
             if len(whole) > 1:
                 return f"Nothing done: {len(whole)} sessions begin like this. Give the whole id: {', '.join(whole[:5])}"
             session = whole[0] if whole else target

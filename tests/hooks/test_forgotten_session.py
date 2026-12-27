@@ -6,6 +6,7 @@ memory_forget could not find the sentences they had stored before.
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import os
 import sqlite3
@@ -147,6 +148,20 @@ def test_nothing_is_written_about_a_forgotten_session(hook, home, daemon, hooks_
 
 def _forget(home):
     next(home.rglob("sqlite_vec.db")).with_name("forgotten-sessions").write_text(FORGOTTEN)
+
+
+def test_a_labelled_sentence_of_a_session_forgotten_meanwhile(home, hooks_dir, hook_env):
+    """The hook waits for another checkpoint of the session, which holds the buffer."""
+    next(home.rglob("forgotten-sessions")).unlink()
+    folder = Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "checkpoint"
+    folder.mkdir(parents=True)
+    with open(folder / f".buffer-{FORGOTTEN[:12]}.jsonl.lock", "a+") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        _run(hooks_dir, hook_env, "memory-checkpoint.sh", FORGOTTEN, tool_name="Write", tool_input={"file_path": "notes.md", "content": f"[Decision] {_decision('shed')}"})
+        time.sleep(0.3)
+        _forget(home)
+    time.sleep(0.4)
+    assert b"the shed" not in _written(home)
 
 
 @pytest.mark.parametrize("hook, waits_for", [("memory-checkpoint.sh", "classify"), ("memory-precompact.sh", "encode_batch")])
