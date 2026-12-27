@@ -13,15 +13,11 @@ import sqlite3
 import sys
 from contextlib import closing
 
-from shared_patterns import exact_tag_param, exact_tag_predicate
+from shared_patterns import STORED_ON_PURPOSE, exact_tag_param, exact_tag_predicate
 
-_MARKS = "CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.{}'), '') ELSE '' END"
 _QUERY = f"""
     SELECT date(created_at, 'unixepoch', 'localtime'), COALESCE(memory_type, 'general'), content FROM memories
-    WHERE deleted_at IS NULL AND (valid_until IS NULL OR valid_until > datetime('now'))
-      AND COALESCE(memory_type, '') NOT IN ('session_summary', 'system') AND NOT {exact_tag_predicate()}
-      AND {_MARKS.format('source')} NOT IN ('checkpoint', 'completed', 'mcp_session_tracker', 'precompact', 'grok-precompact', 'grok-session-end')
-      AND {_MARKS.format('extraction_method')} IN ('', 'macro_verbs')
+    WHERE deleted_at IS NULL AND (valid_until IS NULL OR valid_until > datetime('now')) AND {STORED_ON_PURPOSE}
       AND ({exact_tag_predicate()} OR {exact_tag_predicate()})
     ORDER BY created_at DESC LIMIT 40"""
 
@@ -30,7 +26,7 @@ def start_memories(path: str, project: str, parent: str = "", limit: int = 5) ->
     """One line for each memory, and one for all that look the same in it."""
     with closing(sqlite3.connect(path, timeout=2)) as db:
         db.text_factory = lambda raw: raw.decode("utf-8", "replace")
-        rows = db.execute(_QUERY, [exact_tag_param(tag) for tag in ("session-summary", f"proj:{project}", f"proj:{parent or project}")]).fetchall()
+        rows = db.execute(_QUERY, [exact_tag_param(tag) for tag in (f"proj:{project}", f"proj:{parent or project}")]).fetchall()
     lines = {}
     for day, kind, content in rows:
         text = " ".join(content.split())

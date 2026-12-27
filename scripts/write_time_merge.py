@@ -81,9 +81,8 @@ DEFAULT_MODEL_NAME = "BAAI/bge-m3"
 SIMILARITY_THRESHOLD = 0.85
 STRENGTH_BOOST_ON_MERGE = 0.2
 STRENGTH_CAP = 5.0
-# Bumped from 0.7 → 0.8 in v12.3 to match the contradiction surface filter
-# in memory-retrieval.sh (B12_CONTRA_SURFACE_THRESHOLD default 0.85). The
-# legacy 0.71-0.79 edges were over-emitting cross-domain false positives.
+# Bumped from 0.7 → 0.8 in v12.3. The legacy 0.71-0.79 edges were
+# over-emitting cross-domain false positives.
 def _resolve_nli_threshold() -> float:
     """Codex review PR #57 round 3 P2: a malformed B12_NLI_CONTRA_THRESHOLD
     (e.g. "abc", "0,8") would raise ValueError at module-import time,

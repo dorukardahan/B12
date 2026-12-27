@@ -198,11 +198,13 @@ def prompt_recall(encode, conn, prompt, project='', skip_ids=(), limit=3, now=No
         if not names:
             continue
         importance = meta.get('importance_score')
-        weeks = max(0.0, (now or time.time()) - (created if isinstance(created, (int, float)) else 0)) / 604800
+        created = created if isinstance(created, (int, float)) else 0
+        weeks = max(0.0, (now or time.time()) - created) / 604800
         score = (near[i] + KEPT * kept + SAME_PROJECT * bool(same) - many - AGE * math.log1p(weeks)
                  + RARITY * max(-1.5, min(max(weight[t] for t in names) - 4, 3)))
         if score >= MIN_SCORE:
             hits.append({'id': i, 'score': round(score, 3), 'type': kind or 'general', 'text': _show(content),
+                         'date': time.strftime('%Y-%m-%d', time.localtime(created)) if created else None,   # an old state reads like the present one
                          'project': meta.get('project') or '', 'source_session': str(meta.get('source_session') or '')[:12],
                          'importance': round(importance, 2) if type(importance) in (int, float) else 0.5, 'names': sorted(set(names.values()))})
     if not hits:

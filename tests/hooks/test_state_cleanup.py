@@ -11,8 +11,9 @@ from pathlib import Path
 def test_files_of_old_sessions_go(hooks_dir, hook_env):
     state = Path(hook_env["B12_DATA_DIR"]) / "state"
     state.mkdir()
-    kinds = ["instr-loaded-dedup-{}.txt", "instr-loaded-dedup-{}.txt.lock", "session-turn-counter-{}.txt", "session-tok-{}.txt", "session-injected-{}.txt", "topicshift-{}.txt"]
-    kept = ["active-codex-goal-{}.txt", "db-path.cache", "pagerank-{}.json"]
+    kinds = ["instr-loaded-dedup-{}.txt", "instr-loaded-dedup-{}.txt.lock", "session-turn-counter-{}.txt", "session-tok-{}.txt", "session-injected-{}.txt", "topicshift-{}.txt",
+             "working-memory-{}.json", "working-memory-{}.json.lock", "pagerank-{}.json"]
+    kept = ["active-codex-goal-{}.txt", "db-path.cache"]
     for name in kinds + kept:
         for session, days in (("old", 40), ("new", 3)):
             file = state / name.format(session)

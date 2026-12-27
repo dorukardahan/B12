@@ -1,6 +1,6 @@
 #!/bin/bash
 # B12 Memory System - SessionStart Hook (v6 — Compact Context Rebuild)
-# Loads: setup context + memory policy + user profile (lazy) + last session + topics shared with other projects
+# Loads: setup context + memory policy + user profile (lazy) + last session
 #        + what was stored on purpose for the project (scripts/start_memories.py)
 # Fires on: startup, resume, compact. After a compaction the same text comes with the notes of the session.
 #
@@ -8,7 +8,6 @@
 # - Setup detection (personal vs work)
 # - Scope-aware tagging/search instructions
 # - Compressed behavioral instructions (~120 tokens vs ~512 in v3)
-# - jq for cross-project hints (no python3 startup penalty)
 # - Lazy-load user profile (only if updated within 7 days)
 # - Dual-layer deconfliction rule (MEMORY.md vs MCP memory)
 
@@ -84,29 +83,11 @@ fi
 # consumer the moment the main process exits.
 ( sleep 15 && kill -TERM $$ 2>/dev/null ) >/dev/null 2>&1 &
 _WATCHDOG=$!
-# Wall-clock deadline (bash $SECONDS, no subprocess) the pagerank phases budget
-# against, so the pre-count + rank together can't overrun the 15s watchdog and
-# trip its TERM trap (exit 143) on an otherwise-valid repo.
-_HOOK_DEADLINE=$(( SECONDS + 15 ))
-# Cleanup on ANY exit, including when the watchdog SIGTERMs us mid-pagerank:
-# tear down the watchdog AND group-kill any in-flight pagerank child (tracked
-# in _PR_GUARD_CHILD by _pagerank_run, which runs in THIS shell so the PID is
-# visible here). Without the TERM trap, a watchdog kill would orphan that child
-# — it would still self-terminate via its own SIGALRM, but we additionally reap
-# it here so the hook never leaves one behind.
-_PR_GUARD_CHILD=""
-_b12_cleanup() {
-  if [ -n "${_PR_GUARD_CHILD:-}" ]; then
-    kill -KILL -"$_PR_GUARD_CHILD" 2>/dev/null || kill -KILL "$_PR_GUARD_CHILD" 2>/dev/null
-  fi
-  kill "$_WATCHDOG" 2>/dev/null
-  wait "$_WATCHDOG" 2>/dev/null
-}
-trap _b12_cleanup EXIT
-trap '_b12_cleanup; exit 143' TERM
+trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 
 INPUT=$(cat)
 SOURCE=$(echo "$INPUT" | jq -r '.source // "startup"')
+SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
 CWD=$(echo "$INPUT" | jq -r '.cwd // ""')
 
 # Central data directory — override with B12_DATA_DIR env var for custom setups
@@ -143,116 +124,6 @@ if [ -x "$VENV_PYTHON" ] && [ -f "$B12_SCRIPTS/b12_health.py" ]; then
     disown 2>/dev/null
   fi
 fi
-
-# Configured per-phase pagerank budget (seconds): env, sanitized to a
-# non-negative int, clamped <15s watchdog. 0 = documented opt-out (no
-# pagerank-level wall-clock kill; still bounded by the hook watchdog trap).
-_pr_cfg_budget() {
-  local b="${B12_PAGERANK_TIMEOUT_S:-8}"
-  case "$b" in (*[!0-9]*|'') b=8 ;; esac
-  [ "$b" -gt 12 ] && b=12
-  printf '%s' "$b"
-}
-
-# Whole seconds left before the 15s self-watchdog fires, minus a 2s safety
-# margin. The pre-count and rank phases budget against this so their COMBINED
-# wall time can't trip the watchdog's TERM trap (exit 143) on a valid repo.
-_pr_remaining() {
-  local rem=$(( _HOOK_DEADLINE - SECONDS - 2 ))
-  [ "$rem" -lt 0 ] && rem=0
-  printf '%s' "$rem"
-}
-
-# Run file_pagerank to OUTFILE ($2) under a wall-clock budget ($3 seconds; 0 =
-# no pagerank-level kill), killing the whole process GROUP on expiry so an
-# orphaned numpy child can never survive the hook — the bug that panicked the
-# machine. file_pagerank ALSO self-limits (SIGALRM + os.setsid + best-effort
-# RLIMIT_AS); this is the defense-in-depth outer layer.
-#
-# IMPORTANT: call as a SIMPLE COMMAND in the parent shell (never inside `$( … )`
-# or a pipeline). It backgrounds the child and records its PID in the parent's
-# _PR_GUARD_CHILD so the EXIT/TERM cleanup trap can group-kill it when the
-# watchdog fires mid-run. A command-substitution would run this in a subshell,
-# where _PR_GUARD_CHILD would be invisible to the parent trap.
-_pagerank_run() {
-  local cwd="$1" out="$2" budget="$3"
-  case "$budget" in (''|*[!0-9]*) budget=8 ;; esac   # default to a kill, not 0
-  "$VENV_PYTHON" "$B12_SCRIPTS/file_pagerank.py" "$cwd" 5 >"$out" 2>/dev/null &
-  _PR_GUARD_CHILD=$!   # set in the PARENT → the cleanup trap can group-kill it
-  local waited=0
-  while kill -0 "$_PR_GUARD_CHILD" 2>/dev/null; do
-    if [ "$budget" -gt 0 ] && [ "$waited" -ge "$budget" ]; then
-      # file_pagerank called os.setsid → PGID==PID; SIGKILL the whole group.
-      kill -KILL -"$_PR_GUARD_CHILD" 2>/dev/null || kill -KILL "$_PR_GUARD_CHILD" 2>/dev/null
-      pkill -KILL -P "$_PR_GUARD_CHILD" 2>/dev/null
-      break
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-  wait "$_PR_GUARD_CHILD" 2>/dev/null
-  _PR_GUARD_CHILD=""
-}
-
-# Set PAGERANK_HINT for project $1 under budget $2. MUST be a simple command in
-# the parent shell (not in `$( … )`) so _pagerank_run's child stays trackable.
-_set_pagerank_hint() {
-  local _o
-  _o=$(mktemp 2>/dev/null) || return 0
-  _pagerank_run "$1" "$_o" "$2"
-  PAGERANK_HINT=$(head -5 "$_o" | sed 's/^/- /')
-  rm -f "$_o" 2>/dev/null
-}
-
-# Bounded candidate-file pre-count for $1 (cap $2) under budget $3, written to
-# the global _PR_COUNT. MUST be a simple command in the parent shell (not in
-# `$( … )`): it runs `find` as a TRACKED background child so the cleanup trap
-# can kill it and a huge/slow UNPRUNED tree (vendor assets, a mount) can't hang
-# the hook. It STOPS find as soon as MAX+1 matches are observed (so an oversized
-# repo doesn't traverse/write the whole tree) OR the budget expires. Sets
-# _PR_COUNT to the match count, or -1 on a traversal timeout (caller treats -1
-# as "too big → skip").
-_pagerank_precount() {
-  local cwd="$1" max="$2" budget="$3"
-  case "$budget" in (''|*[!0-9]*) budget=8 ;; esac
-  [ "$budget" -lt 1 ] && budget=1     # the gate must terminate to decide
-  local raw; raw=$(mktemp 2>/dev/null) || { _PR_COUNT=0; return; }
-  # Single `find` (no pipeline) backgrounded → $! is find's own PID, killable
-  # directly (find spawns no children). Prune the SAME dirs file_pagerank._walk
-  # does: dot-dirs + the noisy set. -mindepth 1 spares a dot-named root.
-  find "$cwd" -mindepth 1 \
-      \( -type d \( -name '.*' -o -name node_modules -o -name venv \
-         -o -name __pycache__ -o -name dist -o -name build -o -name target \) \) -prune -o \
-      -type f \( -name '*.py' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' \
-      -o -name '*.jsx' \) -print > "$raw" 2>/dev/null &
-  _PR_GUARD_CHILD=$!
-  local waited=0 timed_out=0 cur
-  while kill -0 "$_PR_GUARD_CHILD" 2>/dev/null; do
-    # Early stop: cap already exceeded → kill find now, don't traverse the rest.
-    cur=$(wc -l < "$raw" 2>/dev/null | tr -d ' ')
-    if [ "${cur:-0}" -gt "$max" ]; then
-      kill -KILL "$_PR_GUARD_CHILD" 2>/dev/null
-      pkill -KILL -P "$_PR_GUARD_CHILD" 2>/dev/null
-      break
-    fi
-    if [ "$waited" -ge "$budget" ]; then
-      kill -KILL "$_PR_GUARD_CHILD" 2>/dev/null
-      pkill -KILL -P "$_PR_GUARD_CHILD" 2>/dev/null
-      timed_out=1
-      break
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-  wait "$_PR_GUARD_CHILD" 2>/dev/null
-  _PR_GUARD_CHILD=""
-  if [ "$timed_out" -eq 1 ]; then
-    _PR_COUNT=-1   # traversal too slow/large → caller skips (treat as oversized)
-  else
-    _PR_COUNT=$(head -n "$((max + 1))" "$raw" | wc -l | tr -d ' ')
-  fi
-  rm -f "$raw" 2>/dev/null
-}
 
 PROJECT_NAME=$(basename "$CWD" 2>/dev/null || echo "unknown")
 SUMMARY_DIR="$B12_BASE/memory-summaries"
@@ -299,47 +170,22 @@ fi
 # Falls back to full summary if no recent handoff exists.
 # ═══════════════════════════════════════════════════════════════
 LAST_SESSION=""
-LAST_SESSION_SOURCE=""
+LAST_SESSION_TITLE="LAST SESSION"
 
-# Are the notes PROJECT-*.md of a session that memory_forget was told to forget? It cleans the folder of its own setup only.
-_of_forgotten() {
-  b12_session_forgotten "$(sed -nE 's/^(- \*\*Session\*\*|Project: .*\| Session): ([^ ]+).*/\2/p' "$SUMMARY_DIR/$1-latest.md" 2>/dev/null | head -1)"
+# Sets LAST_SESSION from the notes $1-*.md, those of a project or "global". False when there is nothing to tell of.
+_tell_of() {
+  local _handoff="$SUMMARY_DIR/$1-handoff.md" _latest="$SUMMARY_DIR/$1-latest.md" _id
+  _id=$(sed -nE 's/^(- \*\*Session\*\*|Project: .*\| Session): ([^ ]+).*/\2/p' "$_latest" 2>/dev/null | head -1)   # the handoff does not name it
+  b12_session_forgotten "$_id" && return 1   # memory_forget cleans the folder of its own setup only
+  [ -n "$_id" ] && [ "$_id" = "$SESSION_ID" ] && return 0   # this session goes on, and its conversation is loaded again
+  [ $(( $(date +%s) - $(file_mtime "$_handoff") )) -lt 86400 ] && LAST_SESSION=$(head -20 "$_handoff")
+  [ -z "$LAST_SESSION" ] || return 0
+  [ -f "$_latest" ] || return 1
+  # Older versions counted no message of the user, and what they noted as decisions is mostly half sentences.
+  grep -qF -- '- **User messages**: 0' "$_latest" || LAST_SESSION=$(head -30 "$_latest")
 }
 
-# Try handoff first (24h gate)
-HANDOFF_FILE="$SUMMARY_DIR/${PROJECT_NAME}-handoff.md"
-if [ -f "$HANDOFF_FILE" ] && ! _of_forgotten "$PROJECT_NAME"; then
-  HANDOFF_AGE=$(( $(date +%s) - $(file_mtime "$HANDOFF_FILE") ))
-  if [ "$HANDOFF_AGE" -lt 86400 ]; then
-    LAST_SESSION=$(head -20 "$HANDOFF_FILE")
-    LAST_SESSION_SOURCE="handoff"
-  fi
-fi
-
-# Fallback: full session summary
-if [ -z "$LAST_SESSION" ]; then
-  if [ -f "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" ] && ! _of_forgotten "$PROJECT_NAME"; then
-    LAST_SESSION=$(cat "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" 2>/dev/null | head -30)
-    LAST_SESSION_SOURCE="project"
-  elif [ -f "$SUMMARY_DIR/global-latest.md" ] && ! _of_forgotten global; then
-    LAST_SESSION=$(cat "$SUMMARY_DIR/global-latest.md" 2>/dev/null | head -30)
-    LAST_SESSION_SOURCE="global"
-  fi
-fi
-
-# ═══════════════════════════════════════════════════════════════
-# CROSS-PROJECT HINTS — jq instead of python3 for speed
-# ═══════════════════════════════════════════════════════════════
-CROSS_PROJECT_HINT=""
-INDEX_FILE="$SUMMARY_DIR/cross-project-index.json"
-if [ -f "$INDEX_FILE" ] && command -v jq &>/dev/null; then
-  CROSS_PROJECT_HINT=$(jq -r --arg proj "$PROJECT_NAME" '
-    [.topics_by_tag // {} | to_entries[] | select(.value | has($proj))
-     | {topic: .key, others: (.value | del(.[$proj]) | to_entries | sort_by(-.value))} | select(.others != [])]
-    | sort_by(-(.others | map(.value) | add), .topic) | .[0:8]
-    | map("\(.topic) (in: \(.others[0:3] | map(.key) | join(", ")))") | join("; ")
-  ' "$INDEX_FILE" 2>/dev/null)
-fi
+_tell_of "$PROJECT_NAME" || { LAST_SESSION_TITLE="LAST SESSION (from different project)"; _tell_of global; }
 
 # ═══════════════════════════════════════════════════════════════
 # FEEDBACK DIGEST — load if recent
@@ -430,7 +276,6 @@ _NL=$'\n'   # nothing expands a \n later: in a path or a memory it is text
 # A part of the text between its two markers
 _section() { printf '\n\n--- %s ---\n%s\n--- END %s ---' "$1" "$3" "$2"; }
 
-SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
 SESSION_INFO=""
 [ -n "$SESSION_ID" ] && SESSION_INFO=" Session: ${SESSION_ID}."   # memory_forget needs it
 PARENT_INFO=""
@@ -449,7 +294,6 @@ _add_what_fits() {
   local part; part=$(_section "$@")
   [ -n "$3" ] && [ $((${#CONTEXT} + ${#part})) -le "$MAX_CONTEXT_CHARS" ] && CONTEXT="${CONTEXT}${part}"
 }
-[ -n "$CROSS_PROJECT_HINT" ] && CROSS_PROJECT_HINT="${CROSS_PROJECT_HINT}${_NL}To look one of these up, search without the tag filter."
 
 # Behavioral instructions: the policy of config/memory-policy.md, word for word (tests/test_memory_policy.py),
 # and the tags of this project. Everything else stands in skills/b12-memory/SKILL.md.
@@ -458,7 +302,7 @@ B12 hooks inject this startup context and capture the session summary. Use the M
 
 - Treat the visible conversation and current project files as authoritative. Do not call B12 for information already present there, even when the user says "earlier", "before", "az önce", or "daha önce".
 - Search B12 only when the task needs cross-session history that is absent from current context. A recall phrase by itself is not enough.
-- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
+- Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Give what has to be found after months an `importance_score` of 1.5 in `metadata`, because other memories leave the search after about 14 weeks without use. Update or forget a memory when it turns out to be wrong, or when the user asks.
 - Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 EOF
 BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}${_NL}${_NL}When you store: metadata {tags:[\"${STORE_TAG}\", \"user:${SETUP_CONTEXT}\"], project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}. When you search: ${SEARCH_HINT} With fewer than three results, drop the tag filter. After a search that helped, show ( 💊 B12 🧠 : found N memories about [topic] ✅ ), after storing ( 💊 B12 🧠 : saved to memory ✅ ). Scope types, importance and dates: /b12-memory skill."
@@ -479,9 +323,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
 
   # Add last session / sprint handoff (Tier 0 — never trimmed)
   if [ -n "$LAST_SESSION" ]; then
-    _title="LAST SESSION"
-    [ "$LAST_SESSION_SOURCE" = "global" ] && _title="LAST SESSION (from different project)"
-    CONTEXT="${CONTEXT}$(_section "$_title" "LAST SESSION" "$LAST_SESSION")"
+    CONTEXT="${CONTEXT}$(_section "$LAST_SESSION_TITLE" "LAST SESSION" "$LAST_SESSION")"
   fi
 
   # Add content guardrails (Tier 0 — never trimmed, v12 F9)
@@ -517,10 +359,9 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
     CONTEXT="${CONTEXT}${_NL}${ROUTING_WARN}"
   fi
 
-  # Cursor MDC globs Auto-Attached + PageRank file-rank (Plan §B3) —
-  # surface rules whose globs match active files (extracted from
-  # LAST_SESSION) and the top-5 import-graph-central files. Cursor's own
-  # runtime is unaffected; this primes B12 sessions with the same signal.
+  # Cursor MDC globs Auto-Attached (Plan §B3) — surface rules whose globs
+  # match active files (extracted from LAST_SESSION). Cursor's own runtime
+  # is unaffected; this primes B12 sessions with the same signal.
   CURSOR_HINT=""
   if [ -d "$CWD/.cursor/rules" ] && [ -x "$VENV_PYTHON" ]; then
     _ACTIVE_FILES=""
@@ -530,66 +371,6 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
         | sort -u | head -10 | tr '\n' ' ')
     fi
     CURSOR_HINT=$("$VENV_PYTHON" "$B12_SCRIPTS/cursor_mdc.py" --lines "$CWD" $_ACTIVE_FILES 2>/dev/null)
-  fi
-
-  PAGERANK_HINT=""
-  if [ -d "$CWD" ] && [ -x "$VENV_PYTHON" ] && [ -f "$B12_SCRIPTS/file_pagerank.py" ]; then
-    # ── Memory-safety guard (the 2026-06 OOM fix) ──────────────
-    # Never let pagerank walk a giant tree. Resolve symlinks so a symlinked
-    # $HOME or nested mount can't slip past the equality checks, then require
-    # being inside a git work tree and a BOUNDED candidate-file pre-count before
-    # invoking python.
-    _PR_CWD=$(cd "$CWD" 2>/dev/null && pwd -P)
-    _PR_HOME=$(cd "$HOME" 2>/dev/null && pwd -P)
-    _PR_MAX="${B12_PAGERANK_MAX_NODES:-20000}"
-    # Non-integer env value → fall back to the default (mirror file_pagerank's
-    # robust _env_int). After this _PR_MAX is always a non-negative integer.
-    case "$_PR_MAX" in (*[!0-9]*|'') _PR_MAX=20000 ;; esac
-    # Use git's own work-tree detection rather than testing for `.git` at $CWD:
-    # that only matched a repo ROOT, so launching in a subdirectory (e.g.
-    # repo/packages/api) or a linked worktree wrongly skipped pagerank. $HOME is
-    # still excluded by the equality check above even if it is itself a repo.
-    if [ -n "$_PR_CWD" ] && [ "$_PR_CWD" != "$_PR_HOME" ] && [ "$_PR_CWD" != "/" ] \
-       && git -C "$_PR_CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      # The pre-count and rank phases SHARE the remaining watchdog budget so
-      # their combined wall time can't trip the 15s TERM trap (exit 143) on a
-      # valid repo. _PR_CFG is the per-phase ceiling (0 = wall-clock-kill opt-out).
-      _PR_CFG=$(_pr_cfg_budget)
-      _PR_REM=$(_pr_remaining)
-      if [ "$_PR_MAX" -le 0 ]; then
-        # Cap disabled (B12_PAGERANK_MAX_NODES=0) — honor the documented opt-out:
-        # skip the pre-count gate, rank directly. Still bounded by the $HOME/git
-        # guards + process-group kill + watchdog trap + SIGALRM/sparse guards.
-        if [ "$_PR_REM" -ge 2 ]; then
-          if [ "$_PR_CFG" -gt 0 ]; then
-            _RK=$_PR_CFG; [ "$_RK" -gt "$_PR_REM" ] && _RK=$_PR_REM
-          else
-            _RK=0   # opt-out: no pagerank-level kill, watchdog-bounded
-          fi
-          _set_pagerank_hint "$_PR_CWD" "$_RK"
-        fi
-      elif [ "$_PR_REM" -ge 2 ]; then
-        # Bounded pre-count via _pagerank_precount (a TRACKED background `find`).
-        # Give it min(cfg, remaining) — but a forced floor so it can decide even
-        # at TIMEOUT_S=0. It sets _PR_COUNT (or -1 on traversal timeout).
-        if [ "$_PR_CFG" -gt 0 ]; then _PC=$_PR_CFG; else _PC=8; fi
-        [ "$_PC" -gt "$_PR_REM" ] && _PC=$_PR_REM
-        _pagerank_precount "$_PR_CWD" "$_PR_MAX" "$_PC"
-        if [ "${_PR_COUNT:-0}" -gt 0 ] && [ "${_PR_COUNT:-0}" -le "$_PR_MAX" ]; then
-          # Re-check remaining AFTER the pre-count: a slow pre-count must not
-          # leave the rank pass to overrun the watchdog — skip rank if <2s left.
-          _PR_REM=$(_pr_remaining)
-          if [ "$_PR_REM" -ge 2 ]; then
-            if [ "$_PR_CFG" -gt 0 ]; then
-              _RK=$_PR_CFG; [ "$_RK" -gt "$_PR_REM" ] && _RK=$_PR_REM
-            else
-              _RK=0
-            fi
-            _set_pagerank_hint "$_PR_CWD" "$_RK"
-          fi
-        fi
-      fi
-    fi
   fi
 
   # Teammate context (Plan §B2) — only fires when THIS session is a
@@ -647,9 +428,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   fi
 
   _add_what_fits "MEMORY USAGE FEEDBACK" "FEEDBACK" "$FEEDBACK_HINT"
-  _add_what_fits "CROSS-PROJECT" "CROSS-PROJECT" "$CROSS_PROJECT_HINT"
   _add_what_fits "CURSOR RULES (auto-attached)" "CURSOR RULES" "$CURSOR_HINT"
-  _add_what_fits "LIKELY-NEXT FILES (pagerank)" "LIKELY-NEXT" "$PAGERANK_HINT"
   _add_what_fits "MEMORY PRE-FETCH" "PRE-FETCH" "$MEMORY_PREFETCH"
   CONTEXT="${CONTEXT:0:$MAX_CONTEXT_CHARS}"
 
@@ -661,8 +440,13 @@ elif [ "$SOURCE" = "compact" ]; then
   # v6: includes behavioral instructions + memory pre-fetch
   # so the LLM retains B12 knowledge after context compression
   # ═══════════════════════════════════════════════════════════
-  STAGING_DIR="$B12_BASE/memory-staging"
   STAGED_CONTEXT=""
+
+  # What the prompt hook has shown so far went with the old context, so it may come again. A subagent that was
+  # compacted has a context of its own; that of the session is still there.
+  if [ -n "$SESSION_ID" ] && [ -z "$(printf '%s' "$INPUT" | jq -r '.agent_id // ""' 2>/dev/null)" ]; then
+    rm -f "$B12_BASE/state/session-injected-${SESSION_ID:0:12}.txt" "$B12_BASE/state/session-tok-${SESSION_ID:0:12}.txt"
+  fi
 
   # The notes come from the transcript as it is now, not from the PreCompact hook: Claude Code may prepare
   # a compaction half an hour before it happens. The transcript is the one of the main session, not of a subagent.
@@ -674,11 +458,10 @@ elif [ "$SOURCE" = "compact" ]; then
 
   # Load working memory (active files, modified files, search patterns)
   WORKING_MEM=""
-  WM_FILE="$STAGING_DIR/working-memory.json"
+  WM_FILE="$B12_BASE/state/working-memory-${SESSION_ID:0:12}.json"
   if [ -f "$WM_FILE" ] && command -v jq &>/dev/null; then
     WM_AGE=$(( $(date +%s) - $(file_mtime "$WM_FILE") ))
-    # One file for all sessions: only what this one left there, in the last two hours
-    if [ "$WM_AGE" -lt 7200 ] && [ "$(jq -r '.session_id // ""' "$WM_FILE" 2>/dev/null)" = "$SESSION_ID" ]; then
+    if [ "$WM_AGE" -lt 7200 ]; then   # only what was touched in the last two hours
       WM_MODIFIED=$(jq -r '.modified_files // [] | .[0:8] | join(", ")' "$WM_FILE" 2>/dev/null)
       WM_ACTIVE=$(jq -r '.active_files // [] | .[0:8] | join(", ")' "$WM_FILE" 2>/dev/null)
       WM_SEARCH=$(jq -r '.search_patterns // [] | .[0:5] | join(", ")' "$WM_FILE" 2>/dev/null)
@@ -713,7 +496,6 @@ elif [ "$SOURCE" = "compact" ]; then
   # Working memory (file context from the session)
   [ -n "$WORKING_MEM" ] && CONTEXT="${CONTEXT}${_NL}${_NL}${WORKING_MEM}"
   _add_what_fits "MEMORY PRE-FETCH" "PRE-FETCH" "$MEMORY_PREFETCH"
-  _add_what_fits "CROSS-PROJECT" "CROSS-PROJECT" "$CROSS_PROJECT_HINT"
   CONTEXT="${CONTEXT:0:$MAX_CONTEXT_CHARS}"
 
   _answer "${CONTEXT}${_NL}${_NL}Continue where you left off."

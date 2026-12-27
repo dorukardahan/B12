@@ -100,7 +100,8 @@ fi
 # Clean up staging files for this session
 rm -f "$STAGING_DIR/precompact-${SESSION_ID}.txt" 2>/dev/null
 # and the counters and lists that the hooks keep for each session, a month after their last use
-find "$B12_BASE/state" -maxdepth 1 -type f \( -name 'instr-loaded-dedup-*' -o -name 'session-*' -o -name 'topicshift-*' \) -mtime +30 -delete 2>/dev/null
+find "$B12_BASE/state" -maxdepth 1 -type f \( -name 'instr-loaded-dedup-*' -o -name 'session-*' -o -name 'topicshift-*' -o -name 'working-memory-*' -o -name 'pagerank-*' \) -mtime +30 -delete 2>/dev/null
+rm -f "$STAGING_DIR/working-memory.json" "$STAGING_DIR/working-memory.json.lock"   # one for all sessions, in older versions
 
 if b12_session_forgotten "$SESSION_ID"; then
   cleanup_antigravity_transcript

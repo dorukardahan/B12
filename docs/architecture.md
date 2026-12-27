@@ -50,7 +50,6 @@ Session lifecycle:
        |                                + last session summary
        |                                + scope instructions
        |                                + latest memories of the project
-       |                                + cross-project hints
        |                                + feedback alerts
        v
 [UserPromptSubmit] ─── every prompt ──> Memories that share a name with the
@@ -101,11 +100,11 @@ A markdown file in the project memory directory:
 ### Layer 6: Working Memory (conversation momentum)
 
 Tracks the files and patterns you're actively working with:
-- `~/.B12/memory-staging/working-memory.json`
+- `~/.B12/state/working-memory-<session>.json`, one for each session
 - Populated by PostToolUse hook on Read/Edit/Write/Glob/Grep
 - Loaded by SessionStart after context compaction
-- Contains: active files (read), modified files (edited/written), search patterns
-- Resets on session change, expires after 2 hours
+- Contains: active files (read), modified files (edited/written), search patterns. A file of the project stands there with its path in it. Files below `/tmp` and the `tool-results` folders of the host are left out
+- Expires after 2 hours
 - Best for: Maintaining context about "what was I just doing?" after compaction
 
 ## Hook design details
@@ -117,19 +116,19 @@ Tracks the files and patterns you're actively working with:
 On `startup` or `resume`:
 1. Detects setup context (personal vs work) from path patterns
 2. Loads `user-profile.md` if recently updated (within 7 days)
-3. Loads `{project}-latest.md` session summary (or global fallback)
-4. Loads cross-project topic hints from the consolidation index: the topics (hand-written tags) this project shares with others, the most frequent first
-5. Loads feedback digest alerts (if recent)
-6. Adds up to five memories of this project (`scripts/start_memories.py`): what was stored on purpose, the newest first, each with its date and none twice. Sentences a hook picked up are left out, because without their context they read like work going on now. Blind readers compared this list with the former one (important memories that carry the tag or only mention the name of the project, and two for all projects) at 20 real starts: 17 votes to 2. The start hook of Codex and the OpenCode plugin show the same list. In a subfolder the memories of the project it belongs to count as well
-7. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
-8. Adds the optional parts in the order of their value: alerts, topics of other projects, Cursor rules, the likely next files, these memories. One that would make the text longer than 6000 characters is left out as a whole. After a compaction the memories come before the topics
-9. Outputs as `additionalContext` JSON
+3. Loads the note of the last session: `{project}-handoff.md` of the last 24 hours, or `{project}-latest.md` (or the last session of any project when this one has no notes). A session that is resumed is not told of itself, because its conversation is loaded again, and a summary that an old version wrote with "User messages: 0" is left out
+4. Loads feedback digest alerts (if recent)
+5. Adds up to five memories of this project (`scripts/start_memories.py`): what was stored on purpose, the newest first, each with its date and none twice. Sentences a hook picked up are left out, because without their context they read like work going on now. Blind readers compared this list with the former one (important memories that carry the tag or only mention the name of the project, and two for all projects) at 20 real starts: 17 votes to 2. The start hook of Codex and the OpenCode plugin show the same list. In a subfolder the memories of the project it belongs to count as well
+6. Combines everything with the memory policy (`config/memory-policy.md`) and the tags of this project. After a compaction the same text comes again. `tests/test_memory_policy.py` checks that the hook, the skills, the templates of all tools and the MCP server state this policy word for word
+7. Adds the optional parts in the order of their value: alerts, Cursor rules, these memories. One that would make the text longer than 6000 characters is left out as a whole
+8. Outputs as `additionalContext` JSON
 
 On `compact`:
 1. Makes the notes of this session from its transcript (`scripts/session_note.py`): the last ten requests of the user, how the last reply opens, the work it names as open, the question it ends with, and the changed files that still exist. The latest three requests get most room (800, 500 and 400 characters), because a condition or the next step often stands at the end; older ones get 200, and all together 2,200. The middle of a request is never cut out: two halves read like one sentence the user never said, and two blind readers of 24 pairs found that form worse. This happens here and not in the PreCompact hook, because Claude Code may prepare a compaction long before it happens: in 10 of 222 real ones it did, up to 44 minutes, and 9 of these notes held an old reply
 2. Loads Working Memory (active/modified files, search patterns)
 3. If there are notes: injects them + Working Memory. When they do not fit into the 6000-char cap beside the instructions, whole lines are cut at their end. The most important lines stand first, the latest before older ones
-4. Adds the memories of the project and the topics of other projects, if they fit
+4. Adds the memories of the project, if they fit
+5. Empties the list of memories that the session has seen, and its token count: they went with the old context and may be shown again. When a subagent was compacted, the list stays
 
 `memory-codex-session-start.sh` puts the same notes first when Codex has compacted a session, before a goal and the recent memories, because Codex takes only about 9,000 bytes. When the notes cannot be made, the reason is in `memory-errors.log` or `codex-hook-errors.log`.
 
@@ -150,15 +149,15 @@ The hook asks the embed daemon one question (op `prompt_recall`, `scripts/prompt
 2. **Meaning.** The score is the cosine between the memory and the sentences of the prompt that carry a name. It gets a little more for a memory stored with `memory_store`, for the same project and for a rare name, and a little less with age and in a prompt with many names. It has to reach 0.62.
 3. **Left out**: session summaries, progress notes, expired rows, raw tool failures, half sentences from older automatic captures, copies that read the same or were cut off, and what this session has seen already.
 
-At most three memories are shown, as `[type|src:session|imp:importance|proj:project] text`. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 86%, and a memory that was needed is found about as often as before.
+At most three memories are shown, as `[type|date|src:session|imp:importance|proj:project] text`, with the date they were stored, because an old state reads like the present one. A similar meaning alone is not enough: on a real store the nearest memory scored about the same whether it fitted or not. Judged by hand on 101 real prompts, 13% of what the former keyword search showed belonged to the prompt; with this rule it is 86%, and a memory that was needed is found about as often as before.
 
-Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. A daemon of an older version, or one that a job started with another embedding model, cannot answer: the hook asks it to stop, at most once in ten minutes, and the next prompt starts the right one. `./install.sh --health` asks the same question and warns. It skips prompts under 15 characters, slash commands and host notifications (`<task-notification>`), reads only the first and last 1,500 characters of a long one, and waits at most one second for the daemon. Further limits:
+Without the daemon, or while it loads the model, the hook shows nothing and starts the daemon for the next prompt. A daemon of an older version, or one that a job started with another embedding model, cannot answer: the hook asks it to stop, at most once in ten minutes, and the next prompt starts the right one. `./install.sh --health` asks the same question and warns. It skips prompts under 15 characters, slash commands, host notifications (`<task-notification>`) and the reports of subagents and teammates (`<agent-message>`, `<teammate-message>`), reads only the first and last 1,500 characters of a long one, and waits at most one second for the daemon. Further limits:
 
 - **T1 per-turn cap** (~800 tokens, header included): only whole memories, as many as fit
 - **T2 cumulative cap** (~80K tokens per session): logs to `memory-logs/token-budget-skips.jsonl` and shows nothing more
-- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory, or a copy that reads the same, is shown once per session
+- **T3 dedup ledger** (`state/session-injected-<sid>.txt`): a memory, or a copy that reads the same, is shown once per session, and again after a compaction
 
-Every lookup is logged as `hook_retrieval` in `memory-logs/feedback.jsonl`. Shown memories get an FSRS review in the background, and a warning when a `contradicts` edge leads to another memory.
+Every lookup is logged as `hook_retrieval` in `memory-logs/feedback.jsonl`. Shown memories get an FSRS review in the background.
 
 ### PreToolUse hook (v1)
 
@@ -264,7 +263,7 @@ The checkpoint, `Stop`, `SubagentStop`, PreCompact and SessionEnd hooks, `codex_
 
 **Checkpoint hook**: every 15 tool calls or 10 minutes, scans the first 4,000 characters of written prose (`.md`, `.txt` and similar, not code files) and of a `tool_result` field when the host sends one, and stores the statements that match the shared patterns. With them it stores what the `Stop`, `SubagentStop` and goal hooks have left in the buffer of the session, from three entries on, also when its own call holds nothing to scan. The output of failed commands is not stored: it says that something failed, and the reply says why. The shell command, search pattern and file path are not scanned, and a statement that `shared_patterns.looks_like_code()` flags (shell plumbing such as `2>&1 | tail`, several CLI flags, brace or quote runs, fewer than four words) is dropped. The reasoning pattern does not match inside a word or a flag, so `--since 2026-07-16` is not a reason. Before this, command pieces such as `since 2026-07-16 --full 2>&1 | tail -8` made up 11% of the active memories on one install.
 
-**Working Context hook** (v1): Fires on Read/Edit/Write/Glob/Grep. Extracts the file path or search pattern. Persists to `working-memory.json` with atomic writes (tmp + rename). Tracks session ID to reset on session change.
+**Working Context hook** (v1): Fires on Read/Edit/Write/Glob/Grep. Extracts the file path or search pattern. Persists to `state/working-memory-<session>.json` with atomic writes (tmp + rename).
 
 ## Decay model (FSRS effective stability)
 
@@ -272,13 +271,15 @@ Every memory has a `strength` field (0.3–5.0, default 1.0):
 
 - **Retrieval boost**: +0.2 per access (capped at 5.0)
 - **Weekly decay**: -0.05 for memories not accessed in 7 days (floor at 0.3) _(legacy background process; superseded by the FSRS curve below for retrieval scoring)_
+- **Leaving the search**: the same weekly job (`hooks/memory-feedback-digest.sh`) sets `valid_until` for a memory at the floor that nobody has used for 60 days. That is about 14 weeks after its last use. `memory_search`, the prompt hook and the start text leave such a memory out. It stays in the store, and `memory_update` with `{"valid_until": null}` brings it back
+- **Important memories stay**: the job never touches what was stored on purpose and has an `importance_score` (or the older `importance`) of 1.5 or more, or the tag `important` or `critical` (`IS_IMPORTANT` in `scripts/shared_patterns.py`). A sentence that a hook picked up is not among them, whatever score the hook gave it
 - **Combined scoring**: `0.25 × decay + 0.25 × importance + 0.40 × relevance + 0.10 × strength_score`, where:
   - `decay = max(1 / (1 + age_days / (9 · eff_stability)), 0.01)` — FSRS power-forgetting curve (floor at 0.01)
   - `eff_stability = strength × (1 + 4 × importance)` — both explicit importance and reinforcement (strength) flatten the aging curve; old-but-valuable memories fade slowly, trivial untouched ones decay quickly
   - `strength_score = min(strength / 5, 1)` — normalized access count
   - `importance` normalizes `importance_score` across the **two write-side scales** that coexist in the data — fractional `[0, 0.95]` (`b12_importance.py`) and level multipliers `[0.7, 2.0]` (critical 2.0 / important 1.5 / normal 1.0 / temporary 0.7). A value `≥ 1.0` is a level multiplier and is divided by 2 (2.0→1.0, 1.5→0.75, 1.0→0.5); a fractional value `< 1.0` passes through unchanged; missing / null / non-numeric defaults to the `0.50` baseline; the result is clamped to `[0, 1]` (see RET-3)
 
-This creates natural selection: memories that are frequently useful or explicitly marked important survive and get easier to find. Memories that were stored but never retrieved gradually fade but never fully disappear (decay floor at 0.01).
+This creates natural selection: memories that are used or marked as important stay in the search and get easier to find, and the rest leaves it.
 
 ## FTS5 hybrid search
 
@@ -453,31 +454,20 @@ Resources complement tools by providing passive, cacheable content that any MCP 
 Three cooperating hooks (Codex review PR #49 noted the split — earlier draft attributed all responsibilities to `memory-subagent-start.sh` alone, which was wrong):
 
 - **`hooks/memory-team-create.sh`** — PostToolUse hook matching the `TeamCreate` tool. Writes `~/.B12/state/team-<team_id>.json` capturing the team roster (per-member `agent_id`, `agent_type`, `name`) plus the caller session_id for re-entry lookups.
-- **`hooks/memory-subagent-start.sh`** — fires when a teammate Claude actually starts up. Tails the parent transcript for the last `Agent` / `Task` tool_use to recover the original task description (subagent payloads don't carry `.description` natively), then performs task-scoped recall (daemon socket first, direct SQLite FTS5 fallback on cold-daemon path).
+- **`hooks/memory-subagent-start.sh`** — fires when a teammate Claude actually starts up. The payload does not tell the task. Claude Code notes in the transcript of the parent which agent it has started, with its id and its task, about 50 ms after the hook begins, so the hook waits up to half a second for that note. For an agent the session waits for there is only the call, and it counts when it is the only open one for this type of agent. Then the hook asks the daemon the same question as for a prompt (`prompt_recall`) and shows up to three memories. It shows nothing when the task cannot be found (the agents of a workflow, or of another agent), when nothing belongs to it, or without the daemon.
 - **`hooks/memory-session-start.sh`** — when launched as a teammate, matches the runtime `CLAUDE_CODE_AGENT_ID` env against `.members[].agent_id` in any recent `team-*.json` file. On hit, injects a `TEAMMATES` block listing co-spawned agents as `additionalContext`. (The team-roster lookup is here, not in subagent-start, because SessionStart fires for every Claude launch including teammates.)
 
 Cross-platform DB-path resolution uses a `case "$(uname -s)"` switch (Darwin / Linux / MINGW / CYGWIN) inline. Future cleanup: extract into a shared `b12_resolve_db_path()` helper in `hooks/_b12_common.sh`.
 
-## Cursor MDC + PageRank surfacing (v11.49+)
+## Cursor MDC surfacing (v11.49+)
 
-SessionStart now surfaces two project-derived context blocks:
+SessionStart surfaces the Cursor rules of the project as **`CURSOR RULES`**. `scripts/cursor_mdc.py` parses `.cursor/rules/*.mdc` YAML frontmatter (stdlib-only) and emits the rule body for every Auto-Attached rule whose `globs` pattern matches at least one file in the current Working Memory. Globs use `fnmatch`-style matching; multiple globs OR together per rule.
 
-- **`CURSOR RULES`** (`scripts/cursor_mdc.py`): parses `.cursor/rules/*.mdc` YAML frontmatter (stdlib-only) and emits the rule body for every Auto-Attached rule whose `globs` pattern matches at least one file in the current Working Memory. Globs use `fnmatch`-style matching; multiple globs OR together per rule.
-- **`LIKELY-NEXT FILES`** (`scripts/file_pagerank.py`): pure-numpy PageRank over the import graph of the project's `.py`/`.ts`/`.tsx`/`.js`/`.jsx` files. Cached at `~/.B12/state/pagerank-<repo-hash>.json` with a 24h TTL and git HEAD invalidation; recomputed on first SessionStart after a new commit.
+The block is token-budgeted within the SessionStart 6000-char cap.
 
-Both blocks are token-budgeted within the SessionStart 6000-char cap and trim before older tier-1b/1c sections.
+## Memory self-guard of the daemons
 
-### PageRank memory safety (the 2026-06 OOM fix)
-
-The original `file_pagerank._pagerank` built a **dense `n × n` float32 matrix with no node cap**, and both SessionStart and `b12_smoke.sh` ran it against `$HOME` (~167k code files). At `n = 167k` that matrix is ~112 GB *per process*; several concurrent runs exhausted 64 GB of RAM, starved WindowServer, and tripped the macOS userspace watchdog → kernel panic + reboot. The fix is defense-in-depth — any **one** layer prevents the crash; together they make it unreachable:
-
-1. **Sparse power iteration.** `_pagerank` now iterates over the adjacency lists as three flat `(src, dst, weight)` arrays with a vectorized `np.add.at` scatter-add — O(nodes + edges) memory, never a dense matrix. A 100k-node graph costs a few MB; verified to reproduce the former dense ranking to float rounding (top-N identical).
-2. **Node cap.** `top_n` refuses a root with more than `B12_PAGERANK_MAX_NODES` (default 20000) candidate files — it logs the reason and returns `[]` *before* reading any file, so a giant tree is never walked/read.
-3. **SessionStart guard.** The hook skips pagerank entirely when the CWD is `$HOME` / `/`, is not a git repo, or fails a **cheap bounded pre-count** (`find … | head -n MAX+1`, which closes the pipe so `find` stops early instead of walking an unbounded tree). It runs the Python under a hard wall-clock budget and **kills the whole process group** on expiry (`timeout -s KILL` where available; otherwise background + poll + `kill -KILL -<pgid>`) so an orphaned numpy child can never survive the hook — the exact path that leaked the runaway allocator.
-4. **Process self-limits.** Run as a script, `file_pagerank` installs a SIGALRM wall-clock self-timeout (`B12_PAGERANK_TIMEOUT_S`, default 8s — orphan-proof), calls `os.setsid()` (so the hook's group-kill is clean), and best-effort sets `RLIMIT_AS` (`B12_PAGERANK_MAX_MEM_MB`, default 2048; a real backstop on Linux, a no-op on macOS).
-5. **Smoke harness.** `b12_smoke.sh` drives the hooks against a tiny throwaway git repo, never `$HOME`.
-
-Long-lived daemons (`embed_daemon.py`, `b12_mcp_daemon.py`) additionally carry a `getrusage(ru_maxrss)`-based RSS self-guard (`shared_patterns.rss_exceeds`): above `B12_EMBED_MAX_RSS_MB` / `B12_MCP_MAX_RSS_MB` they log and exit cleanly so the host respawns a fresh process. `getrusage` is a pure read, so the guard works on macOS — unlike `RLIMIT_AS` / `ulimit -v`, which Darwin does not enforce.
+Long-lived daemons (`embed_daemon.py`, `b12_mcp_daemon.py`) carry a `getrusage(ru_maxrss)`-based RSS self-guard (`shared_patterns.rss_exceeds`): above `B12_EMBED_MAX_RSS_MB` / `B12_MCP_MAX_RSS_MB` they log and exit cleanly so the host respawns a fresh process. `getrusage` is a pure read, so the guard works on macOS — unlike `RLIMIT_AS` / `ulimit -v`, which Darwin does not enforce.
 
 ## Exact-KNN recall over memory_embeddings (v11.49+; default-on since 2026-06-19)
 

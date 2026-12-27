@@ -52,7 +52,7 @@ Documentation lives in: `README.md`, `docs/setup.md`, `docs/architecture.md`, `C
 
 ## Key technical constraints
 - `B12_DATA_DIR` controls data/state paths (summaries, staging, logs). `B12_HOOK_DIR` controls hook code paths (script imports, embed daemon). They are intentionally separate — data can be per-setup while code stays shared.
-- SessionStart context injection has a 6000-char hard cap: the optional parts are added in the order of their value (feedback, cross-project, Cursor rules, likely files, memories of the project), and one that does not fit is left out as a whole.
+- SessionStart context injection has a 6000-char hard cap: the optional parts are added in the order of their value (feedback, Cursor rules, memories of the project), and one that does not fit is left out as a whole.
 - PreCompact hooks cannot inject context — they can only run side effects
 - SessionStart hooks CAN inject context via `additionalContext` in JSON output
 - The B12 MCP server (`scripts/b12_mcp_server.py`) runs as a child process spawned by the host application (Claude Code, Cursor, etc.)

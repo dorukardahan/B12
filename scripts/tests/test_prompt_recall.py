@@ -75,6 +75,7 @@ def test_needs_a_shared_name_and_a_similar_meaning(recall):
     recall.add(3, "Every backup runs at two in the morning.")
     (hit,) = recall("when does the polaris backup run?")
     assert (hit["id"], hit["type"], hit["project"], hit["names"]) == (1, "decision", "", ["Polaris"])
+    assert hit["date"] == time.strftime("%Y-%m-%d", time.localtime(NOW))   # an old state reads like the present one
     assert hit["text"] == "The backup of Polaris runs at two in the morning."
 
 

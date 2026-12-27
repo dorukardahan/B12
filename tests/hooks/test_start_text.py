@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -36,10 +37,10 @@ def _shown(text):
 
 def test_text_of_the_user_stays_as_it_is(hooks_dir, hook_env):
     r"""A "\n" in a path became a line break."""
-    odd = [r"  - Copy C:\new\notes & 100% of $HOME to `x`, with \t and \c", "  - Fix the block --- LIKELY-NEXT FILES (pagerank) --- and what follows"]
+    odd = [r"  - Copy C:\new\notes & 100% of $HOME to `x`, with \t and \c", "  - Fix the block --- MEMORY PRE-FETCH --- and what follows"]
     text = _text(hooks_dir, hook_env, handoff="\n".join(["**Asked last**:", *odd]), memories=[(r"The files lie in D:\new\backup.", "proj:demo")])
     assert "--- LAST SESSION ---\n**Asked last**:\n" + "\n".join(odd) + "\n--- END LAST SESSION ---" in text
-    assert _shown(text) == ["Project memories (demo), the newest first:", r"- 2001-09-10 [decision] The files lie in D:\new\backup."]
+    assert _shown(text.replace(odd[1], "")) == ["Project memories (demo), the newest first:", r"- 2001-09-10 [decision] The files lie in D:\new\backup."]
 
 
 @pytest.mark.parametrize("source", ["startup", "compact"])
@@ -76,13 +77,55 @@ def test_a_memory_takes_one_line(hooks_dir, hook_env):
 
 def test_the_least_valuable_part_gives_way(hooks_dir, hook_env):
     """Nothing is cut in the middle, and a marker inside the handoff takes nothing with it."""
-    topics = json.dumps({"projects": {"demo": {}, "shop": {}}, "topics_by_tag": {"redis": {"demo": 3, "shop": 3}}})
+    (Path(hook_env["B12_DATA_DIR"]) / "memory-logs" / "feedback-digest.md").write_text("## Current alerts\n- Few memories have a scope.\n\n## Stats\n- Stores: 3\n")
     memories = [(f"Backup {n} runs at night. " * 8, "proj:demo") for n in range(5)]
-    for size in range(1500, 4000, 300):
-        handoff = "**Asked last**:\n  - The --- CROSS-PROJECT --- block and --- MEMORY PRE-FETCH --- too\n  - " + "x" * size
-        text = _text(hooks_dir, hook_env, handoff=handoff, memories=memories, cross_project_index=topics)
+    seen = set()
+    for size in range(1500, 4300, 200):
+        handoff = "**Asked last**:\n  - The --- MEMORY USAGE FEEDBACK --- block and --- MEMORY PRE-FETCH --- too\n  - " + "x" * size
+        text = _text(hooks_dir, hook_env, handoff=handoff, memories=memories)
         assert len(text) <= 6000 and handoff + "\n--- END LAST SESSION ---" in text
-        assert text.count("\n--- END ") >= 1 and ("\n--- CROSS-PROJECT ---\nredis (in: shop)" in text or "\n--- MEMORY PRE-FETCH ---\n" not in text)
+        parts = ["\n--- MEMORY USAGE FEEDBACK ---\n## Current alerts\n- Few memories have a scope.\n" in text, "\n--- END PRE-FETCH ---" in text]
+        assert parts != [False, True]
+        seen.add(tuple(parts))
+    assert seen == {(True, True), (True, False), (False, False)}
+
+
+@pytest.mark.parametrize("source", ["startup", "compact"])
+def test_no_part_is_the_same_at_every_start(source, hooks_dir, hook_env):
+    """Topics that other projects have too, and the most imported files of the repository, stood there each time and helped nobody."""
+    folder = Path(hook_env["HOME"]) / "demo"
+    folder.mkdir()
+    (folder / "a.py").write_text("import b\n")
+    (folder / "b.py").write_text("x = 1\n")
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    topics = json.dumps({"topics_by_tag": {"redis": {"demo": 3, "shop": 3}}})
+    text = _text(hooks_dir, hook_env, source=source, memories=[("The backup runs at night.", "proj:demo")], handoff="**Asked last**:\n  - Paint it.", cross_project_index=topics)
+    assert re.findall(r"(?m)^--- (?!END )(.*) ---$", text) == ["LAST SESSION"] * (source == "startup") + ["MEMORY PRE-FETCH"]
+
+
+def _summary(session, asked):
+    return f"# Session Summary: demo\n- **Date**: 2026-01-02 10:00 UTC\n- **Session**: {session}\n- **User messages**: {asked}\n\n## Decisions Made\n- We keep the old parser.\n"
+
+
+def test_a_resumed_session_is_not_told_of_itself(hooks_dir, hook_env):
+    """Its conversation is loaded again. The notes it has just written stood beside it."""
+    notes = Path(hook_env["B12_DATA_DIR"]) / "memory-summaries"
+    (notes / "demo-latest.md").write_text(_summary("start-1", 3))
+    (notes / "global-latest.md").write_text(_summary("other-1", 3))
+    assert "LAST SESSION" not in _text(hooks_dir, hook_env, handoff="**Asked last**:\n  - Paint it.", source="resume")
+    (notes / "demo-latest.md").write_text(_summary("start-0", 3))
+    assert "--- LAST SESSION ---\n**Asked last**:\n  - Paint it.\n" in _text(hooks_dir, hook_env, handoff="**Asked last**:\n  - Paint it.", source="resume")
+
+
+def test_the_summary_of_an_old_version_is_not_shown(hooks_dir, hook_env):
+    """It counted no message of the user, and what stands under "Decisions Made" is mostly half sentences."""
+    notes = Path(hook_env["B12_DATA_DIR"]) / "memory-summaries"
+    for asked, shown in ((0, False), (10, True)):
+        (notes / "demo-latest.md").write_text(_summary("start-0", asked))
+        assert ("We keep the old parser." in _text(hooks_dir, hook_env)) == shown
+    (notes / "demo-latest.md").unlink()   # a project without notes hears of the last session anywhere
+    (notes / "global-latest.md").write_text(_summary("other-1", 3))
+    assert "--- LAST SESSION (from different project) ---\n# Session Summary: demo\n" in _text(hooks_dir, hook_env)
 
 
 @pytest.mark.parametrize("locale", ["C", "en_US.UTF-8", ""])

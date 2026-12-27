@@ -1,7 +1,7 @@
 #!/bin/bash
 # B12 Memory System - PostToolUse Working Memory Tracker (v1)
 # Tracks active files and search patterns during conversation
-# Persists to working-memory.json for use after compaction
+# Persists to state/working-memory-<session>.json for use after compaction
 #
 # Fires on: Read, Edit, Write, Glob, Grep (PostToolUse)
 # Output: empty JSON (side-effect only)
@@ -19,9 +19,9 @@ INPUT=$(cat)
 # are joined by U+001F (unit separator), not @tsv: TAB is IFS-whitespace so
 # `IFS=$'\t' read` collapses runs and DROPS empty fields; U+001F is
 # non-whitespace so read preserves every (possibly empty) field. Scalars only
-# (tool_name/session_id + the two tool_input scalars used below).
-IFS=$'\x1f' read -r TOOL_NAME SESSION_ID FILE_PATH PATTERN \
-  < <(printf '%s' "$INPUT" 2>/dev/null | jq -r '[.tool_name // "", .session_id // "", (.tool_input.file_path // ""), (.tool_input.pattern // "")] | join("\u001f")' 2>/dev/null)
+# (tool_name/session_id/cwd + the two tool_input scalars used below).
+IFS=$'\x1f' read -r TOOL_NAME SESSION_ID CWD FILE_PATH PATTERN \
+  < <(printf '%s' "$INPUT" 2>/dev/null | jq -r '[.tool_name // "", .session_id // "", .cwd // "", (.tool_input.file_path // ""), (.tool_input.pattern // "")] | join("\u001f")' 2>/dev/null)
 
 # shellcheck disable=SC1091
 . "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
@@ -31,9 +31,8 @@ if b12_session_forgotten "$SESSION_ID"; then
 fi
 
 B12_BASE="${B12_DATA_DIR:-$HOME/.B12}"
-STAGING_DIR="$B12_BASE/memory-staging"
-WM_FILE="$STAGING_DIR/working-memory.json"
-mkdir -p "$STAGING_DIR" 2>/dev/null
+WM_FILE="$B12_BASE/state/working-memory-${SESSION_ID:0:12}.json"
+mkdir -p "$B12_BASE/state" 2>/dev/null
 
 NOW=$(date +%s)
 
@@ -62,9 +61,18 @@ if [ -z "$ENTITY" ] || [ "$ENTITY" = "null" ]; then
   exit 0
 fi
 
-# For files, use basename (shorter, more meaningful)
-if [ "$ENTITY_TYPE" = "file" ] || [ "$ENTITY_TYPE" = "modified" ]; then
-  ENTITY=$(basename "$ENTITY" 2>/dev/null || echo "$ENTITY")
+# A file of the project by its path in it, any other by its whole path. Temporary files say nothing about the work.
+if [ "$ENTITY_TYPE" != "search" ]; then
+  case "$ENTITY" in
+    */tool-results/*) ENTITY="" ;;
+    "${CWD:-?}"/*) ENTITY="${ENTITY#"$CWD"/}" ;;
+    "$HOME"/*) ENTITY="~/${ENTITY#"$HOME"/}" ;;
+    /tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) ENTITY="" ;;
+  esac
+  if [ -z "$ENTITY" ]; then
+    echo '{}'
+    exit 0
+  fi
 fi
 
 # Truncate search patterns
@@ -86,7 +94,7 @@ session_id = sys.argv[4]
 now = int(sys.argv[5])
 
 # Concurrency lock (Codex PR #24 P2): backgrounded S1 fires can overlap on
-# the same working-memory.json; without serialization the read-modify-write
+# the same file; without serialization the read-modify-write
 # can drop an entity. fcntl.flock on a sidecar `.lock` makes the read +
 # transform + atomic-rename one logical unit.
 import fcntl as _b12_fcntl
@@ -105,9 +113,7 @@ if os.path.exists(wm_file):
     except (json.JSONDecodeError, IOError):
         pass
 
-# Reset if different session
-if wm.get("session_id") != session_id:
-    wm = {"active_files": [], "modified_files": [], "search_patterns": [], "session_id": session_id, "updated_at": now}
+wm["session_id"] = session_id
 
 # Add entity to appropriate list (dedup, keep most recent first)
 if entity_type == "modified":
@@ -143,7 +149,7 @@ with open(tmp, 'w') as f:
     json.dump(wm, f)
 os.rename(tmp, wm_file)
 PYEOF
-b12_session_forgotten "$SESSION_ID" && grep -qF "\"$SESSION_ID\"" "$WM_FILE" && rm -f "$WM_FILE"   # it may have waited for the lock
+b12_session_forgotten "$SESSION_ID" && rm -f "$WM_FILE"   # it may have waited for the lock
 } >/dev/null 2>&1 &
 disown
 

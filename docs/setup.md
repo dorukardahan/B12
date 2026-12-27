@@ -343,7 +343,7 @@ launchctl load ~/Library/LaunchAgents/launchd-quality-audit.plist
 | Agent | Schedule | What it does |
 |-------|----------|-------------|
 | `com.b12.memory-backup` | Daily 1:00 AM | WAL-safe DB backup, 7-day rotation, integrity check |
-| `com.b12.memory-consolidate` | Daily 2:00 AM | Dedup, stale cleanup, cross-project index |
+| `com.b12.memory-consolidate` | Daily 2:00 AM | Dedup, stale cleanup |
 | `com.b12.memory-feedback-digest` | Monday 3:00 AM | Search pattern analysis, usage stats, alerts |
 | `com.b12.memory-quality-audit` | Wednesday 3:00 AM | Health score, scope compliance, strength distribution |
 

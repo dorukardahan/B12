@@ -246,11 +246,11 @@ def _compact(hooks_dir, env, tmp_path, lines, **payload):
     return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
 
 
-def _after_compaction(hooks_dir, env, tmp_path, lines, topics="{}", **more):
+def _after_compaction(hooks_dir, env, tmp_path, lines, **more):
     """The start text after a compaction, and the lines of the notes in it."""
-    base = Path(env["B12_DATA_DIR"])
-    (base / "memory-staging" / "working-memory.json").write_text(json.dumps({"session_id": "s", "modified_files": ["a.py", "b.py"], "active_files": ["c.py"]}))
-    (base / "memory-summaries" / "cross-project-index.json").write_text(topics)
+    state = Path(env["B12_DATA_DIR"]) / "state"
+    state.mkdir(exist_ok=True)
+    (state / "working-memory-s.json").write_text(json.dumps({"modified_files": ["a.py", "b.py"], "active_files": ["c.py"]}))
     text = _compact(hooks_dir, {**env, **more}, tmp_path, lines)
     assert "MEMORY SYSTEM: Context compacted." in text and "Modified: a.py, b.py" in text and len(text) < 6100
     return text, text.split("--- PRE-COMPACTION SUMMARY ---\n")[1].split("\n--- END PRE-COMPACTION ---")[0].split("\n")
@@ -279,11 +279,53 @@ def test_the_notes_after_a_compaction(hooks_dir, hook_env, stored, tmp_path):
     assert stored(tmp_path / "t.jsonl", agent_id="a1") is None   # a subagent has its own hook
 
 
-def test_files_of_another_session_are_not_shown(hooks_dir, hook_env, tmp_path):
-    """All sessions share one file for what they work on."""
-    text = _after_compaction(hooks_dir, hook_env, tmp_path, SESSION)[0]
-    assert "Active: c.py" in text and "Session: s." in text
-    assert "c.py" not in _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id="another")
+def _touch(hooks_dir, env, session, name, path, count):
+    """The hook for file tools; it writes in the background, so this waits until the session has `count` files."""
+    subprocess.run(["bash", str(hooks_dir / "memory-working-context.sh")], env=env, check=True, capture_output=True, timeout=60, input=json.dumps(
+        {"session_id": session, "cwd": "/w/demo", "tool_name": name, "tool_input": {"file_path": path}}).encode())
+    file = Path(env["B12_DATA_DIR"]) / "state" / f"working-memory-{session[:12]}.json"
+    for _ in range(200):
+        if file.exists() and len(json.loads(file.read_text())["active_files"]) == count:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{file.name} has not {count} files")
+
+
+def test_each_session_keeps_the_files_it_works_on(hooks_dir, hook_env, tmp_path):
+    """All sessions shared one file, and each change of another one emptied it."""
+    one, two = "0aa0b0c0-1111-4222-8333-444455556666", "1bb1c1d1-1111-4222-8333-444455556666"
+    for n, name in enumerate(("a1", "a2", "a3"), 1):
+        _touch(hooks_dir, hook_env, one, "Edit", f"/w/demo/src/{name}.py", n)
+    _touch(hooks_dir, hook_env, two, "Edit", "/w/demo/b1.py", 1)
+    _touch(hooks_dir, hook_env, one, "Read", "/w/demo/a4.py", 4)
+    text = _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id=one)
+    assert "\n  Modified: src/a3.py, src/a2.py, src/a1.py\n  Active: a4.py, src/a3.py, src/a2.py, src/a1.py\n" in text
+    assert "\n  Modified: b1.py\n  Active: b1.py\n" in _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id=two)
+    assert "WORKING MEMORY" not in _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id="another")
+
+
+def test_temporary_files_are_no_active_files(hooks_dir, hook_env):
+    """In most texts the list held nothing but names such as "bkycfm009.txt", the output of a command."""
+    session, home = "2cc2d2e2-1111-4222-8333-444455556666", hook_env["HOME"]
+    for path in ("/private/tmp/x/out.txt", "/tmp/out.txt", f"{home}/.claude/projects/-w-demo/1/tool-results/b1.txt", "/w/demo/tool-results/b2.txt"):
+        subprocess.run(["bash", str(hooks_dir / "memory-working-context.sh")], env=hook_env, check=True, capture_output=True, timeout=60, input=json.dumps(
+            {"session_id": session, "cwd": "/w/demo", "tool_name": "Read", "tool_input": {"file_path": path}}).encode())
+    time.sleep(0.3)
+    _touch(hooks_dir, hook_env, session, "Read", f"{home}/notes/plan.md", 1)
+    _touch(hooks_dir, hook_env, session, "Edit", "/srv/shared/style.css", 2)
+    files = json.loads((Path(hook_env["B12_DATA_DIR"]) / "state" / f"working-memory-{session[:12]}.json").read_text())
+    assert files["active_files"] == ["/srv/shared/style.css", "~/notes/plan.md"] and files["modified_files"] == ["/srv/shared/style.css"]
+
+
+@pytest.mark.parametrize("payload, left", [({}, []), ({"agent_id": "a1"}, ["session-injected-s.txt", "session-tok-s.txt"]), ({"source": "resume"}, ["session-injected-s.txt", "session-tok-s.txt"])])
+def test_what_was_shown_before_a_compaction_may_come_again(payload, left, hooks_dir, hook_env, tmp_path):
+    """The list of shown memories outlived the context they stood in. That of the session is still there when a subagent is compacted."""
+    state = Path(hook_env["B12_DATA_DIR"]) / "state"
+    state.mkdir()
+    for name in ("session-injected-s.txt", "session-tok-s.txt", "session-injected-other.txt"):
+        (state / name).write_text("4711\n")
+    _compact(hooks_dir, hook_env, tmp_path, SESSION, **payload)
+    assert sorted(p.name for p in state.glob("session-*")) == sorted([*left, "session-injected-other.txt"])
 
 
 def test_the_notes_name_open_work_and_new_files(hooks_dir, hook_env, tmp_path):
@@ -396,10 +438,9 @@ def test_notes_in_other_scripts_are_not_cut_early(locale, hooks_dir, hook_env, t
 
 def test_the_notes_are_shown_as_they_are(hooks_dir, hook_env, tmp_path):
     """A marker of the start text inside a request ended the notes, and a "\\n" in a path became a line break."""
-    odd = ["Fix the --- CROSS-PROJECT --- block and the --- MEMORY PRE-FETCH --- block", r"Copy C:\new\notes & 100% of $HOME to `x`"]
-    topics = json.dumps({"projects": {"demo": {}, "shop": {}}, "topics_by_tag": {"a-topic-with-a-long-name-" * 20 + str(n): {"demo": 3, "shop": 3} for n in range(8)}})
-    text, notes = _after_compaction(hooks_dir, hook_env, tmp_path, [*LONG, *[user(o, **HUMAN) for o in odd], *changed_files(tmp_path), reply("It works.")], topics)
-    assert notes[1:3] == [f"  - {o}" for o in reversed(odd)] and "\n--- CROSS-PROJECT ---\n" not in text   # the real section had to go
+    odd = ["Fix the --- CURSOR RULES --- block and the --- MEMORY PRE-FETCH --- block", r"Copy C:\new\notes & 100% of $HOME to `x`"]
+    notes = _after_compaction(hooks_dir, hook_env, tmp_path, [*LONG, *[user(o, **HUMAN) for o in odd], *changed_files(tmp_path), reply("It works.")])[1]
+    assert notes[1:3] == [f"  - {o}" for o in reversed(odd)]
 
 
 # ── The lines taken from the last reply ─────────────────────

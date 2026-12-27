@@ -62,12 +62,13 @@ if [[ "$PROMPT" =~ ^/[a-zA-Z][a-zA-Z0-9_-]*($|[[:space:]]) ]]; then
   exit 0
 fi
 
-# Skip host notifications such as Claude Code's <task-notification>, sent as a
-# prompt when a background task finishes. They are not the user's words; a search
-# on their task ids and file paths injected unrelated memories (on one install,
-# 18% of all retrievals) and spent the session's token budget.
+# Skip what Claude Code sends as a prompt but the user did not write: the notice
+# that a background task has ended (a search on its task ids and file paths showed
+# unrelated memories, on one install 18% of all retrievals), and the reports of
+# subagents and teammates. Such a report tells what it found by itself, and the
+# memories shown beside it were mostly old states of the same work.
 case "$PROMPT" in
-  "<task-notification>"*) exit 0 ;;
+  "<task-notification>"* | "<agent-message"* | "<teammate-message"*) exit 0 ;;
 esac
 
 DB_PATH="$(b12_get_db_path)"   # P3: cached resolver (avoids a python3 spawn every prompt)
@@ -98,7 +99,7 @@ esac
 # The ids in the first line, then the text: as many whole memories as fit the per-turn cap (T1).
 _OUT=$(printf '%s' "$_RESP" | jq -r --argjson cap "$B12_TOK_PER_TURN_CHARS" '
   def shown: "Memory retrieval (auto, shared names: \([.[].names[]] | unique | join(", "))):" + (map(
-    "\n[\(.type)|src:\(.source_session | if . == "" then "?" else . end)|imp:\(.importance)|proj:\(.project | if . == "" then "?" else . end)] \(.text)") | join(""));
+    "\n[\(.type)|\(.date // "?")|src:\(.source_session | if . == "" then "?" else . end)|imp:\(.importance)|proj:\(.project | if . == "" then "?" else . end)] \(.text)") | join(""));
   reduce (.results // [])[] as $r ([]; if (. + [$r] | shown | length) <= $cap then . + [$r] else . end)
   | (map(.id | tostring) | join(",")), shown' 2>/dev/null)
 RESULT_IDS="${_OUT%%$'\n'*}"
@@ -119,40 +120,6 @@ if ! b12_session_forgotten "$SESSION_ID" && mkdir -p "$FEEDBACK_DIR" 2>/dev/null
 fi
 
 [ "$RESULT_COUNT" -gt 0 ] || exit 0
-
-# ── Contradiction warnings (Phase 2) ─────────────────────────
-CONTRADICTION_WARN=""
-_CONTRA_IDS="$RESULT_IDS"
-# Surface threshold: legacy 0.71-0.79 edges (pre-v12.3) over-emit
-# cross-domain false positives like SQLite vs PostgreSQL. Default 0.85.
-# Codex review PR #57 P2: coerce + validate the env var BEFORE
-# interpolating into SQL. Malformed values (e.g. "abc", "0,85") cause
-# sqlite3 parse failures that, with stderr suppressed, silently kill
-# the contradiction warning. Fall back to default on any parse error.
-_CONTRA_SURFACE_RAW="${B12_CONTRA_SURFACE_THRESHOLD:-0.85}"
-_CONTRA_SURFACE_THRESHOLD=$(awk -v v="$_CONTRA_SURFACE_RAW" 'BEGIN{
-  if (v+0 == v && v+0 >= 0 && v+0 <= 1) { printf("%.4f", v+0) } else { print "0.85" }
-}')
-_CONTRA_HITS=$(sqlite3 "$DB_PATH" "
-  SELECT DISTINCT m.id || ' ' || m2.id
-  FROM memory_graph mg
-  JOIN memories m ON m.content_hash = mg.source_hash
-  JOIN memories m2 ON m2.content_hash = mg.target_hash
-  WHERE m.id IN (${_CONTRA_IDS})
-    AND mg.relationship_type = 'contradicts'
-    AND mg.similarity >= ${_CONTRA_SURFACE_THRESHOLD}
-    AND m2.deleted_at IS NULL
-  LIMIT 3
-" 2>/dev/null)
-if [ -n "$_CONTRA_HITS" ]; then
-  CONTRADICTION_WARN=$'\n[Note: Potential contradictions detected — verify which is current]'
-  while read -r _src_id _tgt_id; do
-    [ -n "$_src_id" ] && [ -n "$_tgt_id" ] && \
-      CONTRADICTION_WARN="${CONTRADICTION_WARN}"$'\n'"  Memory #${_src_id} may conflict with #${_tgt_id}"
-  done <<< "$_CONTRA_HITS"
-fi
-
-[ $(( ${#_CONTEXT} + ${#CONTRADICTION_WARN} )) -le "$B12_TOK_PER_TURN_CHARS" ] && _CONTEXT="${_CONTEXT}${CONTRADICTION_WARN}"
 
 # ── T2 cumulative cap (~80K per session) ──────────────────────
 # Char-based proxy: chars / 4 ≈ tokens (R10 — no real tokenizer in hooks).
