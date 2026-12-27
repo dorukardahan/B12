@@ -11,7 +11,8 @@ pytest_configure runs before any test module is imported, so module-level
 paths (DB_PATH, socket paths) already see the isolated values:
 
 - HOME, the embed runtime dir and the MCP daemon socket point into a private
-  temp tree; inherited B12_* settings are dropped.
+  temp tree; inherited B12_* settings are dropped, and so is every key, token
+  or password: a failing test prints its environment.
 - No-op `launchctl` and `crontab` stubs come first on PATH, so an installer run
   can never load, unload or schedule anything for the real account.
 - The Hugging Face cache keeps its real location so model files are not
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import tempfile
 
@@ -65,7 +67,7 @@ def pytest_configure(config):
     if "HF_HOME" not in os.environ and os.path.isdir(hf_cache):
         os.environ["HF_HOME"] = hf_cache
 
-    for key in [k for k in os.environ if k.startswith("B12_")]:
+    for key in [k for k in os.environ if k.startswith("B12_") or re.search("KEY|TOKEN|SECRET|PASSW|CREDENTIAL", k, re.IGNORECASE)]:
         del os.environ[key]
     os.environ["HOME"] = str(home)
     # On native Windows expanduser() reads USERPROFILE, not HOME.
