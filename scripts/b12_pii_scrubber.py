@@ -34,9 +34,9 @@ _KEY_CHAR = (rf"(?:[^\s\x60'\"\\,;{{]|[,;](?!\s|$|{_NEXT}|[a-zıİ_][a-z0-9ıİ_
              rf"|\\(?!\\{{0,3}}{_QUOTE}{_CLOSED})|{_QUOTE}(?!{_CLOSED}))")
 # Between the name and the value. Markdown and JSON put quotes, backticks or asterisks around the colon. ${NAME:-value} is a variable.
 _IS = r"[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])"
-# The same for the two older rules, without a YAML alias.
+# The same for the two older rules, without a YAML alias. A word that an asterisk closes too is in italics, and no alias.
 _IS_LONG = r"[\s\x60*'\"]{0,40}"
-_ALIAS = rf"[ \t]{{1,9}}\*[a-zıİ_][a-z0-9ıİ_]{{0,60}}{_STOP}"
+_ALIAS = rf"[ \t]{{1,9}}\*[a-zıİ_][a-z0-9ıİ_]{{0,60}}(?![;,.:)}}\]>]{{0,5}}\*){_STOP}"
 # get_token(1), os.environ["KEY_1"], Map<string,int>: a name and a pair of brackets, with nothing glued to its end. Each
 # character can be read in one way only, or a line that does not fit in the end would take minutes: brackets come in pairs,
 # and of the two forms for a blank never both match.
@@ -68,13 +68,15 @@ _PATH = (r"[a-zıİ]:[\\/]|/(?:etc|home|users|usr|var|run|tmp|opt|srv|mnt|app|da
 _ELSEWHERE = r"(?:process|import\.meta)\.env\b|os\.environ\b"
 # some-word-2, src/auth/v2, settings.key_1: words with a short number. As short as this no key can be told from them.
 _WORDS = rf"/?[a-zıİ]{{2,30}}[0-9]{{0,2}}(?:[._\-/][a-zıİ]{{1,30}}[0-9]{{0,2}}|[._\-/][0-9]{{1,2}}[a-zıİ]?){{1,8}}/?{_STOP}"
+# The public address of a contract or an account on a chain, also as a link in Markdown. A private key has 64 hex characters.
+_ACCOUNT = rf"\[?0x[0-9a-f]{{40}}(?:{_STOP}|(?=\]\(|&[a-zıİ_]{{1,30}}=))"
 # A key of 12 characters or more keeps the rules it had, except for what is certainly none.
-_NO_LONG_KEY = rf"{_DATE}|{_ADDRESS}|{_PATH}|{_ELSEWHERE}|{_LONG_CALL}"
+_NO_LONG_KEY = rf"{_DATE}|{_ACCOUNT}|{_ADDRESS}|{_PATH}|{_ELSEWHERE}|{_LONG_CALL}"
 _NO_KEY = (rf"{_PLACEHOLDER}|{_CALL}|{_NO_LONG_KEY}|{_COUNT}|{_WORDS}|[$&][a-zıİ_][a-z0-9ıİ_]{{0,60}}{_STOP}|%[a-zıİ_][a-z0-9ıİ_]{{0,60}}%{_STOP}"
            rf"|![a-zıİ_]{{2,30}}(?:\s|$)|[a-zıİ_.]{{1,40}}\)[.,;:)]|[a-z0-9ıİ_.~%+\-]{{0,7}}&[a-zıİ_]{{2,30}}=")
 # In an address and in a list a plain value ends before the next name.
 _NEXT_NAME = r"[&;,][a-zıİ_][a-z0-9ıİ_]{1,30}[=:]|\\[nrt]"
-_NO_PASSWORD = (r"https?://|[$*&][a-zıİ_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))"
+_NO_PASSWORD = (r"https?://|(?:[$&]|\*(?![^\s*]{1,80}\*))[a-zıİ_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))"
                 r"|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s"
                 rf"|\*{{0,3}}(?:{_PLACEHOLDER}|{_CALL})")
 # Ab(cd: a bracket between two letters counts like a symbol.
@@ -103,6 +105,22 @@ _WORD = (r"(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|we
          r"|nobody|user|users|uses|using|words|wallet|names)(?![a-zıİ]))[a-zıİ]{3,8}(?![a-z0-9ıİ]|['\"]\s{0,2}:)")
 # What stands before a word in a list: "1. ", "- "
 _POINT = r"(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?"
+# The lines of a private key without its END line. Each is a row of these signs, alone in its line. The end of a line can be
+# written out (\n), and code, a quote or a listing puts something around it: "MII..." +, > MII..., 12: MII...
+_KIND = r"(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?"
+_SIGN = r"[A-Za-z0-9+/=]"
+_AROUND = r"[ \t\x60'\",;)\]}|+\\]{0,80}"
+_BREAK = rf"(?:(?:(?:\\{{1,8}}r)?\\{{1,8}}n|\\{{1,8}}r|(?:%0[Dd])?%0[Aa]|<br ?/?>)(?:{_AROUND}(?:\r\n?|\n))?|{_AROUND}(?:\r\n?|\n))"
+_BEFORE = r"[ \t\x60'\">|]{0,40}(?:[0-9]{1,6}[:|.) \t→][ \t\x60'\">|]{0,8})?-?"
+_AFTER = (rf"(?={_AROUND}(?:\\{{1,8}}[nr]|%0[AaDd]|<br|[\r\n]|\.\.|…|(?![\s\S])|{_QUOTE}\s{{0,3}}[,;)\]}}]"
+          r"|[\[(<][ .…]{0,3}(?:[Tt]runc|TRUNC|[Cc]ut|CUT|[Rr]edact|REDACT|[Ss]nip|[Oo]mit|[0-9.…]))|-----)")
+_ONE_WORD = rf"(?:[A-Z]?[a-z]{{1,15}}|[A-Z]{{2,15}}){_AFTER}"
+# A row that is no word also when a sentence goes on behind it, and one that can only be a key.
+_KEY_ROW = (rf"(?:(?:MI[GHIJ]|MC4C|MHcC|MFMC|b3Bl|l[A-Z][A-Za-z]{{2}}|x[VXYc][A-Za-z]{{2}})(?={_SIGN}{{0,8}}[a-z0-9]){_SIGN}{{2,}}|(?={_SIGN}{{0,60}}[0-9])(?={_SIGN}{{0,60}}[A-Z])(?={_SIGN}{{0,60}}[a-z]){_SIGN}{{12,}}"
+            rf"|(?={_SIGN}{{0,60}}[0-9])(?={_SIGN}{{0,60}}[A-Za-z]){_SIGN}{{16,}})")
+_NO_PATH = rf"(?={_SIGN}{{0,60}}?[A-Za-z0-9+=]{{12}}|M[IC]|b3Bl|l[A-Z])"
+_LONG_ROW = (rf"(?<!{_SIGN})(?={_SIGN}{{0,60}}[0-9])(?={_SIGN}{{0,60}}[A-Z])(?={_SIGN}{{0,60}}[a-z])"
+             rf"(?={_SIGN}{{0,60}}?[A-Za-z0-9+=]{{20}}){_SIGN}{{40,}}")
 
 # Pattern catalog. Order matters for `re.sub` chaining — most specific first.
 _PATTERNS = [
@@ -175,11 +193,18 @@ _PATTERNS = [
     # PEM private-key blocks (RSA/EC/OpenSSH/DSA/PKCS#8-ENCRYPTED/PGP) — multi-line,
     # redact whole block. `ENCRYPTED` covers PKCS#8 (ssh-keygen -m PKCS8 / OpenSSL
     # encrypted keys); optional ` BLOCK` covers GPG armored `PGP PRIVATE KEY BLOCK`.
-    # A block that was cut off has no END line: it goes up to the next block or to the end of the text.
+    # A block that was cut off has no END line. Then only its own lines go: a sentence can name the first line of a key file.
     ("pem_private_key", re.compile(
-        r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"
-        r"[^-]*(?:-(?!----(?:BEGIN |END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY))[^-]*)*"
-        r"(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----)?"
+        rf"-----BEGIN {_KIND}-----(?:[^-]*(?:-(?!----(?:BEGIN |END {_KIND}))[^-]*)*-----END {_KIND}(?:-----)?"
+        # below a line of the key, below the first line, and in the same line
+        rf"|(?:(?<={_SIGN}){_BREAK}{_BEFORE}{_SIGN}+{_AFTER}|{_BREAK}{{1,4}}{_BEFORE}(?:(?!{_ONE_WORD}){_SIGN}+{_AFTER}|{_KEY_ROW})"
+        rf"|(?<=-){_SIGN}{{4,}}|[ \t\x60'\",;:|.…_#~*()\[\]{{}}<>]{{0,12}}{_KEY_ROW}|(?<={_SIGN}{{16}})[ \t|,;_#~\x60'\"\\]{{1,8}}(?:{_SIGN}{{20,}}|{_SIGN}+{_AFTER})"
+        # the same with something else in front, as in a list or a log
+        rf"|(?<={_SIGN}){_BREAK}(?:[ \t]{{0,20}}[*\-] {{1,4}}(?!{_ONE_WORD}){_SIGN}+|[^\r\n\\]{{0,80}}?(?:(?<!{_SIGN}){_KEY_ROW}|[:|\]>][ \t]{{1,4}}{_SIGN}+)){_AFTER}"
+        rf"|(?<=-){_BREAK}[^\r\n\\]{{0,80}}?(?<!{_SIGN}){_NO_PATH}{_KEY_ROW}{_AFTER}"
+        rf"|{_BREAK}{_BEFORE}(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID): [^\r\n\\]{{0,200}}"
+        # a long row a little further on: a comment stands between, or the lines of a log begin with the time
+        rf"|(?:(?!-----)[\s\S]){{0,240}}?(?:{_LONG_ROW}|{_BREAK}{_BEFORE}{_NO_PATH}{_KEY_ROW}{_AFTER}))*)"
     )),
     # Addresses carrying inline credentials (scheme://user:pass@host, or redis://:pass@host).
     # Requires the `:pass@` segment so credential-free URIs are left alone. A password can hold almost anything here.

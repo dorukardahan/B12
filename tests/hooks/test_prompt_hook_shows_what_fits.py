@@ -35,6 +35,7 @@ def run(hooks_dir, hook_env):
     for mid, text in ROWS:
         conn.execute("INSERT INTO memories (id, content, content_hash, metadata, created_at) VALUES (?, ?, ?, '{}', 1)", (mid, text, f"h{mid}"))
         conn.execute("INSERT INTO memory_fts (rowid, content, tags) VALUES (?, ?, '')", (mid, text))
+    conn.execute("INSERT INTO memory_graph VALUES ('h1', 'h2', 'contradicts', 0.99)")   # as the model that compared them saw it
     conn.commit()
     conn.close()
     env = {**hook_env, "B12_EMBED_RUNTIME_DIR": sockets.name, "B12_SYNC_CAP_S": "20"}
@@ -80,6 +81,14 @@ def test_a_word_like_earlier_brings_no_order_and_no_guess(run):
     assert run(prompt) == ""                                          # no daemon
     assert run(prompt, {"ok": True, "results": []}) == ""             # nothing fits
     assert run(prompt, {"ok": False, "error": "unknown_op: prompt_recall"}) == ""   # daemon from an older version
+
+
+def test_nothing_is_said_about_contradictions(run):
+    """Most of the pairs that the model had marked did not contradict each other. LC_ALL: where a comma stands before the
+    decimals, the query of the old warning was no SQL, and this test would not see it come back."""
+    reply = {"ok": True, "results": [_hit(1, "We keep SQLite."), _hit(2, "SQLite runs in WAL mode.")]}
+    shown = run("why did we keep SQLite in this service?", reply, LC_ALL="C")
+    assert "WAL mode." in shown and "ontradict" not in shown and "may conflict" not in shown
 
 
 def test_fitting_memories_are_shown_once_per_session(run):

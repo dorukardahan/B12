@@ -37,7 +37,7 @@ var CHAR = String.raw`(?:[^\s\x60'\",{]|[,{](?!${NEXT})|${QUOTE}(?!${CLOSED}))`;
 var KEY_CHAR = String.raw`(?:[^\s\x60'\"\\,;{]|[,;](?!\s|$|${NEXT}|[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{1,30}[=:])|{(?!${NEXT})` + String.raw`|\\(?!\\{0,3}${QUOTE}${CLOSED})|${QUOTE}(?!${CLOSED}))`;
 var IS = String.raw`[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])`;
 var IS_LONG = String.raw`[\s\x60*'\"]{0,40}`;
-var ALIAS = String.raw`[ \t]{1,9}\*[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}${STOP}`;
+var ALIAS = String.raw`[ \t]{1,9}\*[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}(?![;,.:)}\]>]{0,5}\*)${STOP}`;
 var ARGUMENT = String.raw`(?:\"[^\"\n]{0,80}\"|'[^'\n]{0,80}'|[^\s()\[\]'\"]` + String.raw`|(?<=[,=+|:*/?&%<>\-])\s{1,30}(?!\s)|(?<![,=+|:*/?&%<>\-\s])\s(?=[=+|*/?&%<>:\-]))`;
 var ARGUMENTS = String.raw`(?:${ARGUMENT}|\(${ARGUMENT}{0,80}\)|\[${ARGUMENT}{0,80}\]){0,200}`;
 var BRACKETS = String.raw`(?:\(${ARGUMENTS}\)|\[${ARGUMENTS}\]|<(?:[a-z0-9\u0131\u0130_.,|?\[\] ]|<[a-z0-9\u0131\u0130_.,|?\[\] ]{0,60}>){0,60}>)`;
@@ -56,10 +56,11 @@ var FOLDERS = String.raw`\.?[a-z\u0131\u0130]{1,30}[0-9]{0,5}(?:[._\-/]{1,2}[a-z
 var PATH = String.raw`[a-z\u0131\u0130]:[\\/]|/(?:etc|home|users|usr|var|run|tmp|opt|srv|mnt|app|data|dev|private|library|volumes|root|workspace|keys|secrets|config|api)/` + String.raw`|(?:~|\.{1,2})/${FOLDERS}/?(?::[0-9]{1,6})?${STOP}` + String.raw`|id_(?:rsa|dsa|ecdsa|ed25519)(?:_[a-z0-9\u0131\u0130_]{1,30})?${STOP}` + String.raw`|/?${FOLDERS}\.(?:json|ya?ml|toml|ini|conf|cfg|env|pem|key|crt|pub|p12|txt|md|csv|log|html?|py|sh|js|ts|tsx|go|rs|rb|java)(?::[0-9]{1,6})?${STOP}`;
 var ELSEWHERE = String.raw`(?:process|import\.meta)\.env\b|os\.environ\b`;
 var WORDS = String.raw`/?[a-z\u0131\u0130]{2,30}[0-9]{0,2}(?:[._\-/][a-z\u0131\u0130]{1,30}[0-9]{0,2}|[._\-/][0-9]{1,2}[a-z\u0131\u0130]?){1,8}/?${STOP}`;
-var NO_LONG_KEY = String.raw`${DATE}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
+var ACCOUNT = String.raw`\[?0x[0-9a-f]{40}(?:${STOP}|(?=\]\(|&[a-z\u0131\u0130_]{1,30}=))`;
+var NO_LONG_KEY = String.raw`${DATE}|${ACCOUNT}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
 var NO_KEY = String.raw`${PLACEHOLDER}|${CALL}|${NO_LONG_KEY}|${COUNT}|${WORDS}|[$&][a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}${STOP}|%[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}%${STOP}` + String.raw`|![a-z\u0131\u0130_]{2,30}(?:\s|$)|[a-z\u0131\u0130_.]{1,40}\)[.,;:)]|[a-z0-9\u0131\u0130_.~%+\-]{0,7}&[a-z\u0131\u0130_]{2,30}=`;
 var NEXT_NAME = String.raw`[&;,][a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{1,30}[=:]|\\[nrt]`;
-var NO_PASSWORD = String.raw`https?://|[$*&][a-z\u0131\u0130_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))` + String.raw`|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s` + String.raw`|\*{0,3}(?:${PLACEHOLDER}|${CALL})`;
+var NO_PASSWORD = String.raw`https?://|(?:[$&]|\*(?![^\s*]{1,80}\*))[a-z\u0131\u0130_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))` + String.raw`|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s` + String.raw`|\*{0,3}(?:${PLACEHOLDER}|${CALL})`;
 var BRACKET = String.raw`(?<=[a-z\u0131\u0130])[(){}<>\[\]]{1,3}[a-z\u0131\u0130]`;
 var PLAIN = String.raw`[^\s\x60'\"\\0-9!@#$%^&*+~?(){}<>\[\],;]`;
 var A_PASSWORD = String.raw`(?=(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET}))` + String.raw`(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
@@ -69,6 +70,16 @@ var SENTENCE_CHAR = String.raw`(?:(?![.,;:?](?:\s|$)|\)[.,;:?]{0,2}(?:\s|$)|\*{1
 var LIKE_A_PASSWORD = String.raw`(?!${PLACEHOLDER}|${TERM}|${ADDRESS}|${PATH}|/|\$[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}${STOP}|%[0-9]|[a-z\u0131\u0130]{1,10}#[0-9]{1,6}${STOP})` + String.raw`(?=${SENTENCE_CHAR}{0,60}?${LETTER})(?=${SENTENCE_CHAR}{0,60}?[0-9])` + String.raw`(?=${SENTENCE_CHAR}{0,60}?(?:[!@#$%^&+~]|[*?](?=[a-z0-9\u0131\u0130])|[a-z\u0131\u0130][0-9]{1,20}[a-z\u0131\u0130]{1,20}[0-9])|${LETTER}{2,30}[0-9]{3}` + String.raw`|(?:${LETTER}|[0-9]){8,60}${STOP}|(?:${LETTER}|[0-9]){6}(?:-(?:${LETTER}|[0-9]){6}){2}${STOP}|(?:${LETTER}|[0-9]){6,60}(?:[\x60\"]|'(?!${LETTER})|[.,;!?)*]{0,3}(?:[\r\n]|$)|[.,;]\s))` + String.raw`(${SENTENCE_CHAR}{6,})`;
 var WORD = String.raw`(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|were|been|its|his|her|their|them|these|those|than|after|could|should|would` + String.raw`|some|most|many|each|every|everyone|without|within|through|unless|while|who|why|how|does|did|out|down|take|taken|made|makes|store|stored|paste` + String.raw`|nobody|user|users|uses|using|words|wallet|names)(?![a-z\u0131\u0130]))[a-z\u0131\u0130]{3,8}(?![a-z0-9\u0131\u0130]|['\"]\s{0,2}:)`;
 var POINT = String.raw`(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?`;
+var KIND = String.raw`(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?`;
+var SIGN = String.raw`[A-Za-z0-9+/=]`;
+var AROUND = String.raw`[ \t\x60'\",;)\]}|+\\]{0,80}`;
+var BREAK = String.raw`(?:(?:(?:\\{1,8}r)?\\{1,8}n|\\{1,8}r|(?:%0[Dd])?%0[Aa]|<br ?/?>)(?:${AROUND}(?:\r\n?|\n))?|${AROUND}(?:\r\n?|\n))`;
+var BEFORE = String.raw`[ \t\x60'\">|]{0,40}(?:[0-9]{1,6}[:|.) \t\u2192][ \t\x60'\">|]{0,8})?-?`;
+var AFTER = String.raw`(?=${AROUND}(?:\\{1,8}[nr]|%0[AaDd]|<br|[\r\n]|\.\.|\u2026|(?![\s\S])|${QUOTE}\s{0,3}[,;)\]}]` + String.raw`|[\[(<][ .\u2026]{0,3}(?:[Tt]runc|TRUNC|[Cc]ut|CUT|[Rr]edact|REDACT|[Ss]nip|[Oo]mit|[0-9.\u2026]))|-----)`;
+var ONE_WORD = String.raw`(?:[A-Z]?[a-z]{1,15}|[A-Z]{2,15})${AFTER}`;
+var KEY_ROW = String.raw`(?:(?:MI[GHIJ]|MC4C|MHcC|MFMC|b3Bl|l[A-Z][A-Za-z]{2}|x[VXYc][A-Za-z]{2})(?=${SIGN}{0,8}[a-z0-9])${SIGN}{2,}|(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])${SIGN}{12,}` + String.raw`|(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Za-z])${SIGN}{16,})`;
+var NO_PATH = String.raw`(?=${SIGN}{0,60}?[A-Za-z0-9+=]{12}|M[IC]|b3Bl|l[A-Z])`;
+var LONG_ROW = String.raw`(?<!${SIGN})(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])` + String.raw`(?=${SIGN}{0,60}?[A-Za-z0-9+=]{20})${SIGN}{40,}`;
 var PATTERNS = [
   { label: "anthropic", re: /\bsk-ant-[A-Za-z0-9_\-]{40,}\b/g },
   { label: "openai_project", re: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{40,}\b/g },
@@ -121,7 +132,7 @@ var PATTERNS = [
   { label: "stripe", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
   {
     label: "pem_private_key",
-    re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[^-]*(?:-(?!----(?:BEGIN |END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY))[^-]*)*(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----)?/g
+    re: new RegExp(String.raw`-----BEGIN ${KIND}-----(?:[^-]*(?:-(?!----(?:BEGIN |END ${KIND}))[^-]*)*-----END ${KIND}(?:-----)?` + String.raw`|(?:(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}|${BREAK}{1,4}${BEFORE}(?:(?!${ONE_WORD})${SIGN}+${AFTER}|${KEY_ROW})` + String.raw`|(?<=-)${SIGN}{4,}|[ \t\x60'\",;:|.\u2026_#~*()\[\]{}<>]{0,12}${KEY_ROW}|(?<=${SIGN}{16})[ \t|,;_#~\x60'\"\\]{1,8}(?:${SIGN}{20,}|${SIGN}+${AFTER})` + String.raw`|(?<=${SIGN})${BREAK}(?:[ \t]{0,20}[*\-] {1,4}(?!${ONE_WORD})${SIGN}+|[^\r\n\\]{0,80}?(?:(?<!${SIGN})${KEY_ROW}|[:|\]>][ \t]{1,4}${SIGN}+))${AFTER}` + String.raw`|(?<=-)${BREAK}[^\r\n\\]{0,80}?(?<!${SIGN})${NO_PATH}${KEY_ROW}${AFTER}` + String.raw`|${BREAK}${BEFORE}(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID): [^\r\n\\]{0,200}` + String.raw`|(?:(?!-----)[\s\S]){0,240}?(?:${LONG_ROW}|${BREAK}${BEFORE}${NO_PATH}${KEY_ROW}${AFTER}))*)`, "g")
   },
   {
     label: "db_uri",

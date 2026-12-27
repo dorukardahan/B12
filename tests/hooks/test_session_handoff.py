@@ -140,6 +140,19 @@ def test_the_summary_keeps_what_was_decided_last(hooks_dir, hook_env, tmp_path):
     assert section == [f"- {said.format(n)}" for n in (3, 5, 6, 7, 4)]
 
 
+def test_a_sentence_about_a_key_file_costs_the_summary_nothing(hooks_dir, hook_env, tmp_path):
+    """The name of its first line hid all that stood behind it, up to the end of the summary."""
+    header = "-----BEGIN " + "PRIVATE KEY-----"
+    decided, learned = f"We decided to refuse a file that has {header} as its only line, because it was cut off.", "It turns out that the reader stops at an empty line, because the loop ends there."
+    handoff, summary = _end(hooks_dir, hook_env, tmp_path, user(f"What does the reader do after {header} today?", **HUMAN), reply(decided), user("Write the test for it too.", **HUMAN),
+                            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Write", "input": {"file_path": "/w/demo/reader.py", "content": "x"}}]}},
+                            reply(learned), reply(f"The reader looks for {header} now.\n\nNext step: publish the reader before Friday.\n\nShall I publish it today?"))
+    hidden = "[REDACTED:pem_private_key]"
+    for text in ("## Decisions Made\n- " + decided.replace(header, hidden), "- " + learned, "## What the user asked", f"What does the reader do after {hidden} today?", "Write the test for it too.", "## Files modified", "reader.py"):
+        assert text in summary
+    assert f"The reader looks for {hidden} now." in handoff and "publish the reader before Friday" in handoff and "**Question to the user**: Shall I publish it today?" in handoff
+
+
 def test_an_answer_nobody_acted_on_is_shown(hooks_dir, hook_env, tmp_path):
     handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser again.", **HUMAN), reply("It works. Shall I publish it?"), user("Yes", **HUMAN))[0]
     assert handoff == ("**Asked last**:\n  - Test the parser again.\n  - Yes (no reply yet)\n**Last reply** (its opening): It works.\n"

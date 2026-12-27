@@ -2,8 +2,11 @@
 
 Run via:  python3 -m pytest scripts/tests/test_b12_pii_scrubber.py -v
 """
+import base64
 import os
 import sys
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -136,6 +139,64 @@ def test_pem_pgp_private_key_block_redacted():
     assert "lQVYBGabcdef" not in out
 
 
+# Put together here, so that no scanner takes the tests for a leak
+HEADER = "-----BEGIN " + "PRIVATE KEY-----"
+HIDDEN = "[REDACTED:pem_private_key]"
+ROWS = [base64.b64encode(f"an invented key, row {n}, that opens no door.. ".encode()).decode() for n in range(4)]
+LAST = "Qx7mPw=="
+
+
+@pytest.mark.parametrize("behind", [
+    " has to be the first line.", " satırı yoksa dosya okunmaz.", ", and the reader stops there.", "\nThis file was empty.", "\n\nThen we read the next file, and it was fine.",
+    "`, then the rows.\n- Decision: we refuse such a file.\n\n## Key Learnings\n- The reader stops at an empty line.\n\n## Files modified\n- src/reader2.py\n",
+    '", "next": "The reader stops there.", "count": 3}', "\\nThis file was empty.\\n\\n## Files\\n- src/reader2.py", "\n> The reader stops there.\n| a | b |\n| 1 | 2 |", "\n\nReader\n\nIt stops there.",
+])
+def test_a_sentence_behind_the_header_of_a_key_stays(behind):
+    """A bare header took everything up to the end of the text with it."""
+    assert scrub(f"The file begins with {HEADER}{behind}") == f"The file begins with {HIDDEN}{behind}"
+
+
+@pytest.mark.parametrize("form", ["\n{}", "\r\n{}", "\\n{}", "\\\\n{}", "\\r\\n{}", "\n    {}", "\n> {}", "\n| {}", "\n+{}", "\n-{}", "\n- {}", '\\n" +\n  "{}', '",\n  "{}', '", "{}', "\n    12\t{}", "\n12:{}", " {}", "|{}", "%0A{}", "<br>{}",
+                                  "\n2026-12-27T10:00:00Z app[7]: {}"])
+@pytest.mark.parametrize("behind", ["", "\nThen we read the next file.", '"}', "...", " [truncated]", "\n-----END PRIV"])
+def test_a_key_that_was_cut_off_is_covered_to_its_last_line(form, behind):
+    for before in ("", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D4E5F6071\n", " (the old one)", "\n# do not use this one"):
+        for rows in ([*ROWS, LAST], [ROWS[0], ROWS[1][:30]], [ROWS[0][:40]]):
+            text = scrub(f"Look: {HEADER}{before}{''.join(form.format(row) for row in rows)}{behind}")
+            assert HIDDEN in text and [row for row in rows if row[:6] in text or row[-6:] in text] == [], text
+            assert behind.strip(" \n") in text
+
+
+def test_a_whole_key_goes_with_all_that_stands_in_it():
+    text = f"a {HEADER}\nsome words\n\n{ROWS[0]}\n(a note)\nz\n{HEADER.replace('BEGIN', 'END')} b {HEADER} c"
+    assert scrub(text) == f"a {HIDDEN} b {HIDDEN} c"
+
+
+ACCOUNT = "0x" + "a1B2c3D4e5" * 4
+
+
+@pytest.mark.parametrize("form", ["Token: {}", "token={}", "**Token:** `{}`", "Token: *{}*", '{{"token": "{}", "n": 1}}', "The token: {}, on two chains.", "Token: [{}](https://example.org/a)", "https://example.org/?token={}&chain=1", "my_token = '{}'"])
+def test_the_address_of_a_contract_is_no_key(form):
+    """A key of a wallet has 64 hex characters, an address has 40."""
+    assert scrub(form.format(ACCOUNT)) == form.format(ACCOUNT)
+    for value in (ACCOUNT[:-1], ACCOUNT + "f", "0x" + "a1B2c3D4" * 8, ACCOUNT[2:], ACCOUNT + "-" + "z7" * 8, ACCOUNT + "." + "z7" * 8):
+        assert value not in scrub(form.format(value)) and value[-12:] not in scrub(form.format(value))
+
+
+@pytest.mark.parametrize("name", ["Token", "Secret", "API key", "private_key", "client_secret", "gizli anahtar"])
+def test_the_key_of_a_wallet_is_covered(name):
+    assert "a1B2" not in scrub(f"{name}: 0x" + "a1B2c3D4" * 8)
+
+
+@pytest.mark.parametrize("name", ["Token", "Secret", "API key", "ACCESS_TOKEN", "gizli anahtar"])
+@pytest.mark.parametrize("key", ["zebra77zebra77", "Zebra_77_zebra_77", "zebrazebra77"])
+def test_a_key_in_italics_is_no_alias(name, key):
+    for form in ("{}: *{}*", "{}: *{}*, and so on", "{}: *{}.*", "- {}:  *{}*\n"):
+        assert key not in scrub(form.format(name, key))
+    for alias in (f"{name}: *{key}", f"{name}: *{key}\nnext: 1", f"{{a: 1, {name}: *{key}}}"):
+        assert scrub(alias) == alias
+
+
 def test_db_uri_with_credentials_redacted():
     src = "DATABASE_URL=postgres://admin:s3cretPassw0rd@db.internal:5432/app"
     out = scrub(src)
@@ -197,14 +258,4 @@ def test_disable_env_var_skips_scrub():
 
 
 if __name__ == "__main__":
-    import sys
-    rc = 0
-    fns = [v for k, v in dict(globals()).items() if k.startswith("test_")]
-    for fn in fns:
-        try:
-            fn()
-            print(f"OK: {fn.__name__}")
-        except AssertionError as e:
-            print(f"FAIL: {fn.__name__}: {e}")
-            rc = 1
-    sys.exit(rc)
+    sys.exit(pytest.main([__file__, "-q"]))

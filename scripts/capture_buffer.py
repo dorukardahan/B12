@@ -30,13 +30,27 @@ DAY = 86400
 
 @contextmanager
 def _locked(buffer):
-    """One process at a time: the hooks of a session run side by side. The lock ends with the process, also when it is killed."""
-    with open(buffer + ".lock", "a+") as lock:
+    """One process at a time: the hooks of a session run side by side. The lock ends with the process, also when it is killed.
+
+    The checkpoint hook deletes the lock files that nobody has used for a week, and it goes by their time, which does not
+    change when a file is opened. When one was deleted all the same, the next process would lock another file: take that one."""
+    path = buffer + ".lock"
+    for _ in range(20):
+        lock = open(path, "a+")
         try:
+            os.utime(path)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        except OSError:
-            pass   # a file system without locks
+            if os.path.samestat(os.fstat(lock.fileno()), os.stat(path)):
+                break
+        except FileNotFoundError:
+            pass
+        except OSError:   # a file system without locks
+            break
+        lock.close()
+    try:
         yield
+    finally:
+        lock.close()
 
 
 def add(buffer, items, project, session_id):

@@ -33,9 +33,9 @@ const KEY_CHAR =
   String.raw`|\\(?!\\{0,3}${QUOTE}${CLOSED})|${QUOTE}(?!${CLOSED}))`;
 // Between the name and the value. Markdown and JSON put quotes, backticks or asterisks around the colon. ${NAME:-value} is a variable.
 const IS = String.raw`[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])`;
-// The same for the two older rules, without a YAML alias.
+// The same for the two older rules, without a YAML alias. A word that an asterisk closes too is in italics, and no alias.
 const IS_LONG = String.raw`[\s\x60*'\"]{0,40}`;
-const ALIAS = String.raw`[ \t]{1,9}\*[a-zıİ_][a-z0-9ıİ_]{0,60}${STOP}`;
+const ALIAS = String.raw`[ \t]{1,9}\*[a-zıİ_][a-z0-9ıİ_]{0,60}(?![;,.:)}\]>]{0,5}\*)${STOP}`;
 // get_token(1), os.environ["KEY_1"], Map<string,int>: a name and a pair of brackets, with nothing glued to its end. Each
 // character can be read in one way only, or a line that does not fit in the end would take minutes: brackets come in pairs,
 // and of the two forms for a blank never both match.
@@ -71,15 +71,17 @@ const PATH =
 const ELSEWHERE = String.raw`(?:process|import\.meta)\.env\b|os\.environ\b`;
 // some-word-2, src/auth/v2, settings.key_1: words with a short number. As short as this no key can be told from them.
 const WORDS = String.raw`/?[a-zıİ]{2,30}[0-9]{0,2}(?:[._\-/][a-zıİ]{1,30}[0-9]{0,2}|[._\-/][0-9]{1,2}[a-zıİ]?){1,8}/?${STOP}`;
+// The public address of a contract or an account on a chain, also as a link in Markdown. A private key has 64 hex characters.
+const ACCOUNT = String.raw`\[?0x[0-9a-f]{40}(?:${STOP}|(?=\]\(|&[a-zıİ_]{1,30}=))`;
 // A key of 12 characters or more keeps the rules it had, except for what is certainly none.
-const NO_LONG_KEY = String.raw`${DATE}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
+const NO_LONG_KEY = String.raw`${DATE}|${ACCOUNT}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
 const NO_KEY =
   String.raw`${PLACEHOLDER}|${CALL}|${NO_LONG_KEY}|${COUNT}|${WORDS}|[$&][a-zıİ_][a-z0-9ıİ_]{0,60}${STOP}|%[a-zıİ_][a-z0-9ıİ_]{0,60}%${STOP}` +
   String.raw`|![a-zıİ_]{2,30}(?:\s|$)|[a-zıİ_.]{1,40}\)[.,;:)]|[a-z0-9ıİ_.~%+\-]{0,7}&[a-zıİ_]{2,30}=`;
 // In an address and in a list a plain value ends before the next name.
 const NEXT_NAME = String.raw`[&;,][a-zıİ_][a-z0-9ıİ_]{1,30}[=:]|\\[nrt]`;
 const NO_PASSWORD =
-  String.raw`https?://|[$*&][a-zıİ_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))` +
+  String.raw`https?://|(?:[$&]|\*(?![^\s*]{1,80}\*))[a-zıİ_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))` +
   String.raw`|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s` +
   String.raw`|\*{0,3}(?:${PLACEHOLDER}|${CALL})`;
 // Ab(cd: a bracket between two letters counts like a symbol.
@@ -110,6 +112,25 @@ const WORD =
   String.raw`|nobody|user|users|uses|using|words|wallet|names)(?![a-zıİ]))[a-zıİ]{3,8}(?![a-z0-9ıİ]|['\"]\s{0,2}:)`;
 // What stands before a word in a list: "1. ", "- "
 const POINT = String.raw`(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?`;
+// The lines of a private key without its END line. Each is a row of these signs, alone in its line. The end of a line can be
+// written out (\n), and code, a quote or a listing puts something around it: "MII..." +, > MII..., 12: MII...
+const KIND = String.raw`(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?`;
+const SIGN = String.raw`[A-Za-z0-9+/=]`;
+const AROUND = String.raw`[ \t\x60'\",;)\]}|+\\]{0,80}`;
+const BREAK = String.raw`(?:(?:(?:\\{1,8}r)?\\{1,8}n|\\{1,8}r|(?:%0[Dd])?%0[Aa]|<br ?/?>)(?:${AROUND}(?:\r\n?|\n))?|${AROUND}(?:\r\n?|\n))`;
+const BEFORE = String.raw`[ \t\x60'\">|]{0,40}(?:[0-9]{1,6}[:|.) \t→][ \t\x60'\">|]{0,8})?-?`;
+const AFTER =
+  String.raw`(?=${AROUND}(?:\\{1,8}[nr]|%0[AaDd]|<br|[\r\n]|\.\.|…|(?![\s\S])|${QUOTE}\s{0,3}[,;)\]}]` +
+  String.raw`|[\[(<][ .…]{0,3}(?:[Tt]runc|TRUNC|[Cc]ut|CUT|[Rr]edact|REDACT|[Ss]nip|[Oo]mit|[0-9.…]))|-----)`;
+const ONE_WORD = String.raw`(?:[A-Z]?[a-z]{1,15}|[A-Z]{2,15})${AFTER}`;
+// A row that is no word also when a sentence goes on behind it, and one that can only be a key.
+const KEY_ROW =
+  String.raw`(?:(?:MI[GHIJ]|MC4C|MHcC|MFMC|b3Bl|l[A-Z][A-Za-z]{2}|x[VXYc][A-Za-z]{2})(?=${SIGN}{0,8}[a-z0-9])${SIGN}{2,}|(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])${SIGN}{12,}` +
+  String.raw`|(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Za-z])${SIGN}{16,})`;
+const NO_PATH = String.raw`(?=${SIGN}{0,60}?[A-Za-z0-9+=]{12}|M[IC]|b3Bl|l[A-Z])`;
+const LONG_ROW =
+  String.raw`(?<!${SIGN})(?=${SIGN}{0,60}[0-9])(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])` +
+  String.raw`(?=${SIGN}{0,60}?[A-Za-z0-9+=]{20})${SIGN}{40,}`;
 
 // Order matters (most specific first), mirroring b12_pii_scrubber._PATTERNS. All
 // regexes are global (`g`) so every occurrence is redacted; `i` mirrors the Python
@@ -197,11 +218,20 @@ const PATTERNS: SecretPattern[] = [
   { label: "google_api", re: /\bAIza[A-Za-z0-9_\-]{35}\b/g },
   { label: "stripe", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
   {
-    // The END marker is OPTIONAL: a block that was cut off goes up to the next block or to the end of the
-    // text, and isSecret sees it. The body is matched with an UNROLLED, ReDoS-safe loop (any non-dash, or
-    // a dash that starts neither a BEGIN nor an END line): linear also for a paste of many BEGIN headers.
+    // A block that was cut off has no END line. Then only its own lines go: a sentence can name the first line of a
+    // key file. isSecret sees such a block too. The body of a whole one is matched with an UNROLLED, ReDoS-safe loop
+    // (any non-dash, or a dash that starts neither a BEGIN nor an END line): linear also for many BEGIN headers.
     label: "pem_private_key",
-    re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[^-]*(?:-(?!----(?:BEGIN |END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY))[^-]*)*(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----)?/g,
+    re: new RegExp(
+      String.raw`-----BEGIN ${KIND}-----(?:[^-]*(?:-(?!----(?:BEGIN |END ${KIND}))[^-]*)*-----END ${KIND}(?:-----)?` +
+        String.raw`|(?:(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}|${BREAK}{1,4}${BEFORE}(?:(?!${ONE_WORD})${SIGN}+${AFTER}|${KEY_ROW})` +
+        String.raw`|(?<=-)${SIGN}{4,}|[ \t\x60'\",;:|.…_#~*()\[\]{}<>]{0,12}${KEY_ROW}|(?<=${SIGN}{16})[ \t|,;_#~\x60'\"\\]{1,8}(?:${SIGN}{20,}|${SIGN}+${AFTER})` +
+        String.raw`|(?<=${SIGN})${BREAK}(?:[ \t]{0,20}[*\-] {1,4}(?!${ONE_WORD})${SIGN}+|[^\r\n\\]{0,80}?(?:(?<!${SIGN})${KEY_ROW}|[:|\]>][ \t]{1,4}${SIGN}+))${AFTER}` +
+        String.raw`|(?<=-)${BREAK}[^\r\n\\]{0,80}?(?<!${SIGN})${NO_PATH}${KEY_ROW}${AFTER}` +
+        String.raw`|${BREAK}${BEFORE}(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID): [^\r\n\\]{0,200}` +
+        String.raw`|(?:(?!-----)[\s\S]){0,240}?(?:${LONG_ROW}|${BREAK}${BEFORE}${NO_PATH}${KEY_ROW}${AFTER}))*)`,
+      "g",
+    ),
   },
   {
     label: "db_uri",

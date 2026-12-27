@@ -58,6 +58,7 @@ def _run(monkeypatch, clusters, nli=False, dry_run=False, **kw):
         return group[0].id
 
     monkeypatch.setattr(ce, "_apply_dedup", dedup)
+    monkeypatch.setattr(ce, "_kept_of", lambda c, a, b: min(a.id, b.id))
     monkeypatch.setattr(ce, "_apply_merge", merge)
     return ce.consolidate(db_path="x.db", dry_run=dry_run, min_cluster_size=2, **kw), applied
 
@@ -133,7 +134,7 @@ def test_dedup_keeps_the_older_row_with_both_rows_tags(monkeypatch):
     import json
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE memories (memory_type TEXT, id INTEGER PRIMARY KEY, metadata TEXT, tags TEXT, "
-               "updated_at REAL, updated_at_iso TEXT, deleted_at REAL)")
+               "updated_at REAL, updated_at_iso TEXT, deleted_at REAL, valid_until TEXT)")
     db.execute("INSERT INTO memories (id, metadata, tags) VALUES (1, '{}', 'proj:b12,sqlite')")
     db.execute("INSERT INTO memories (id, metadata, tags) VALUES (2, '{}', 'proj:b12,sqlite,production')")
     monkeypatch.setattr(ce, "_rewrite_graph_edges", lambda *a: None)
