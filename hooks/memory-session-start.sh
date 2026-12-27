@@ -19,6 +19,9 @@ case "${LC_ALL:-${LC_CTYPE:-$LANG}}" in
   *) unset LC_ALL; [ "$(uname -s)" = Darwin ] && LC_CTYPE=en_US.UTF-8 || LC_CTYPE=C.UTF-8 ;;
 esac
 
+# shellcheck source=./_b12_common.sh disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh" 2>/dev/null || true
+
 # ── Orphan hook cleanup ──────────────────────────────────────
 # Kill memory hook processes that hang from previous sessions (PPID=1). A hook that works in the background
 # has no parent either, and killing it loses what its session wants to store. None of them runs ten minutes.
@@ -131,8 +134,6 @@ SUMMARY_DIR="$B12_BASE/memory-summaries"
 # ── Project hierarchy detection ──────────────────────────────────
 # Walk up to find project root (directory with .git, package.json, etc.)
 # This ensures /B12/benchmarks/locomo still finds proj:B12 memories
-# shellcheck source=./_b12_common.sh disable=SC1091
-. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh" 2>/dev/null || true
 PARENT_PROJECT=$(b12_parent_project "$CWD")
 
 # Derive project memory directory (same path format as Claude Code uses)

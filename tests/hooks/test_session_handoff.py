@@ -534,7 +534,7 @@ def test_the_question_a_reply_ends_with(text, question):
     ("Next step: find out why the parser returns nothing for empty files.", ["Next step: find out why the parser returns nothing for empty files."]),
     ("**Next steps:**\n" + "- Restart the server on the second machine and check that the queue is empty\n" * 9, ["Next steps: " + "Restart the server on the second machine and check that the queue is empty; " * 5 + "Restart …"]),
     *[(done, []) for done in (
-        "Depodaki değişikliği o sürüm kurulduktan sonra yaptım.", "Kalan 11.029 satır yedekle birebir aynı.", "The remaining rows are unchanged.", "Nothing is pending.",
+        "Belgeyi sürümden sonra değiştirdim.", "Kalan 12 satır aynı kaldı.", "The remaining rows are unchanged.", "Nothing is pending.",
         "Açık kalan iş yok.", "No next steps.", "There is nothing left to do.", "No work is left to do.", "I completed what was left to do.", "Kalan iki iş de bitti.",
         "Kalan iki madde de düzeltildi.", "Sıradaki iş de yapıldı, her şey yayında.", "Remaining work: none at all.", "Remaining tasks: all done.", "Kalan işler:\n- Yok", "")],
 ])

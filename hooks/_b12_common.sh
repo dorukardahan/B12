@@ -25,6 +25,9 @@ set -o pipefail 2>/dev/null || true
 # `$SCRIPT_DIR` is set; the env var coming in from hooks.json is the only
 # stable anchor.
 _B12_HOOK_DIR="${B12_HOOK_DIR:-$HOME/.B12/hooks}"
+# Claude Code hands an `env` value of settings.json on as it stands there. "~" would become a folder of that name in the
+# project. Expanded here for the hook and for everything that it starts.
+case "${B12_DATA_DIR:-}" in "~" | "~/"*) export B12_DATA_DIR="$HOME${B12_DATA_DIR#"~"}" ;; esac
 _B12_DATA_DIR="${B12_DATA_DIR:-$HOME/.B12}"
 
 # ── b12_sync_watchdog SECONDS ─────────────────────────────────

@@ -926,72 +926,16 @@ inject_codex_mcp_config() {
     info "Created $CONFIG_TOML"
   fi
 
-  # Always use Python for TOML manipulation (handles both add and update)
-  if ! python3 - "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" << 'PYEOF'
-import sys
-
-config_path = sys.argv[1]
-venv_python = sys.argv[2]
-server_script = sys.argv[3]
-
-with open(config_path, 'r') as f:
-    lines = f.readlines()
-
-# Remove all B12-related sections using line-by-line section tracking.
-# A TOML section header is a line starting with [ (not [[).
-# We skip lines belonging to [mcp_servers.B12] or [mcp_servers.B12.*].
-filtered = []
-in_b12_section = False
-for line in lines:
-    stripped = line.strip()
-    # Detect TOML section headers (but not array-of-tables [[...]])
-    if stripped.startswith('[') and not stripped.startswith('[['):
-        # Extract table name: everything between first [ and last ]
-        table_name = stripped.split(']')[0].lstrip('[').strip()
-        if table_name == 'mcp_servers.B12' or table_name.startswith('mcp_servers.B12.'):
-            in_b12_section = True
-            continue
-        else:
-            in_b12_section = False
-    if in_b12_section:
-        continue
-    filtered.append(line)
-
-# Remove trailing blank lines, then append B12 block
-content = ''.join(filtered).rstrip() + '\n'
-content += f'''
-[mcp_servers.B12]
-command = "{venv_python}"
-args = ["{server_script}"]
-enabled = true
-startup_timeout_sec = 30
-
-[mcp_servers.B12.env]
-MCP_EMBEDDING_MODEL = "BAAI/bge-m3"
-MCP_MAX_RESPONSE_CHARS = "40000"
-
-[mcp_servers.B12.tools.memory_store]
-approval_mode = "auto"
-'''
-
-with open(config_path, 'w') as f:
-    f.write(content)
-
-PYEOF
-  then
-    error "Failed to update B12 config in $CONFIG_TOML"
-  fi
-
-  # Report add vs update
-  if grep -q '^\[mcp_servers\.B12\]' "$CONFIG_TOML" 2>/dev/null; then
-    info "B12 MCP server configured in $CONFIG_TOML"
-  else
-    error "B12 config injection failed"
-  fi
-
-  echo "     command: $VENV_PYTHON"
-  echo "     script:  $SERVER_SCRIPT"
-
+  local result=0
+  "$VENV_PYTHON" "$SCRIPT_DIR/scripts/codex_config.py" register "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" || result=$?
+  case $result in
+    0) info "B12 MCP server configured in $CONFIG_TOML"
+       echo "     command: $VENV_PYTHON"
+       echo "     script:  $SERVER_SCRIPT" ;;
+    3) warn "The B12 MCP server is switched off in $CONFIG_TOML and stays so. Switch it on with enabled = true under [mcp_servers.B12]." ;;
+    *) warn "The B12 MCP server could not be written to $CONFIG_TOML. Set it by hand, as config/codex-config-template.toml shows." ;;
+  esac
+  return $result
 }
 
 # ─────────────────────────────────────────────
@@ -1509,10 +1453,10 @@ verify_codex() {
   local AGENTS_MD="$HOME/.codex/AGENTS.md"
 
   # Check config.toml has B12
-  if grep -q '^\[mcp_servers\.B12\]' "$CONFIG_TOML" 2>/dev/null; then
+  if [ -x "$VENV_PYTHON" ] && "$VENV_PYTHON" "$SCRIPT_DIR/scripts/codex_config.py" registered "$CONFIG_TOML" 2>/dev/null; then
     info "Verify: B12 MCP server configured in $CONFIG_TOML"
   else
-    warn "Verify: B12 NOT found in $CONFIG_TOML"
+    warn "Verify: B12 is missing or switched off in $CONFIG_TOML"
     errors=$((errors + 1))
   fi
 
@@ -4265,7 +4209,7 @@ set -e
 # Reads the live DB's vec0 FLOAT[N] dimension, derives the canonical
 # model, and reaffirms MCP_EMBEDDING_MODEL across all deployed B12
 # configs (Claude .claude.json files + Codex config.toml). Also ensures
-# the Codex memory_store approval_mode="auto" block. This repairs drift
+# an approval_mode for the Codex memory_store when it has none. This repairs drift
 # left by partial migrations (e.g. bge-m3 v11.34 only rewrote ONE Claude
 # config, so other setups silently kept 384-dim MiniLM → FTS-only recall).
 # See scripts/heal_embedding_model.py.
@@ -4273,7 +4217,8 @@ set -e
 if [ -f "$SCRIPT_DIR/scripts/heal_embedding_model.py" ]; then
   echo ""
   echo "── Embedding-Model Drift Check ──"
-  python3 "$SCRIPT_DIR/scripts/heal_embedding_model.py" || true
+  _HEAL_PYTHON="$VENV_PYTHON"; [ -x "$_HEAL_PYTHON" ] || _HEAL_PYTHON=python3   # the python3 of macOS cannot check TOML
+  "$_HEAL_PYTHON" "$SCRIPT_DIR/scripts/heal_embedding_model.py" || true
 fi
 
 echo ""

@@ -71,9 +71,9 @@ LOG_PATH = os.path.join(LOG_DIR, "mcp-daemon.log")
 # ── P2: idle-connection reaping + connection cap ─────────────────
 # IMPORTANT (2026-06-27): idle-reaping is DISABLED BY DEFAULT (IDLE_TIMEOUT=0).
 # The original premise — "a reaped connection is client-invisible because the
-# host proxy reconnects on next use (Claude Code does so)" — is FALSE for Claude
-# Code: when the per-session stdio proxy process exits (which it does on socket
-# EOF, see b12_mcp_server.py:_run_as_proxy), Claude Code marks the MCP server
+# host proxy reconnects on next use (Claude Code does so)" — was FALSE for Claude
+# Code: when the per-session stdio proxy process exits (which it did on socket EOF
+# then; today it connects again), Claude Code marks the MCP server
 # "failed/disconnected" and does NOT auto-respawn it; the user must run /mcp to
 # reconnect. So reaping a LIVE-but-idle session (no B12 tool call for 30 min — a
 # routine coding stretch) silently dropped B12 mid-session. Reconnecting just
@@ -526,7 +526,9 @@ async def _serve() -> None:
     # The async generator from lifespan() needs to stay open for the daemon's lifetime.
     async with srv.lifespan(srv.server) as _state:
         log("FastMCP lifespan initialized; accepting connections")
-        server = await asyncio.start_unix_server(handle_client, path=SOCK_PATH)
+        server = await asyncio.start_unix_server(
+            handle_client, path=SOCK_PATH, limit=srv.STREAM_LINE_LIMIT
+        )
         _listener_server = server
         try:
             os.chmod(SOCK_PATH, 0o600)

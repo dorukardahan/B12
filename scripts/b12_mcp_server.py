@@ -89,6 +89,19 @@ try:
     _RECONNECT_BUDGET_S = max(0.0, float(os.environ.get("B12_MCP_RECONNECT_BUDGET", "45")))
 except (TypeError, ValueError):
     _RECONNECT_BUDGET_S = 45.0
+# Requests wait only that long. After it the daemon counts as away: the proxy keeps
+# dialing at this interval, because no host starts an ended proxy again, and answers
+# each request with this error. -32001 is taken by the retry after a reconnect.
+_AWAY_RETRY_S = 3.0
+_AWAY_ERROR_CODE = -32010
+_IF_IT_LASTS = (" If this lasts, connect B12 again (/mcp in Claude Code): without the shared server "
+                "it runs in the session itself.")
+# asyncio ends a stream at a line of 64 KiB, and an answer of memory_search can be
+# longer. The daemon uses the same limit.
+STREAM_LINE_LIMIT = 16 * 1024 * 1024
+# Characters of one memory. Looking for keys in a text of a million takes more than a
+# second, in which the shared server answers nobody.
+MAX_CONTENT = 200_000
 
 # ── SQLite access (BB1: per-connection, off the event loop) ──────
 # Reads run concurrently on a thread pool — WAL allows many concurrent readers —
@@ -1281,6 +1294,8 @@ async def memory_store(content: str, metadata: dict | None = None) -> str:
     _require_db()
     tracker = _current_session_tracker()
     tracker["tool_calls"] += 1
+    if len(content) > MAX_CONTENT:
+        return f"Not stored: a memory can have {MAX_CONTENT:,} characters, and this one has {len(content):,}. Store what matters in it, or where the text lies."
 
     # Fragment gate — short/incomplete utterances ("ok.", "evet.", lowercase
     # snippets without a [Label] prefix, unbalanced quotes) pollute search.
@@ -3324,17 +3339,22 @@ async def _run_as_proxy(sock_path: str) -> None:
         redeploy, MAX_CONNECTIONS eviction, crash): Fix C re-dials the daemon with
         backoff, replays the cached `initialize` (swallowing the new response),
         replays `notifications/initialized`, synthesizes a retryable error for each
-        in-flight request, and resumes — so Claude Code never sees the break. If
-        reconnection can't succeed within B12_MCP_RECONNECT_BUDGET seconds (default
-        45, one throttled launchd respawn plus a cold start), or the reconnect negotiates a different protocol/
-        capability set, the proxy exits (legacy behavior: B12 shows disconnected
-        until a manual /mcp). Set B12_MCP_PROXY_RECONNECT=0 to disable entirely.
+        in-flight request, and resumes — so Claude Code never sees the break.
+        Requests wait meanwhile, for B12_MCP_RECONNECT_BUDGET seconds at most
+        (default 45, one throttled launchd respawn plus a cold start).
+      - daemon still away after that: the proxy stays, dials again every few
+        seconds and answers each request at once with an error that says so, until
+        the daemon is back or the host closes stdin.
+      - the proxy exits, with the reason on stderr, when the reconnect negotiates a
+        different protocol/capability set, when stdout is closed, and on any socket
+        EOF with B12_MCP_PROXY_RECONNECT=0. B12 then shows disconnected until a
+        manual /mcp.
     """
     import sys as _sys
     loop = asyncio.get_running_loop()
 
     # Wrap stdin as a proper asyncio StreamReader so cancellation actually works.
-    stdin_reader = asyncio.StreamReader()
+    stdin_reader = asyncio.StreamReader(limit=STREAM_LINE_LIMIT)
     stdin_protocol = asyncio.StreamReaderProtocol(stdin_reader)
     await loop.connect_read_pipe(lambda: stdin_protocol, _sys.stdin)
 
@@ -3349,23 +3369,55 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
     """Core reconnect-capable JSON-RPC pipe, parameterized on `stdin_reader` (an
     asyncio.StreamReader) and `write_stdout` (a bytes->None sink) so tests can drive
     it against a mock daemon socket. See _run_as_proxy for the wire/reconnect contract."""
-    import sys as _sys  # local: the drift-exit branch logs to stderr (Codex PR #141 retro)
+    import sys as _sys  # local: _say logs to stderr (Codex PR #141 retro)
     loop = asyncio.get_running_loop()
 
-    sock_reader, sock_writer = await asyncio.open_unix_connection(sock_path)
+    sock_reader, sock_writer = await asyncio.open_unix_connection(sock_path, limit=STREAM_LINE_LIMIT)
     conn = {"reader": sock_reader, "writer": sock_writer}
     state: dict = {"init_line": None, "init_id": None, "initialized_line": None,
                    "init_response": None, "outstanding": set()}
 
     stdin_closed = asyncio.Event()
     give_up = asyncio.Event()
-    connected = asyncio.Event()
+    away = asyncio.Event()       # the budget is over and the daemon is still gone
+    connected = asyncio.Event()  # cleared while a line from stdin has to wait
     connected.set()
-    budget = _RECONNECT_BUDGET_S if _PROXY_RECONNECT else 0.0
+    budget = _RECONNECT_BUDGET_S
+
+    def _say(text: str) -> None:
+        try:
+            _sys.stderr.write(f"B12 proxy: {text}\n")
+            _sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+
+    def _to_host(data: bytes) -> bool:
+        """Write to stdout. False: the host closed it, and the proxy has to end."""
+        try:
+            write_stdout(data)
+            return True
+        except OSError:
+            _say("stdout is closed; exiting")
+            return False
+
+    def _answer_with_error(rid, code: int, message: str) -> bool:
+        err = {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+        return _to_host((json.dumps(err) + "\n").encode())
+
+    def _answer_outstanding(code: int, message: str) -> bool:
+        for rid in list(state["outstanding"]):
+            if not _answer_with_error(rid, code, message):
+                return False
+            state["outstanding"].discard(rid)
+        return True
 
     async def _reconnect() -> bool:
         """Re-dial + replay the handshake. Owned solely by socket_to_stdout (no
-        concurrent socket read). Returns True on success, False on budget/drift."""
+        concurrent socket read). Returns True on success, False when the proxy has
+        to end: stdin or stdout closed, drift, or reconnecting switched off."""
+        if not _PROXY_RECONNECT:
+            _say("the server closed the connection and B12_MCP_PROXY_RECONNECT=0; exiting")
+            return False
         connected.clear()
         try:
             conn["writer"].close()
@@ -3377,12 +3429,34 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
         def _remaining() -> float:
             return deadline - loop.time()
 
-        while budget > 0 and _remaining() > 0 and not stdin_closed.is_set():
-            try:
-                new_r, new_w = await asyncio.open_unix_connection(sock_path)
-            except (ConnectionRefusedError, FileNotFoundError, OSError):
-                await asyncio.sleep(min(backoff, max(0.0, _remaining())))
+        async def _pause() -> None:
+            nonlocal backoff
+            if away.is_set():
+                delay = _AWAY_RETRY_S
+            else:
+                delay = min(backoff, max(0.0, _remaining()))
                 backoff = min(backoff * 2, 2.0)
+            try:
+                await asyncio.wait_for(stdin_closed.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
+
+        while not stdin_closed.is_set():
+            if not away.is_set() and _remaining() <= 0:
+                _say(f"the server is away (no answer for {budget:g}s); requests get an "
+                     "error until it is back, and the proxy keeps trying")
+                # The old daemon had these requests and may have carried them out.
+                if not _answer_outstanding(_AWAY_ERROR_CODE, (
+                        "B12 is away at the moment: its server stopped before it answered "
+                        "this request. A change may or may not have been saved. Try again "
+                        "later, and check first if you were changing the memory." + _IF_IT_LASTS)):
+                    return False
+                away.set()
+                connected.set()  # a line that waits gets its answer now
+            try:
+                new_r, new_w = await asyncio.open_unix_connection(sock_path, limit=STREAM_LINE_LIMIT)
+            except (ConnectionRefusedError, FileNotFoundError, OSError):
+                await _pause()
                 continue
             try:
                 if state["init_line"]:
@@ -3393,7 +3467,7 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
                     while True:
                         # clamp the per-read wait to the remaining budget so a daemon
                         # that accepts but never answers can't overshoot the cap.
-                        _to = min(5.0, _remaining())
+                        _to = 5.0 if away.is_set() else min(5.0, _remaining())
                         if _to <= 0:
                             raise asyncio.TimeoutError
                         rline = await asyncio.wait_for(new_r.readline(), timeout=_to)
@@ -3409,15 +3483,19 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
                         # never got an initialize response. FORWARD this one (and
                         # capture it + clear its outstanding id) so startup completes,
                         # rather than swallowing it and hanging the client. No drift
-                        # baseline exists yet to compare against.
+                        # baseline exists yet to compare against. An initialize that
+                        # already got the error of an absence is not outstanding.
                         state["init_response"] = new_resp
-                        write_stdout(new_resp_line)
-                        state["outstanding"].discard(state["init_id"])
+                        if state["init_id"] in state["outstanding"]:
+                            if not _to_host(new_resp_line):
+                                new_w.close()
+                                return False
+                            state["outstanding"].discard(state["init_id"])
                     elif not _init_responses_compatible(new_resp, state["init_response"]):
                         # Host already has an init response — a materially different
                         # one means a divergent session; bail to manual reconnect.
-                        _sys.stderr.write("B12 proxy: capability drift on reconnect; exiting\n")
-                        _sys.stderr.flush()
+                        _say("the server came back with another protocol version or "
+                             "other capabilities; exiting")
                         try:
                             new_w.close()
                         except Exception:
@@ -3433,29 +3511,20 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
                     new_w.close()
                 except Exception:
                     pass
-                await asyncio.sleep(min(backoff, max(0.0, _remaining())))
-                backoff = min(backoff * 2, 2.0)
+                await _pause()
                 continue
             # Success: answer the orphaned in-flight requests so the host fails fast
             # (retryable) instead of hanging until MCP_TIMEOUT. NB: a response the
             # daemon wrote into the socket buffer just before the drop is unobserved,
             # so its id is still outstanding and gets -32001 instead of the real
             # result — recoverable (host retries), inherent to any reconnect proxy.
-            # Guard the write: if the host already closed stdout, give up cleanly
-            # rather than raising an unretrieved task exception.
-            try:
-                for rid in list(state["outstanding"]):
-                    err = {"jsonrpc": "2.0", "id": rid,
-                           "error": {"code": -32001, "message": "B12 reconnected; please retry"}}
-                    write_stdout((json.dumps(err) + "\n").encode())
-            except (BrokenPipeError, OSError):
-                try:
-                    new_w.close()
-                except Exception:
-                    pass
+            if not _answer_outstanding(-32001, "B12 reconnected; please retry"):
+                new_w.close()
                 return False
-            state["outstanding"].clear()
             conn["reader"], conn["writer"] = new_r, new_w
+            if away.is_set():
+                away.clear()
+                _say("the server is back")
             connected.set()
             return True
         return False
@@ -3463,19 +3532,33 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
     async def stdin_to_socket() -> None:
         try:
             while True:
-                line = await stdin_reader.readline()
+                try:
+                    line = await stdin_reader.readline()
+                except ValueError:   # the id of the request is lost with it
+                    _say(f"a message was longer than {STREAM_LINE_LIMIT:,} bytes; exiting")
+                    return
                 if not line:
                     return  # stdin EOF — host CLI closed
-                _observe_client_line(line, state)
                 req_id = _client_request_id(line)
                 while True:  # write, retrying across a reconnect if the socket is down
                     await connected.wait()
                     if give_up.is_set():
                         return
+                    if away.is_set():
+                        _observe_client_line(line, state)
+                        if req_id is not None and not _answer_with_error(
+                                req_id, _AWAY_ERROR_CODE,
+                                "B12 is away at the moment: its server does not answer. "
+                                "The memory was not read or changed. Try again later." + _IF_IT_LASTS):
+                            return
+                        break
                     w = conn["writer"]
                     try:
                         w.write(line)
                         await w.drain()
+                        # Only now: a handshake line that still waits is sent after
+                        # the reconnect, so the replay must not send it as well.
+                        _observe_client_line(line, state)
                         # Track as outstanding ONLY now that it actually reached the
                         # daemon — so a request queued while connected was cleared
                         # (and thus re-sent to the NEW daemon) is never both
@@ -3488,14 +3571,9 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
                         # current. If _reconnect already swapped in a fresh writer (and
                         # set `connected`), clearing here would wedge stdin waiting for
                         # a set that never comes; instead just retry on the new writer.
-                        if conn["writer"] is w:
+                        # The same holds when the budget ended during the write.
+                        if conn["writer"] is w and not (away.is_set() or give_up.is_set()):
                             connected.clear()  # socket_to_stdout will see EOF + reconnect
-                        try:
-                            await asyncio.wait_for(connected.wait(), timeout=budget + 2.0)
-                        except asyncio.TimeoutError:
-                            return
-                        if give_up.is_set():
-                            return
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
@@ -3512,11 +3590,14 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
                 line = await conn["reader"].readline()
             except (ConnectionResetError, OSError):
                 line = b""
-            if line:
+            except ValueError:   # the request gets its error after the reconnect
+                _say(f"an answer was longer than {STREAM_LINE_LIMIT:,} bytes; connecting again")
+                line = b""
+            # Half a line is an answer that the drop cut off. On stdout it would spoil
+            # the error that follows for the same request.
+            if line.endswith(b"\n"):
                 _observe_server_line(line, state)
-                try:
-                    write_stdout(line)
-                except (BrokenPipeError, OSError):
+                if not _to_host(line):
                     return
                 continue
             # Socket EOF.
@@ -3536,10 +3617,10 @@ async def _proxy_session(stdin_reader, write_stdout, sock_path: str) -> None:
     )
     if stdin_task in done:
         # Host closed stdin first — give the socket up to 2s to drain in-flight
-        # responses before tearing down.
+        # responses before tearing down. While the daemon is away there are none.
         if not socket_task.done():
             try:
-                await asyncio.wait_for(socket_task, timeout=2.0)
+                await asyncio.wait_for(socket_task, timeout=0 if away.is_set() else 2.0)
             except asyncio.TimeoutError:
                 socket_task.cancel()
                 try:
