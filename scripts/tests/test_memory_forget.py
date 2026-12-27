@@ -406,6 +406,14 @@ def test_twelve_characters_are_not_enough_for_two(known, store):
     assert store.live() == [text for text in before if "pot" not in text] and state.exists() and "were left" in answer
 
 
+def test_the_short_name_of_a_session_is_not_a_second_one(store):
+    """Some rows of older versions have the first twelve characters as session_id."""
+    everything = [text for n, name in enumerate((SESSION, SESSION[:12])) if store.add(text := f"Row {n} of the pot.", session_id=name)]
+    assert "2 memories private" in store.call("memory_forget", SESSION[:12], mode="forget_session")
+    assert store.live() == [] and store.forgotten.read_text().split() == [SESSION]
+    assert "2 memories" in store.call("memory_forget", SESSION[:12], mode="restore") and store.live() == everything
+
+
 def test_restoring_a_session_leaves_what_was_hidden_before(store):
     _session_rows(store)
     painted = store.rows("SELECT content_hash FROM memories WHERE content = 'The pot was painted blue.'")[0][0]

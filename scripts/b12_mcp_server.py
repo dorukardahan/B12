@@ -2080,11 +2080,13 @@ def _forgotten_sessions(db, new: list[str] | None = None) -> list[str]:
 
 
 def _known_sessions(db) -> set[str]:
-    """The ids that rows, tags and the list of forgotten sessions name."""
+    """The ids that rows, tags and the list of forgotten sessions name. Twelve characters with which a longer id begins are its
+    short name, as older versions and the list have it. A tag always holds a whole id."""
     known = {r[0] for r in db.execute(f"SELECT DISTINCT {_metadata_value('session_id')} FROM memories")} | set(_forgotten_sessions(db))
-    for (tags,) in db.execute("SELECT tags FROM memories WHERE tags LIKE '%session:%'"):
-        known |= {tag.strip()[8:] for tag in tags.split(",") if tag.strip().startswith("session:")}
-    return known - {None}
+    tagged = {tag.strip()[8:] for (tags,) in db.execute("SELECT tags FROM memories WHERE tags LIKE '%session:%'")
+              for tag in tags.split(",") if tag.strip().startswith("session:")}
+    longer = {s[:12] for s in known | tagged if s and len(s) > 12}
+    return {s for s in known if s and s not in longer} | tagged
 
 
 def _names_of_session(db, session: str) -> list[str]:
