@@ -6,7 +6,7 @@ Replaces the 804MB mcp-memory-service with 4 tools, zero ML deps.
 All embedding/search ops delegated to embed_daemon via Unix socket.
 """
 
-import asyncio, base64, hashlib, json, os, re, socket, sqlite3, subprocess, threading, time
+import asyncio, base64, hashlib, json, os, re, shutil, socket, sqlite3, subprocess, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 try:
@@ -2053,9 +2053,12 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
             history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
     if not everything:
         return
-    for file in [f for folder in ("memory-staging", "state", "staging") for f in (data / folder).rglob("*")]:
-        if names_it(file.name) or file.name.startswith(("working-memory.json", "team-")) and names_it(text(file)):
-            file.unlink(missing_ok=True)
+    for path in [p for folder in ("memory-staging", "state", "staging") for p in (data / folder).rglob("*")]:
+        if names_it(str(path.relative_to(data))) or path.name.startswith(("working-memory.json", "team-")) and names_it(text(path)):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
     for log in [*(data / "memory-logs").glob("*.jsonl"), data / "memory-logs" / "codex-post-tool.log"]:
         lines = text(log).split("\n")
         others = [line for line in lines if not names_it(line)]

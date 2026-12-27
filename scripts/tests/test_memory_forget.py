@@ -244,8 +244,9 @@ def test_a_forgotten_session(name, store):
         (store.notes / file).write_text(text)
     data = store.notes.parent
     for file, session in {"memory-staging/checkpoint/.buffer-{}.jsonl": SESSION[:12], "memory-staging/precompact-{}.txt": SESSION, "state/active-goal-{}.txt": SESSION[:12],
-                          "state/codex-goal-progress-{}.log": SESSION, "memory-staging/checkpoint/.buffer-{}2.jsonl": "another-sess"}.items():
-        (data / file).parent.mkdir(parents=True, exist_ok=True)
+                          "state/codex-goal-progress-{}.log": SESSION, "memory-staging/checkpoint/.buffer-{}2.jsonl": "another-sess",
+                          "memory-staging/demo/{}/feedback.jsonl": SESSION}.items():   # the last one is of OpenCode
+        (data / file.format(session)).parent.mkdir(parents=True, exist_ok=True)
         (data / file.format(session)).write_text("The pot was painted.")
     (data / "memory-staging" / "working-memory.json").write_text(json.dumps({"session_id": SESSION, "active_files": ["pot.md"]}))
     (data / "state" / "team-1.json").write_text(json.dumps({"caller_session_id": "another-session"}))
@@ -257,7 +258,7 @@ def test_a_forgotten_session(name, store):
     assert store.live() == ["The roof is new."] and "restore" in answer
     assert sorted(p.name for p in store.notes.iterdir()) == ["demo-history.md", "shop-handoff.md", "shop-latest.md"]
     assert (store.notes / "demo-history.md").read_text() == "# First\n- **Session**: another-sess"
-    assert sorted(p.name for folder in ("memory-staging", "state") for p in (data / folder).rglob("*") if p.is_file()) == [".buffer-another-sess2.jsonl", "team-1.json"]
+    assert sorted(p.name for folder in ("memory-staging", "state") for p in (data / folder).rglob("*")) == [".buffer-another-sess2.jsonl", "checkpoint", "demo", "team-1.json"]
     assert (data / "memory-logs" / "feedback.jsonl").read_text() == log.split("\n")[1] + "\n"
     assert store.forgotten.read_text().split() == [SESSION]   # the hooks read this
     store.call("memory_forget", name, mode="restore")
