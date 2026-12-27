@@ -140,11 +140,11 @@ def with_server(text, entry):
 
 def plugin_state(config, folder):
     """'on', 'off' or 'missing' for the plugin in this folder. Under /plugins, Grok writes an id instead of the name."""
-    known = ('b12', f"user/{hashlib.sha256(os.path.realpath(folder).encode()).hexdigest()[:8]}/b12")
+    known = {'b12', f"user/{hashlib.sha256(os.path.realpath(folder).encode()).hexdigest()[:8]}/b12"}
     plugins = config.get('plugins', {})
-    if any(name in plugins.get('disabled', []) for name in known):
+    if known.intersection(plugins.get('disabled', [])):
         return 'off'
-    return 'on' if any(name in plugins.get('enabled', []) for name in known) else 'missing'
+    return 'on' if known.intersection(plugins.get('enabled', [])) else 'missing'
 
 
 def registered(config):
@@ -191,7 +191,7 @@ def main(what, path, *more):
         return {'on': 0, 'off': 3}.get(plugin_state(config, *more), 1)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         print(f'{path}: {error}', file=sys.stderr)
-    except (AttributeError, TypeError, ValueError):   # a value of another kind, such as enabled = "all"
+    except (AttributeError, RecursionError, TypeError, ValueError):   # a value of another kind, such as enabled = "all"
         print(f'{path} is written in a form that is not known here; nothing was changed', file=sys.stderr)
     return 1
 

@@ -756,3 +756,11 @@ def test_a_session_that_ends_now_does_not_write_the_notes_back(store):
         late.write_text(f"- **Session**: {SESSION}\n")
     forget.join(timeout=20)
     assert not late.exists()
+
+
+def test_a_data_folder_that_begins_with_a_tilde_is_the_one_in_the_home_folder(tmp_path):
+    """Grok hands the environment of a server on as it stands in its config. The notes to forget were looked for in a folder "~"."""
+    code = "import b12_mcp_server, os; print(os.environ['B12_DATA_DIR'])"
+    env = {**{k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}, "HOME": str(tmp_path), "B12_DATA_DIR": "~/.B12", "PYTHONPATH": str(Path(server.__file__).parent)}
+    r = subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == f"{tmp_path}/.B12", r.stderr[-500:]

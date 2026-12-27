@@ -482,7 +482,8 @@ CONFIGS = {
 LEFT = {
     "is on": ('[plugins]\nenabled = ["x", "b12"]\n', "is switched on"), "is on by its id": ('[plugins]\nenabled = ["ID"]\n', "is switched on"),
     "switched off": ('[plugins]\nenabled = ["x"]\ndisabled = ["b12"]\n', "is switched off"), "both": ('[plugins]\nenabled = ["b12"]\ndisabled = ["ID"]\n', "is switched off"),
-    "on one line": ('plugins = { enabled = ["x"] }\n', "is not switched on"), "not toml": ('[plugins\nenabled = 1\n', "is not switched on"), "no list": ('[plugins]\nenabled = "all"\n', "is not switched on"),
+    "on one line": ('plugins = { enabled = ["x"] }\n', "is not switched on"), "not toml": ('[plugins\nenabled = 1\n', "is not switched on"), "no list": ('[plugins]\nenabled = "all but b12"\n', "is not switched on"),
+    "very deep": ("x = " + "[" * 3000 + "]" * 3000 + "\n", "is not switched on"),
 }
 
 
