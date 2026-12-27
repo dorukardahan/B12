@@ -1,5 +1,8 @@
 #!/bin/bash
-# B12 LoCoMo Regression Test — CI-friendly wrapper
+# B12 LoCoMo Regression Test
+#
+# It checks this benchmark, which has its own copy of the search. It does not
+# notice a change in the search of the server.
 #
 # Runs the benchmark against key storage×search combinations,
 # compares against baseline, and exits 1 on any regression.

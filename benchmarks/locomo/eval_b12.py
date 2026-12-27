@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-B12 LoCoMo Benchmark — Evaluate B12's retrieval against LoCoMo QA dataset.
+B12 LoCoMo Benchmark — compares ways to store and search memories.
 
-Tests how well B12's FTS5 hybrid search retrieves relevant context for
-answering questions about long-term conversations.
+Tests how well keyword, vector and hybrid search find the context that answers
+questions about long conversations (the LoCoMo QA dataset).
+
+It has its own tables and its own copy of the search, as B12 had it in v8. It
+does not call the server, so a change in scripts/ or hooks/ does not show here.
 
 Storage modes:
   - observations: Pre-extracted facts per session (closest to B12's extraction)
@@ -12,7 +15,7 @@ Storage modes:
 
 Search modes:
   - keyword: FTS5 BM25 only (baseline)
-  - hybrid: 70% BM25 + 30% vector cosine (B12 production config)
+  - hybrid: 70% BM25 + 30% vector cosine (as in B12 v8)
   - vector: Vector-only cosine similarity
 
 Metrics:

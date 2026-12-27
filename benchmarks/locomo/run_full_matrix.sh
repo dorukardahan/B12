@@ -19,7 +19,9 @@
 #   }
 #
 # Usage:  bash benchmarks/locomo/run_full_matrix.sh [OUTPUT_FILE]
-#         Default OUTPUT_FILE = benchmarks/locomo/results-v11.67.json
+#         Default OUTPUT_FILE = benchmarks/locomo/results-v<version>.json, with
+#         the version of package.json. It needs locomo10.json in this folder,
+#         which is not part of this repository (see below).
 #
 # Env knobs:
 #   B12_BENCH_PYTHON  — python3 binary (default: $HOME/.local/b12-venv/bin/python3,
@@ -29,33 +31,27 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OUT="${1:-${ROOT}/benchmarks/locomo/results-v11.67.json}"
 TOP_K="${B12_BENCH_TOP_K:-1,3,5}"
 
 PY="${B12_BENCH_PYTHON:-${HOME}/.local/b12-venv/bin/python3}"
 if [ ! -x "$PY" ]; then PY="$(command -v python3)"; fi
 
-# Graceful skip when the LoCoMo dataset isn't available. The dataset
-# (~50 MB) is gitignored — it's downloaded manually for local runs and
-# from a release artifact for the monthly scheduled bench. PR-triggered
-# regression runs that hit a worker without the dataset write a
-# zero-cell results file and exit 0 so the gate doesn't block merges
-# on missing fixtures rather than on real regressions.
 DATASET="${ROOT}/benchmarks/locomo/locomo10.json"
 if [ ! -f "$DATASET" ]; then
-  echo "WARN: locomo10.json not found at $DATASET — skipping bench" >&2
-  echo "  (typical in PR runners; the monthly scheduled run downloads it)" >&2
-  cat > "$OUT" <<'NODATA_EOF'
-{
-  "version": "skipped",
-  "dataset": "locomo10",
-  "skipped": true,
-  "reason": "locomo10.json fixture not available on this runner",
-  "results": {}
-}
-NODATA_EOF
-  exit 0
+  echo "ERROR: $DATASET is missing. Nothing was measured or written." >&2
+  echo "  Get data/locomo10.json from https://github.com/snap-research/locomo" >&2
+  exit 1
 fi
+
+# B12_BENCH_VERSION pins the recorded version label — useful when the bench
+# runs against a tagged baseline (e.g. v11.67.0) while package.json already
+# reflects a later release commit on main.
+if [ -n "${B12_BENCH_VERSION:-}" ]; then
+  VERSION="$B12_BENCH_VERSION"
+else
+  VERSION="$(${PY} -c "import json; print(json.load(open('${ROOT}/package.json'))['version'])" 2>/dev/null || echo "unknown")"
+fi
+OUT="${1:-${ROOT}/benchmarks/locomo/results-v${VERSION}.json}"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/b12-bench.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
@@ -89,15 +85,6 @@ for storage in "${STORAGES[@]}"; do
     fi
   done
 done
-
-# B12_BENCH_VERSION pins the recorded version label — useful when the bench
-# runs against a tagged baseline (e.g. v11.67.0) while package.json already
-# reflects a later release commit on main.
-if [ -n "${B12_BENCH_VERSION:-}" ]; then
-  VERSION="$B12_BENCH_VERSION"
-else
-  VERSION="$(${PY} -c "import json; print(json.load(open('${ROOT}/package.json'))['version'])" 2>/dev/null || echo "unknown")"
-fi
 
 # Aggregate + key-normalize (recall@N -> recall_at_N) for downstream tooling.
 "$PY" - "$VERSION" "$OUT" "$TMP" "${STORAGES[@]/%/-keyword}" "${STORAGES[@]/%/-hybrid}" "${STORAGES[@]/%/-vector}" <<'PYEOF'
