@@ -57,14 +57,22 @@ var PATH = String.raw`[a-z\u0131\u0130]:[\\/]|/(?:etc|home|users|usr|var|run|tmp
 var ELSEWHERE = String.raw`(?:process|import\.meta)\.env\b|os\.environ\b`;
 var WORDS = String.raw`/?[a-z\u0131\u0130]{2,30}[0-9]{0,2}(?:[._\-/][a-z\u0131\u0130]{1,30}[0-9]{0,2}|[._\-/][0-9]{1,2}[a-z\u0131\u0130]?){1,8}/?${STOP}`;
 var ACCOUNT = String.raw`\[?0x[0-9a-f]{40}(?!\.\.|\u2026|\s{1,40}[0-9a-f]{24}(?![0-9a-z]))(?:${STOP}|(?=\]\(|&[a-z\u0131\u0130_]{1,30}=))`;
-var TOKEN = String.raw`(?:(?:secret|pr[i\u0131\u0130]vate|ap[i\u0131\u0130][_\- ]?key) ?[a-z0-9\u0131\u0130_\-]{0,30}token` + String.raw`|token(?!(?:[_\-][a-z0-9\u0131\u0130_\-]{1,30})?[\x60*'\"]{0,9}\s{0,40}[=:]${IS_LONG}${ACCOUNT}))`;
+var A_TOKEN = String.raw`token(?!(?:[_\-][a-z0-9\u0131\u0130_\-]{1,30})?[\x60*'\"]{0,9}\s{0,40}[=:]${IS_LONG}${ACCOUNT})`;
+var TOKEN = String.raw`(?:(?:secret|pr[i\u0131\u0130]vate[_\- ]?key|ap[i\u0131\u0130][_\- ]?key)s?[a-z0-9\u0131\u0130_.\-]{0,30}(?: {1,2}[a-z0-9\u0131\u0130_.\-]{1,20}){0,2} {0,2}` + String.raw`token|${A_TOKEN})`;
 var NO_LONG_KEY = String.raw`${DATE}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
 var NO_KEY = String.raw`${PLACEHOLDER}|${CALL}|${NO_LONG_KEY}|${COUNT}|${WORDS}|[$&][a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}${STOP}|%[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}%${STOP}` + String.raw`|![a-z\u0131\u0130_]{2,30}(?:\s|$)|[a-z\u0131\u0130_.]{1,40}\)[.,;:)]|[a-z0-9\u0131\u0130_.~%+\-]{0,7}&[a-z\u0131\u0130_]{2,30}=`;
 var NEXT_NAME = String.raw`[&;,][a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{1,30}[=:]|\\[nrt]`;
 var NO_PASSWORD = String.raw`https?://|(?:[$&]|\*(?![^\s*]{1,80}\*))[a-z\u0131\u0130_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))` + String.raw`|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s` + String.raw`|\*{0,3}(?:${PLACEHOLDER}|${CALL})`;
 var BRACKET = String.raw`(?<=[a-z\u0131\u0130])[(){}<>\[\]]{1,3}[a-z\u0131\u0130]`;
 var PLAIN = String.raw`[^\s\x60'\"\\0-9!@#$%^&*+~?(){}<>\[\],;]`;
-var A_PASSWORD = String.raw`(?=(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET}))` + String.raw`(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
+var PASSWORD_ROW = String.raw`(?:\S{0,100}?(?:pass(?:word|wd|phrase)?|pwd|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}[\x60*'\"]{0,9}[=:]){3}`;
+var KEY_ROW = String.raw`(?:\S{0,100}?(?:key|secret|token|anahtar)[\x60*'\"]{0,9}[=:]){3}`;
+var SHOWS = String.raw`(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET})`;
+var STEP = String.raw`(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR})`;
+var A_PASSWORD = String.raw`(?=(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,16}?${SHOWS}|(?!${PASSWORD_ROW})${STEP}{0,40}?${SHOWS})(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
+var KEY_SHOWS = String.raw`(?:[0-9]|[!@#$%^&*+~?][a-z0-9\u0131\u0130]|${BRACKET})`;
+var KEY_STEP = String.raw`(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${KEY_CHAR})`;
+var KEY_PROOF = String.raw`\*{0,3}(?!\*)(?:${KEY_STEP}{0,16}?${KEY_SHOWS}|(?!${KEY_ROW})${KEY_STEP}{0,40}?${KEY_SHOWS})`;
 var LETTER = String.raw`[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]`;
 var TERM = String.raw`(?:1password|[0-9]{1,4}[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{4,20}|(?:sha|aes|rsa|md|base|utf|rfc|iso|hmac|pbkdf|argon|blake|hs|rs|es|ps|x|ed|curve|secp|p|cp|windows|office|oauth|web|html|css|http|ipv` + String.raw`|v|level|type|version|python|php|ubuntu|ios|cve|tls|ssl)[\-_]?[0-9]{1,5}(?:[a-z\u0131\u0130]{1,4}[0-9]?)?)(?:[\-/']${LETTER}{1,20}){0,3}[!?]{0,3}${STOP}`;
 var SENTENCE_CHAR = String.raw`(?:(?![.,;:?](?:\s|$)|\)[.,;:?]{0,2}(?:\s|$)|\*{1,3}(?:[\s.,;:]|$))${CHAR})`;
@@ -140,7 +148,7 @@ var PATTERNS = [
     label: "curl_user",
     re: new RegExp(String.raw`(\b[Cc]url\b(?:(?![Cc]url|(?:&&|[|;])\s)(?:[^\n\\]|\\\n?)){0,400}?\s(?:-[A-Za-z]{0,5}u|--user)[\s=]{0,3}\\{0,3}['\"]?(?![0-9]{1,6}:[0-9]{1,6}${STOP})[^\s:'\"\\]{0,80}:)` + String.raw`(?!\$[A-Za-z_({]|<[^<>\n]{1,80}>|\[REDACTED:)(${KEY_CHAR}+)`, "g")
   },
-  { label: "jwt", re: /\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b/g },
+  { label: "jwt", re: /(?:(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+|\beyJ(?=[A-Za-z0-9_\-])[A-Za-z0-9_]*(?:-(?!eyJ)[A-Za-z0-9_]*)*)\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b/g },
   { label: "google_api", re: /\bAIza[A-Za-z0-9_\-]{35}\b/g },
   { label: "stripe", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
   {
@@ -173,7 +181,7 @@ var PATTERNS = [
   },
   {
     label: "generic",
-    re: new RegExp(String.raw`((?:(?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|secret|${TOKEN}|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)(?!${QUOTE}{0,2}\s{0,3}(?:::|=>)|[\x60*'\"]{0,9}\s{0,40}:${ALIAS})${IS})` + String.raw`(?!\*{0,3}(?:${NO_KEY}))(?=${KEY_CHAR}{0,200}?[a-z\u0131\u0130])(?=\*{0,3}(?!\*)(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${KEY_CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?][a-z0-9\u0131\u0130]|${BRACKET}))` + String.raw`([a-z0-9\u0131\u0130_\-.~%+/=]{8,200}(?=${NEXT_NAME})|${KEY_CHAR}{8,})`, "gi")
+    re: new RegExp(String.raw`((?:(?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|secret|${TOKEN}|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)(?!${QUOTE}{0,2}\s{0,3}(?:::|=>)|[\x60*'\"]{0,9}\s{0,40}:${ALIAS})${IS})` + String.raw`(?!\*{0,3}(?:${NO_KEY}))(?=${KEY_CHAR}{0,200}?[a-z\u0131\u0130])(?=${KEY_PROOF})` + String.raw`([a-z0-9\u0131\u0130_\-.~%+/=]{8,200}(?=${NEXT_NAME})|${KEY_CHAR}{8,})`, "gi")
   },
   {
     label: "generic",
@@ -181,7 +189,7 @@ var PATTERNS = [
   },
   {
     label: "generic",
-    re: new RegExp(String.raw`((?<![a-z0-9_\u0131\u0130\u00E7\u011F\u00F6\u015F\u00FC])(?:(?:ap[i\u0131\u0130][_\-]?key|secret|${TOKEN}|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` + String.raw`|(?:password|passwd|parola|[\u015Fs][i\u0131\u0130]fre)[\x60*'\"]*\s*[=:](?!${IS_LONG}${LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9\u0131\u0130_\-+=/.]{12})` + String.raw`([a-z0-9\u0131\u0130_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`, "gi")
+    re: new RegExp(String.raw`((?<![a-z0-9_\u0131\u0130\u00E7\u011F\u00F6\u015F\u00FC])(?:(?:ap[i\u0131\u0130][_\-]?key|secret|${A_TOKEN}|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` + String.raw`|(?:password|passwd|parola|[\u015Fs][i\u0131\u0130]fre)[\x60*'\"]*\s*[=:](?!${IS_LONG}${LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9\u0131\u0130_\-+=/.]{12})` + String.raw`([a-z0-9\u0131\u0130_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`, "gi")
   },
   {
     label: "generic",

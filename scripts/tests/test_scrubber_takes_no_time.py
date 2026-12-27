@@ -4,12 +4,14 @@ A rule that can read a row of signs in more than one way tries all of them when 
 time doubles with every sign. The hooks and the server run the scrubber on everything that is stored, so one such text
 stopped the end of a session, or the server for all sessions. The texts here are not written by hand: they come from the
 structure of the rules. For each place where something may repeat, also inside of a condition, a text leads there, repeats
-it up to 5,000 characters long and ends with something that does not fit.
+it up to 5,000 characters long and ends with something that does not fit. Others repeat the beginning of a rule, since each
+beginning may read far ahead.
 """
 from __future__ import annotations
 
 import json
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -109,14 +111,23 @@ class Writer:
         self.write(part, None, 0, out)
         return "".join(out)
 
+    def beginning(self, tree) -> str:
+        """The first signs of a text that a rule could take: "pwd=", "eyJ", "seed phrase: "."""
+        words = self.words(tree)
+        named = re.match(r"[a-zA-Z_ ]{2,20}?[=:]", words)
+        return named[0] if named and self.random.random() < 0.7 else words[: self.random.randrange(2, 14)] or "a"
+
 
 def _texts(count: int, seed: int) -> list[str]:
-    writer, texts = Writer(seed), []
-    places = [(tree, place) for tree in (parser.parse(rule.pattern, rule.flags) for rule in RULES) for place, high in writer.inside(tree) if high > 3]
+    writer, texts, trees = Writer(seed), [], [parser.parse(rule.pattern, rule.flags) for rule in RULES]
+    places = [(tree, place) for tree in trees for place, high in writer.inside(tree) if high > 3]
     assert len(places) > 1000
     for n in range(count):
         size = writer.random.choice([12, 24, 40, 100, 400, 1500, 5000])
-        if n % 5:
+        if n % 5 == 1:
+            again = writer.beginning(writer.random.choice(trees)) * writer.random.randrange(1, 60) + writer.random.choice(["", *ENDS, "(", ",", "\\"])
+            text = again * (size // len(again) + 1)
+        elif n % 5:
             out: list = []
             tree, place = places[n * 7 % len(places)]
             writer.write(tree, place, size, out)
@@ -181,10 +192,11 @@ def test_no_rule_of_the_plugin_is_kept_busy(runtime):
 
 
 def test_the_time_grows_with_the_length_and_not_faster():
-    for text in ("Zebra" + "7" * 5000 + "x", "AB" + "0123456789" * 500 + "cd", "".join(f"ZB{n}" for n in range(1000)), "Zebra7" * 900 + "!", "aB3" * 1700, "token=" + "a.b(" * 1200, "secret" * 900):
+    rows = [again * (2500 // len(again)) for again in ("pwd=", "pwd=" * 15 + "(", "password=" * 20 + ",", "token=" * 10 + "'", "eyJ-", "eyJ", "curl -u ", "secret token ", "Basic ", "https://a:")]
+    for text in (*rows, "Zebra" + "7" * 5000 + "x", "AB" + "0123456789" * 500 + "cd", "".join(f"ZB{n}" for n in range(1000)), "Zebra7" * 900 + "!", "aB3" * 1700, "token=" + "a.b(" * 1200, "secret" * 900):
         times = []
         for times_as_long in (1, 8):
-            body = f"{HEADER}\n" + " ".join([text] * times_as_long)
+            body = f"{HEADER}\n" + "".join([text] * times_as_long)
             with _limit(20):
                 times.append(min(_seconds(body) for _ in range(3)))
         assert times[1] < 8 * 4 * max(times[0], 0.002), (text[:20], times)
@@ -194,3 +206,9 @@ def _seconds(text: str) -> float:
     start = time.process_time()
     scrubber.scrub(text)
     return time.process_time() - start
+
+
+def test_a_long_name_is_not_read_in_full_for_each_value():
+    """The names of the fields around a value count too, and the metadata of a memory can hold a long list."""
+    with _limit(5):
+        assert scrubber.scrub_all({("pwd=" * 50 + "(") * 12 + " password": ["zebra", "hunter2x"] * 300}).popitem()[1][:2] == ["zebra", "[REDACTED:generic]"]

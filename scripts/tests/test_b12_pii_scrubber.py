@@ -274,7 +274,7 @@ def test_the_address_of_a_contract_is_no_key(form):
 
 
 @pytest.mark.parametrize("name", ["Secret", "client_secret", "API key", "api-key", "apiKey", "private_key", "Private key", "ZEBRA_SECRET_KEY", "secret_token", "ZEBRA_SECRET_ACCESS_TOKEN", "clientSecretToken", "token_secret",
-                                  "The secret token", "privateKeyToken", "gizli anahtar"])
+                                  "The secret token", "privateKeyToken", "gizli anahtar", "Private Key Token", "Secret access token", "secret.token", "API key for the token"])
 def test_an_address_after_the_name_of_a_secret_is_covered(name):
     """No public address stands there, but the first 40 characters of a wallet key that was wrapped can."""
     rest = "a1B2c3D4" * 3
@@ -282,10 +282,15 @@ def test_an_address_after_the_name_of_a_secret_is_covered(name):
         assert ACCOUNT not in scrub(form.format(name, ACCOUNT)), form
 
 
-@pytest.mark.parametrize("name", ["Token", "The token", "ZEBRA_TOKEN", "token_address", "Token contract", "contract", "address", "No secret, but the token"])
+@pytest.mark.parametrize("name", ["Token", "The token", "ZEBRA_TOKEN", "token_address", "Token contract", "contract", "address", "No secret, but the token", "privateSaleToken"])
 def test_an_address_after_the_name_of_a_token_stays(name):
     for form in ("{}: {}", "{}: `{}`, on two chains", '"{}": "{}"'):
         assert scrub(form.format(name, ACCOUNT)) == form.format(name, ACCOUNT)
+
+
+@pytest.mark.parametrize("line", ["secret_token=settings.webhook_secret", "private_token=self.private_token", "reader.open(url, secret_token=config.reader_secret)", "secret_token: configuration", "apiKeyToken: authentication", "client_secret=settings.client_secret"])
+def test_a_line_of_code_with_such_a_name_stays(line):
+    assert scrub(line) == line
 
 
 @pytest.mark.parametrize("name", ["Token", "Secret", "API key", "private_key", "client_secret", "gizli anahtar"])

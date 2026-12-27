@@ -75,9 +75,10 @@ const WORDS = String.raw`/?[a-zıİ]{2,30}[0-9]{0,2}(?:[._\-/][a-zıİ]{1,30}[0-
 // and one that was cut or wrapped after 40 is no address. It stays readable after the name of a token only: no public address
 // stands after a name that holds "secret", "private key" or "API key", and there it can be the first part of a key.
 const ACCOUNT = String.raw`\[?0x[0-9a-f]{40}(?!\.\.|…|\s{1,40}[0-9a-f]{24}(?![0-9a-z]))(?:${STOP}|(?=\]\(|&[a-zıİ_]{1,30}=))`;
+const A_TOKEN = String.raw`token(?!(?:[_\-][a-z0-9ıİ_\-]{1,30})?[\x60*'\"]{0,9}\s{0,40}[=:]${IS_LONG}${ACCOUNT})`;
 const TOKEN =
-  String.raw`(?:(?:secret|pr[iıİ]vate|ap[iıİ][_\- ]?key) ?[a-z0-9ıİ_\-]{0,30}token` +
-  String.raw`|token(?!(?:[_\-][a-z0-9ıİ_\-]{1,30})?[\x60*'\"]{0,9}\s{0,40}[=:]${IS_LONG}${ACCOUNT}))`;
+  String.raw`(?:(?:secret|pr[iıİ]vate[_\- ]?key|ap[iıİ][_\- ]?key)s?[a-z0-9ıİ_.\-]{0,30}(?: {1,2}[a-z0-9ıİ_.\-]{1,20}){0,2} {0,2}` +
+  String.raw`token|${A_TOKEN})`;
 // A key of 12 characters or more keeps the rules it had, except for what is certainly none.
 const NO_LONG_KEY = String.raw`${DATE}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
 const NO_KEY =
@@ -91,11 +92,17 @@ const NO_PASSWORD =
   String.raw`|\*{0,3}(?:${PLACEHOLDER}|${CALL})`;
 // Ab(cd: a bracket between two letters counts like a symbol.
 const BRACKET = String.raw`(?<=[a-zıİ])[(){}<>\[\]]{1,3}[a-zıİ]`;
-// Letters and signs that prove nothing are passed in one step: this is what keeps a long row of names fast.
+// Letters and signs that prove nothing are passed in one step: this is what keeps a long row of names fast. Where three more
+// names of the rule follow soon, as in "pwd=pwd=pwd=pwd=", each would read thousands of characters. There only a few steps count.
 const PLAIN = String.raw`[^\s\x60'\"\\0-9!@#$%^&*+~?(){}<>\[\],;]`;
-const A_PASSWORD =
-  String.raw`(?=(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET}))` +
-  String.raw`(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
+const PASSWORD_ROW = String.raw`(?:\S{0,100}?(?:pass(?:word|wd|phrase)?|pwd|parola|[şs][iıİ]fre)[a-zçğıİöşü]{0,3}[\x60*'\"]{0,9}[=:]){3}`;
+const KEY_ROW = String.raw`(?:\S{0,100}?(?:key|secret|token|anahtar)[\x60*'\"]{0,9}[=:]){3}`;
+const SHOWS = String.raw`(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET})`;
+const STEP = String.raw`(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR})`;
+const A_PASSWORD = String.raw`(?=(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,16}?${SHOWS}|(?!${PASSWORD_ROW})${STEP}{0,40}?${SHOWS})(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
+const KEY_SHOWS = String.raw`(?:[0-9]|[!@#$%^&*+~?][a-z0-9ıİ]|${BRACKET})`;
+const KEY_STEP = String.raw`(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${KEY_CHAR})`;
+const KEY_PROOF = String.raw`\*{0,3}(?!\*)(?:${KEY_STEP}{0,16}?${KEY_SHOWS}|(?!${KEY_ROW})${KEY_STEP}{0,40}?${KEY_SHOWS})`;
 // In a sentence no colon tells where the password begins, so it has to look like one: with a symbol (Kedi2024!x), with
 // digits between letters (a7bc9d), as a word and a longer number (kedi2024), as eight or more letters and digits, as three
 // groups of six (what a password manager suggests), or as letters and digits at the end.
@@ -254,7 +261,7 @@ const PATTERNS: SecretPattern[] = [
       "g",
     ),
   },
-  { label: "jwt", re: /\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b/g },
+  { label: "jwt", re: /(?:(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]+|\beyJ(?=[A-Za-z0-9_\-])[A-Za-z0-9_]*(?:-(?!eyJ)[A-Za-z0-9_]*)*)\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b/g },
   { label: "google_api", re: /\bAIza[A-Za-z0-9_\-]{35}\b/g },
   { label: "stripe", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
   {
@@ -312,7 +319,7 @@ const PATTERNS: SecretPattern[] = [
     label: "generic",
     re: new RegExp(
       String.raw`((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|secret|${TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)(?!${QUOTE}{0,2}\s{0,3}(?:::|=>)|[\x60*'\"]{0,9}\s{0,40}:${ALIAS})${IS})` +
-        String.raw`(?!\*{0,3}(?:${NO_KEY}))(?=${KEY_CHAR}{0,200}?[a-zıİ])(?=\*{0,3}(?!\*)(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${KEY_CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?][a-z0-9ıİ]|${BRACKET}))` +
+        String.raw`(?!\*{0,3}(?:${NO_KEY}))(?=${KEY_CHAR}{0,200}?[a-zıİ])(?=${KEY_PROOF})` +
         String.raw`([a-z0-9ıİ_\-.~%+/=]{8,200}(?=${NEXT_NAME})|${KEY_CHAR}{8,})`,
       "gi",
     ),
@@ -338,7 +345,7 @@ const PATTERNS: SecretPattern[] = [
     // `ıİ` in the value restore that coverage.
     label: "generic",
     re: new RegExp(
-      String.raw`((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|${TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` +
+      String.raw`((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|${A_TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` +
         String.raw`|(?:password|passwd|parola|[şs][iıİ]fre)[\x60*'\"]*\s*[=:](?!${IS_LONG}${LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9ıİ_\-+=/.]{12})` +
         String.raw`([a-z0-9ıİ_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`,
       "gi",
