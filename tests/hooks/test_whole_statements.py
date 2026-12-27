@@ -193,6 +193,12 @@ WHOLE = [  # stored exactly as written
     ("Should we use Postgres instead of SQLite because of the load?", []),
     ("I'll use the review skill for this because the diff is large.", []),
     ("This is slower, because every row is read twice.", []),
+    # Somebody else's words and examples are no statement, own words around them are one.
+    *[(text, []) for text in ('"We decided to use PostgreSQL instead of SQLite, because ..." is never found.', "The title says 'We decided to keep SQLite' in small letters.",
+                              "Başlıkta “Redis yerine SQLite kullanıyoruz, çünkü tek makine var” yazıyor.", "Under the plan stands «we decided to wait because of the rain» in red.")],
+    *[(text, [text]) for text in ('We decided to call it "Compact", because the old name was taken.', "Klasöre 'yedek' adını verdik, çünkü eski ad doluydu.",
+                                  "The hook turns it into `general`'s form, because an old daemon may still send `''` as the type.",
+                                  "B12'nin testleri yavaştı, çünkü her biri 3'er sunucu açıyordu.")],
 ])
 def test_only_statements_that_stand_alone(text, expected):
     assert [s for s, _, _ in sp.extract_statements(text, PATTERNS)] == expected

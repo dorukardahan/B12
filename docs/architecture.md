@@ -251,6 +251,7 @@ split by `memory_type`, and excludes secret-suppressed rows; full design in
 <a id="whole-statements"></a>**Whole statements** (`shared_patterns.extract_statements()`): the capture patterns match on a word such as "because", "since", "yerine" or "çünkü". A match therefore begins wherever that word stands, and the hooks used to store the match itself or a fixed window around it: on a sample of real sessions 91% of the captures were half sentences. Now a pattern only picks a sentence.
 
 - Code blocks, tables, quoted lines and front matter are skipped, and the lines of a paragraph are joined.
+- Words in quotation marks do not count for a match, but stay in the stored sentence: they are somebody else's or an example. In 45 days of real replies 97 of 2,138 captures rested on such words alone, and almost none of them was a statement of its own.
 - A sentence counts when it starts and ends like one and leaves no quote or bracket open. At the edge of a paragraph or list item it may also start in lower case (`npm`, `iOS`) or lack the period, unless a code block touches it there.
 - A sentence that points at the one before it ("This ...", "Bu yüzden ...") is stored together with it, or not at all when nothing stands before it. A heading or a line that ends in a colon is stored with the list under it when the whole list fits.
 - Questions, the agent's next steps ("I'll ...", "Şimdi ...") and statements over 450 characters are left out.

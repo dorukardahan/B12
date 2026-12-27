@@ -585,6 +585,16 @@ def _is_whole(sentence, begins, ends):
             and (stops or (ends and not tail.endswith((':', ',', ';', '?', '...', '-', '–', '—')))))
 
 
+# What stands in quotation marks is somebody else's word or an example ("Always use pnpm." is dropped as code).
+# A straight ' opens only after a blank or a bracket: it is an apostrophe in don't, B12'nin and `x`'s.
+_QUOTED_RE = re.compile(r"""\"[^"]+\"|“[^”]+”|„[^“”]+[“”]|«[^»]+»|‘[^’]+’(?!\w)|(?<![^\s(\[])'(?=\S)[^']+(?<=\S)'(?!\w)""")
+
+
+def _without_quotes(sentence):
+    """As long as before, so that places in it stay the same."""
+    return _QUOTED_RE.sub(lambda m: re.sub(r'\w', 'x', m.group()), sentence)
+
+
 def _match_begins(regex, text, end):
     """True when a match begins at a word start in the first `end` characters."""
     m = regex.search(text)
@@ -598,6 +608,7 @@ def _match_begins(regex, text, end):
 def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, latest=False):
     """Sentences of `text` that match one of `patterns` ((regex, category, score)).
 
+    Words in quotation marks do not count for a match, but stay in the statement.
     Returns (statement, category, score) in the order of `patterns`, and within one
     pattern in the order of the text, or backwards with `latest`. A sentence that
     leans on the one before it ("This ...", "Bu yüzden ...") is returned together
@@ -605,14 +616,15 @@ def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, lates
     """
     found = {}
     for n, (sentences, begins, ends, intro) in enumerate(_prose_blocks(text or '')):
-        block = ' '.join(sentences)
+        own_words = [_without_quotes(s) for s in sentences]
+        block = ' '.join(own_words)
         live = [(rank, p[0]) for rank, p in enumerate(patterns) if p[0].search(block)]
         for i, sentence in enumerate(sentences if live else ()):
             final = i == len(sentences) - 1
             # A match may run on into the next sentence, but not begin among the added items.
-            ahead = '' if final else ' ' + sentences[i + 1][:300]
+            ahead = '' if final else ' ' + own_words[i + 1][:300]
             rank = next((r for r, regex in live if _match_begins(
-                regex, sentence + ahead, intro if final and intro else len(sentence))), None)
+                regex, own_words[i] + ahead, intro if final and intro else len(sentence))), None)
             if rank is None or not _is_whole(sentence, begins and not i, ends and final):
                 continue
             first = i

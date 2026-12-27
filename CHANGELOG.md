@@ -2,6 +2,11 @@
 
 All notable changes to B12 are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Words in quotation marks no longer count when B12 looks for decisions, preferences and lessons. A reply that quoted somebody else's sentence or gave an example such as "Always use pnpm." was stored as your own. In 45 days of real replies that was 97 of 2,138 captures.
+
 ## [v11.87.0] — 2026-12-27
 
 A session knows where it stood after a compaction, in Codex too, and sessions that start no longer disturb the ones at work.
