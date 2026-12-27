@@ -72,10 +72,14 @@ const ELSEWHERE = String.raw`(?:process|import\.meta)\.env\b|os\.environ\b`;
 // some-word-2, src/auth/v2, settings.key_1: words with a short number. As short as this no key can be told from them.
 const WORDS = String.raw`/?[a-zıİ]{2,30}[0-9]{0,2}(?:[._\-/][a-zıİ]{1,30}[0-9]{0,2}|[._\-/][0-9]{1,2}[a-zıİ]?){1,8}/?${STOP}`;
 // The public address of a contract or an account on a chain, also as a link in Markdown. A private key has 64 hex characters,
-// and one that was cut or wrapped after 40 is no address.
+// and one that was cut or wrapped after 40 is no address. It stays readable after the name of a token only: no public address
+// stands after a name that holds "secret", "private key" or "API key", and there it can be the first part of a key.
 const ACCOUNT = String.raw`\[?0x[0-9a-f]{40}(?!\.\.|…|\s{1,40}[0-9a-f]{24}(?![0-9a-z]))(?:${STOP}|(?=\]\(|&[a-zıİ_]{1,30}=))`;
+const TOKEN =
+  String.raw`(?:(?:secret|pr[iıİ]vate|ap[iıİ][_\- ]?key) ?[a-z0-9ıİ_\-]{0,30}token` +
+  String.raw`|token(?!(?:[_\-][a-z0-9ıİ_\-]{1,30})?[\x60*'\"]{0,9}\s{0,40}[=:]${IS_LONG}${ACCOUNT}))`;
 // A key of 12 characters or more keeps the rules it had, except for what is certainly none.
-const NO_LONG_KEY = String.raw`${DATE}|${ACCOUNT}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
+const NO_LONG_KEY = String.raw`${DATE}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
 const NO_KEY =
   String.raw`${PLACEHOLDER}|${CALL}|${NO_LONG_KEY}|${COUNT}|${WORDS}|[$&][a-zıİ_][a-z0-9ıİ_]{0,60}${STOP}|%[a-zıİ_][a-z0-9ıİ_]{0,60}%${STOP}` +
   String.raw`|![a-zıİ_]{2,30}(?:\s|$)|[a-zıİ_.]{1,40}\)[.,;:)]|[a-z0-9ıİ_.~%+\-]{0,7}&[a-zıİ_]{2,30}=`;
@@ -124,9 +128,12 @@ const FIRST_ROW =
   String.raw`(?:(?:MII(?![BC]IjANBgkq)[A-P]|MI[E-H]${SIGN}(?:Ag|M[A-P])|M[A-H]${SIGN}CAQ|b3BlbnNz)[A-Za-z0-9+/=\\%]{4,}|DEK-Info: ?[A-Z0-9\-]{3,20},[0-9A-Fa-f]{4,}` +
   String.raw`|(?:l[Q-Za-f]${SIGN}{2}B[A-P]|xc${SIGN}{2}B[A-P]|(?:l[FHI]|x[U-X])${SIGN}E[Q-Zab])(?:(?<![A-Za-z0-9+/]{7})|(?<=\\[nr][A-Za-z0-9+/]{6})|(?=${SIGN}{0,50}[0-9+/]))[A-Za-z0-9+/=\\%]{6,})`;
 // What is no row of a key: a path (a part in small letters before a slash), a name in code (KeyReaderV2Test), an address on a
-// chain, a part of a host name, the hash of a package or a host, and a public key.
+// chain, a part of a host name, the hash of a package or a host, and a public key. In a name each row of digits is read
+// in one way only: in parts of one to four, the time doubled with every digit.
 const A_PATH = String.raw`(?:${SIGN}{0,60}?/)?[a-z]{3,}/`;
-const A_NAME = String.raw`(?:[A-Z]{0,8}[a-z]{2,}|[A-Z]{1,3}[0-9]{1,4})(?:[A-Z]{1,8}[a-z]{2,}|[A-Z]{1,3}[0-9]{1,4}|[0-9]{1,4})+(?!${SIGN})`;
+const A_NAME =
+  String.raw`(?:[A-Z]{1,3}[0-9]{2,}|(?:[A-Z]{0,8}[a-z]{2,}|[A-Z]{1,3}[0-9]+(?![0-9]))` +
+  String.raw`(?:[A-Z]{1,8}[a-z]{2,}|[A-Z]{1,3}[0-9]+(?![0-9])|[0-9]+(?![0-9]))+)(?!${SIGN})`;
 const NO_NAME = String.raw`(?<!${SIGN})(?<!\.)(?<!sha[0-9]{3}-)(?<!SHA256:)(?<!sha256=\")(?<!h1:)(?!0x|AAAA[A-Z][23]|MII[BC]IjANBg|MFkwEwYH|MHYwEAYH|MCowBQYD|${A_PATH}|${A_NAME})`;
 // A row of a key that begins in another way: letters of both cases and digits all over. A shorter one counts near the header.
 const LONG_ROW =
@@ -304,7 +311,7 @@ const PATTERNS: SecretPattern[] = [
     // client_secret, SECRET_KEY, ACCESS_TOKEN: names that end like this.
     label: "generic",
     re: new RegExp(
-      String.raw`((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|secret|token|g[iıİ]zl[iıİ][_\- ]?anahtar)(?!${QUOTE}{0,2}\s{0,3}(?:::|=>)|[\x60*'\"]{0,9}\s{0,40}:${ALIAS})${IS})` +
+      String.raw`((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|secret|${TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)(?!${QUOTE}{0,2}\s{0,3}(?:::|=>)|[\x60*'\"]{0,9}\s{0,40}:${ALIAS})${IS})` +
         String.raw`(?!\*{0,3}(?:${NO_KEY}))(?=${KEY_CHAR}{0,200}?[a-zıİ])(?=\*{0,3}(?!\*)(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${KEY_CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?][a-z0-9ıİ]|${BRACKET}))` +
         String.raw`([a-z0-9ıİ_\-.~%+/=]{8,200}(?=${NEXT_NAME})|${KEY_CHAR}{8,})`,
       "gi",
@@ -314,7 +321,7 @@ const PATTERNS: SecretPattern[] = [
     // DB_PASSWORD, XAI_API_KEY, api-key-prod.
     label: "generic",
     re: new RegExp(
-      String.raw`((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|token)` +
+      String.raw`((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|${TOKEN})` +
         String.raw`(?![a-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url|endpo[iıİ]nt|name|env|ref|type|model|vers[iıİ]on|at|exp[iıİ]res|exp[iıİ]ry)[\x60*'\"]*\s*[=:])(?:[_\-][a-z0-9ıİ_\-]{1,30})?` +
         String.raw`[\x60*'\"]{0,9}\s{0,40}[=:](?!${ALIAS})${IS_LONG})(?!${NO_LONG_KEY})(?=[a-zıİ_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[a-zıİ])(?=[a-z0-9ıİ_\-+=/.]{12})` +
         String.raw`([a-z0-9ıİ_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`,
@@ -331,7 +338,7 @@ const PATTERNS: SecretPattern[] = [
     // `ıİ` in the value restore that coverage.
     label: "generic",
     re: new RegExp(
-      String.raw`((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|token|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` +
+      String.raw`((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|${TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` +
         String.raw`|(?:password|passwd|parola|[şs][iıİ]fre)[\x60*'\"]*\s*[=:](?!${IS_LONG}${LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9ıİ_\-+=/.]{12})` +
         String.raw`([a-z0-9ıİ_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`,
       "gi",
