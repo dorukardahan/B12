@@ -150,6 +150,8 @@ def _reset_session_tracker(tracker: dict | None = None) -> None:
     target.update(_new_session_tracker())
 
 
+_BUSY_TIMEOUT_MS = 30000
+
 # Text index -> the values of its columns in a row of `memories`
 _TEXT_INDEXES = {"memory_fts": "content, COALESCE(tags, '')", "memory_fts_stemmed": "content, COALESCE(tags, '')", "memory_content_fts": "content"}
 
@@ -161,19 +163,30 @@ def _refill_text_index(db, table: str) -> None:
     db.execute(f"INSERT INTO {table}(rowid, {columns}) SELECT id, {_TEXT_INDEXES[table]} FROM memories WHERE deleted_at IS NULL")
 
 
-def _wipe_what_was_deleted(db) -> None:
-    """Out of the files too: a deleted word stays in a text index until its pages are written anew, and in the journal until
-    that is emptied. The row itself has to be deleted with secure_delete, or SQLite only marks its place as free."""
-    db.execute("PRAGMA secure_delete=ON")
-    db.execute("BEGIN IMMEDIATE")
+_WIPE_WAITS_MS = 3000   # for a program that reads the store; the one writer of all sessions waits as long
+
+
+def _wipe_what_was_deleted(db) -> bool:
+    """Out of the files too. SQLite leaves a text where it was deleted and wherever its row stood before it was moved, and a
+    text index does so too: fill the indexes anew, write the whole file anew (VACUUM), empty the journal. False if another
+    program is in the way. Then the next wipe does it."""
     try:
+        db.execute("BEGIN IMMEDIATE")
         for table in _TEXT_INDEXES:
             _refill_text_index(db, table)
         db.execute("COMMIT")
-    except sqlite3.Error:
-        db.execute("ROLLBACK")
-        raise
-    db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        db.execute("VACUUM")
+        db.execute(f"PRAGMA busy_timeout={_WIPE_WAITS_MS}")
+        return not db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+    except sqlite3.OperationalError:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        return False
+    finally:
+        db.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+
+
+_STILL_IN_THE_FILE = " Another program is using the store, so the text can still be in its file. Call this again later."
 
 
 def _ensure_fts_sync_triggers(db, table, cols, names):
@@ -416,15 +429,16 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
     old_audit = """memory_type = 'system' AND tags LIKE 'forget-audit%'
         AND COALESCE(json_extract(metadata, '$.target_hash_short'), json_extract(metadata, '$.session_id_short')) IS NOT NULL"""
     try:
-        db.execute(f"""
+        if db.execute(f"SELECT 1 FROM memories WHERE {old_audit}").fetchone():   # an UPDATE waits for other writers, also for nothing
+            db.execute(f"""
             UPDATE memories SET deleted_at = COALESCE(updated_at, 0),
                 tags = trim(replace(',' || replace(tags, ', ', ',') || ',', ',private,', ','), ','),
                 metadata = json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{{}}' END, '$.b12_private', json_object('by', old.by))
             FROM (SELECT f.value AS row_id, iif(json_extract(a.metadata, '$.mode') = 'forget_session', 'session:' || json_extract(a.metadata, '$.target'), 'memory') AS by
                   FROM (SELECT metadata FROM memories WHERE {old_audit}) a, json_each(a.metadata, '$.affected_ids') f) old
             WHERE id = old.row_id AND deleted_at IS NULL AND ',' || replace(tags, ' ', '') || ',' LIKE '%,private,%'
-        """)
-        db.execute(f"UPDATE memories SET metadata = json_remove(metadata, '$.target_hash_short', '$.session_id_short') WHERE {old_audit}")
+            """)
+            db.execute(f"UPDATE memories SET metadata = json_remove(metadata, '$.target_hash_short', '$.session_id_short') WHERE {old_audit}")
     except sqlite3.DatabaseError:
         pass
     # No search for a tag finds a row that holds the JSON text of a list. What cannot be repaired
@@ -460,7 +474,7 @@ def _configure_connection(conn: sqlite3.Connection) -> None:
     temp_store=MEMORY keeps temp b-trees / sort scratch in RAM (pure speed, no
     durability cost)."""
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA wal_autocheckpoint=100")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA temp_store=MEMORY")
@@ -1880,7 +1894,7 @@ async def memory_delete(
 
     def _delete_op(db):
         row = db.execute(
-            "SELECT id FROM memories WHERE content_hash = ? AND deleted_at IS NULL",
+            f"SELECT id FROM memories WHERE content_hash = ? {'' if hard else 'AND deleted_at IS NULL'}",
             (content_hash,),
         ).fetchone()
         if not row:
@@ -1937,10 +1951,10 @@ async def memory_delete(
             # sensitive content is gone when it remains in `memories`.
             assert result is not None  # guarded by hard_error return above
             if int(result.get("deleted_memories", 0)) > 0:
-                _wipe_what_was_deleted(db)
                 summary = (
                     f"Hard-deleted memory {content_hash[:16]} "
                     f"(id={mem_id}, embedding={result.get('deleted_embeddings', 0)})"
+                    f"{'' if _wipe_what_was_deleted(db) else _STILL_IN_THE_FILE.replace('this', 'memory_forget(..., mode=hard_delete)')}"
                 )
             else:
                 summary = (
@@ -2009,9 +2023,9 @@ def _still_private(content_hash: str) -> str:
 
 
 def _metadata_value(*keys: str) -> str:
-    """SQL for the first of these keys that the metadata of a row has. A row with broken metadata has none."""
+    """SQL for the first of these keys that the metadata of a row has, as text. A row with broken metadata has none."""
     values = ", ".join(f"json_extract(metadata, '$.{key}')" for key in keys)
-    return f"CASE WHEN json_valid(metadata) THEN COALESCE({values}, NULL) END"
+    return f"CASE WHEN json_valid(metadata) THEN CAST(COALESCE({values}, NULL) AS TEXT) END"
 
 
 def _names_of_session(db, session: str) -> list[str]:
@@ -2024,8 +2038,8 @@ def _names_of_session(db, session: str) -> list[str]:
 
 
 def _forgotten_sessions(new: list[str] | None = None) -> list[str]:
-    """The ids of the sessions about which the hooks note nothing (b12_session_forgotten in hooks/_b12_common.sh): one per
-    line in a file beside the store, which all setups of a user share."""
+    """The sessions about which the hooks note nothing (b12_session_forgotten in hooks/_b12_common.sh): the id of one per
+    line, or the first twelve characters of it, in a file beside the store, which all setups of a user share."""
     path = Path(DB_PATH).with_name("forgotten-sessions")
     if new is not None:
         path.write_bytes("".join(f"{s}\n" for s in new).encode())
@@ -2047,9 +2061,15 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
             for part in ("latest", "handoff", "exec"):
                 latest.with_name(latest.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
     for history in (data / "memory-summaries").glob("*-history.md"):
-        parts = text(history).split("<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text(history) else "---")
-        others = [part.strip() for part in parts if not is_of_it(part)]
-        if len(others) < len(parts):
+        end = "<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text(history) else "---"
+        entries: list[str] = []
+        for part in text(history).split(end):
+            if entries and "- **Session**: " not in part:   # in the old form "---" can also stand in a summary
+                entries[-1] += end + part
+            else:
+                entries.append(part)
+        others = [entry.strip() for entry in entries if not is_of_it(entry)]
+        if len(others) < len(entries):
             history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
     if not everything:
         return
@@ -2064,6 +2084,7 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
         others = [line for line in lines if not names_it(line)]
         if len(others) < len(lines):
             log.write_text("\n".join(others), encoding="utf-8")
+    (data / "memory-logs" / "feedback-digest.md").unlink(missing_ok=True)   # quotes searches; made anew from the log each week
 
 
 @server.tool()
@@ -2078,8 +2099,7 @@ async def memory_forget(
         only restore brings it back. The answer names visible memories that hold the same text.
       forget_session: hide the memories of a session, remove what the hooks noted about it
         outside the store, and let them note nothing more. Also for the running session, whose
-        id stands in the text it started with. What was stored with memory_store does not name
-        its session, nor do sentences that hooks stored before v11.88: use privatize for them.
+        id stands in the text it started with. The answer names what this cannot reach.
       restore: undo privatize or forget_session. Notes outside the store do not come back.
       hard_delete: erase one memory from the database file, for a captured secret. No undo.
 
@@ -2087,7 +2107,7 @@ async def memory_forget(
 
     Parameters:
       target: content_hash of a memory, or for forget_session and restore the id of a session
-              (its first 12 characters will do if no other session begins like it)
+              (the whole id, or its first 12 characters if no other session begins like it)
       mode:   "privatize" | "forget_session" | "restore" | "hard_delete"
       reason: free text for the audit row
     """
@@ -2097,32 +2117,36 @@ async def memory_forget(
     if mode not in ("privatize", "forget_session", "restore", "hard_delete"):
         return f"Invalid mode '{mode}'. Use privatize, forget_session, restore or hard_delete."
     target = target.strip()
-    if not re.fullmatch(r"[\w.:-]{12,}", target):
-        return "Nothing done: give the whole content_hash of a memory, or at least 12 characters of the id of a session."
+    if not re.fullmatch(r"[\w.:-]{12,}", target) or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{4,26}", target):   # a part of a UUID
+        return "Nothing done: give the whole content_hash of a memory, or the whole id of a session or its first 12 characters."
     if mode == "forget_session":
         tracker["forgotten"] = True   # for _flush_session_tracker: its log of searches names no session
 
     def _forget_op(db):
         its_session, hidden_by = _metadata_value("session_id"), _metadata_value("b12_private.by")
-        rows = f"SELECT *, {its_session} AS session, {IS_PRIVATE} AS private FROM memories WHERE"
+        rows = f"SELECT *, {its_session} AS session, {hidden_by} AS hidden_by FROM memories WHERE"
         session, by, more = target, "memory", ""
         listed = _forgotten_sessions()
-        if mode in ("forget_session", "restore"):
+        if mode in ("forget_session", "restore") and len(target) == 12:
             known = {r[0] for r in db.execute(f"SELECT DISTINCT {its_session} FROM memories")} | set(listed)
-            whole = sorted(s for s in known if s and len(s) > 12 and s.startswith(target))
-            if len(whole) > 1 and target not in whole:
+            for (tags,) in db.execute("SELECT tags FROM memories WHERE tags LIKE '%session:%'"):
+                known |= {tag.strip()[8:] for tag in tags.split(",") if tag.strip().startswith("session:")}
+            whole = sorted(s for s in known if s and s != target and s.startswith(target))
+            if len(whole) > 1:
                 return f"Nothing done: {len(whole)} sessions begin like this. Give the whole id: {', '.join(whole[:5])}"
-            session = whole[0] if whole and target not in whole else target
+            session = whole[0] if whole else target
         if mode == "forget_session":
             by, names = f"session:{session}", _names_of_session(db, session)
             found = db.execute(f"{rows} deleted_at IS NULL AND ({_metadata_value('session_id', 'source_session', 'session')} IN (?, ?) "
-                               "OR instr(',' || tags, ',session:' || ?) > 0)", (session, names[-1], session)).fetchall()
+                               "OR instr(',' || replace(tags, ' ', '') || ',', ',session:' || ? || ',') > 0)", (session, names[-1], session)).fetchall()
             _forgotten_sessions([s for s in listed if s != session] + [session])
             _drop_notes_of(names)
+            if len(names) == 1:
+                more = " Another session begins with the same 12 characters, so files that name it only by these were left."
         elif mode == "restore":
             found = db.execute(f"{rows} {IS_PRIVATE} AND (instr(content_hash, ?) = 1 OR {hidden_by} IN (?, ?))",
                                (target, f"session:{session}", f"session:{session[:12]}")).fetchall()
-            others = [s for s in listed if not session.startswith(s)]
+            others = [s for s in listed if s not in (session, session[:12])]
             if len(others) < len(listed):
                 _forgotten_sessions(others)
                 more = " The hooks note again what happens in the session."
@@ -2132,25 +2156,27 @@ async def memory_forget(
             found = db.execute(f"{rows} content_hash = ?", (target,)).fetchall()
             if not found:
                 return f"Memory not found: {target[:16]}. Give the whole content_hash."
-            if mode == "privatize" and found[0]["private"] and found[0]["deleted_at"] is not None:
+            if mode == "privatize" and found[0]["hidden_by"] == "memory" and found[0]["deleted_at"] is not None:
                 return _still_private(target)
 
+        done = 0
         for row in found:
+            # Was it deleted before it was hidden? Then it stays deleted when it is restored.
+            before = json.loads(row["metadata"])["b12_private"].get("deleted_at") if row["hidden_by"] else row["deleted_at"]
             if mode == "hard_delete":
-                db.execute("PRAGMA secure_delete=ON")
                 try:
                     db.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (row["id"],))
                 except sqlite3.OperationalError:
                     pass  # table may not exist on older installs
                 db.execute("DELETE FROM memories WHERE id = ?", (row["id"],))
-            elif mode == "restore":   # what was deleted before it was hidden stays deleted
-                before = json.loads(row["metadata"])["b12_private"].get("deleted_at")
+            elif mode == "restore":
                 db.execute("UPDATE memories SET metadata = json_remove(metadata, '$.b12_private') WHERE id = ?", (row["id"],))
                 db.execute("UPDATE memories SET deleted_at = ? WHERE id = ?", (before, row["id"]))
             else:
                 db.execute("UPDATE memories SET deleted_at = COALESCE(deleted_at, ?), metadata = json_set("
                            "CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.b12_private', json(?)) WHERE id = ?",
-                           (time.time(), json.dumps({"by": by, "deleted_at": row["deleted_at"]}), row["id"]))
+                           (time.time(), json.dumps({"by": by, "deleted_at": before}), row["id"]))
+            done += mode != "restore" or before is None
         if mode in ("privatize", "hard_delete"):
             row = found[0]
             if row["session"] and row["memory_type"] == "session_summary":
@@ -2159,6 +2185,8 @@ async def memory_forget(
             same = [r[0] for r in db.execute("SELECT content_hash FROM memories WHERE deleted_at IS NULL AND COALESCE(memory_type, '') != 'system' "
                                              "AND instr(lower(content), lower(?)) > 0 LIMIT 5", (text,))] if len(text) > 20 else []
             more = f" Still visible with the same text: {', '.join(same)}." if same else ""
+        elif done < len(found):
+            more = f" {len(found) - done} had been deleted before and stay deleted.{more}"
 
         now_ts, now_iso = _now()
         audit = f"[forget-audit] mode={mode} target={session[:16]} affected={len(found)}"
@@ -2170,21 +2198,22 @@ async def memory_forget(
              json.dumps({"mode": mode, "target": session[:64], "reason": reason or "", "ts_iso": now_iso,
                          "affected_ids": [row["id"] for row in found]}, ensure_ascii=False),
              now_ts, now_iso, now_ts, now_iso))
-        count = f"{len(found)} {'memory' if len(found) == 1 else 'memories'}"
+        count = f"{done} {'memory' if done == 1 else 'memories'}"
         undo = f"memory_forget('{session}', mode='restore') undoes this."
         return {
             "privatize": f"Private now: {count}. No search, hook or export shows it any more.{more} If the running session talks about it, "
                          f"its summary will hold it again; forget_session prevents that. {undo}",
-            "forget_session": f"Session forgotten: {count} private now. What the hooks noted about it is gone, and they note nothing more. "
-                              f"Not touched: what was stored with memory_store, sentences that hooks stored before v11.88 (make those private one by one), "
-                              f"the daily backups of the last week and the transcript of the host. {undo}",
+            "forget_session": f"Session forgotten: {count} private now. What the hooks noted about it is gone, and they note nothing more.{more} "
+                              "What does not name its session stays: memories stored with memory_store, the server's own log of searches "
+                              "([Progress] Searched: ...), and what hooks stored or logged before v11.88. Search for such memories and make them "
+                              f"private one by one. The daily backups of the last week and the transcript of the host stay too. {undo}",
             "restore": f"Restored: {count}.{more}",
             "hard_delete": f"Erased: {count}.{more} The daily backups of the last week still hold it. A key that was captured has to be replaced in any case.",
         }[mode]
 
     answer = await _write(_forget_op)
-    if answer.startswith("Erased"):
-        await _write_raw(_wipe_what_was_deleted)
+    if mode == "hard_delete":   # also for a memory that is gone already: its text can be left in the file
+        answer += " What was erased is out of the file." if await _write_raw(_wipe_what_was_deleted) else _STILL_IN_THE_FILE
     return answer
 
 

@@ -49,6 +49,11 @@ STAGING_DIR="$B12_BASE/memory-staging"
 CHECKPOINT_DIR="$STAGING_DIR/checkpoint"
 mkdir -p "$CHECKPOINT_DIR" 2>/dev/null
 
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
+
 COUNTER_FILE="$CHECKPOINT_DIR/.call-counter-${SESSION_ID:0:12}"
 BUFFER_FILE="$CHECKPOINT_DIR/.buffer-${SESSION_ID:0:12}.jsonl"
 LAST_FLUSH="$CHECKPOINT_DIR/.last-flush-${SESSION_ID:0:12}"
@@ -86,11 +91,6 @@ fi
 
 # Reset counter (we're processing now)
 echo "0" > "$COUNTER_FILE"
-
-if b12_session_forgotten "$SESSION_ID"; then
-  echo '{}'
-  exit 0
-fi
 
 # ── Extract scannable text ───────────────────────────────────
 # Written prose (not code files) and the tool result, the first 4000 chars. The shell
@@ -227,11 +227,19 @@ try:
         IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
         DB_PATH, content_hash, validate_metadata,
         summary_filter, classify_by_prefix, clip, extract_statements, leading_sentences,
+        session_forgotten,
     )
 except ImportError:
     # shared_patterns not available — skip silently
     _q5_final_phase = "import_fail"
     sys.exit(0)
+
+def _stop_if_forgotten():
+    """The classifier can take seconds, and memory_forget may have come in between."""
+    if session_forgotten(sys.argv[10]):
+        if os.path.exists(buffer_file):
+            os.remove(buffer_file)
+        sys.exit(0)
 
 # Scrub secrets BEFORE buffering: items are appended to .buffer-*.jsonl under
 # memory-staging and can sit there across invocations (until >=3 accumulate or
@@ -319,6 +327,7 @@ if not prefix_classified:
                 m["category"] = classified
 
     # ── Append regex matches to buffer ───────────────────────────
+    _stop_if_forgotten()
     with open(buffer_file, "a") as f:
         for m in matches:
             m["content"] = _pii_scrub(m.get("content", ""))
@@ -357,6 +366,8 @@ try:
     conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("BEGIN IMMEDIATE")   # memory_forget holds this lock while it lists a session
+    _stop_if_forgotten()
 
     # PII / secret scrub before store (parity with write_time_merge & session-end).
     # scripts_dir is already on sys.path (see above); honors B12_DISABLE_PII_SCRUB=1.

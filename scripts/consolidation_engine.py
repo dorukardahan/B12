@@ -425,10 +425,18 @@ def _analyze_cluster(
 
 # ── Apply actions to DB ──────────────────────────────────────────
 
+def _all_visible(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> bool:
+    """A run reads all memories at its start. Since then one may have been deleted or made private."""
+    ids = [m.id for m in memories]
+    return conn.execute(f"SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL AND id IN ({','.join('?' * len(ids))})", ids).fetchone()[0] == len(ids)
+
+
 def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> int:
     """Deduplicate: keep the older memory (its id and timestamps are the
     original record), soft-delete the newer one with a pointer to the kept row.
     Returns the kept memory's ID."""
+    if not _all_visible(conn, [a, b]):
+        return min(a.id, b.id)
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
 
@@ -469,6 +477,8 @@ def _apply_merge(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> int:
     Strategy: use the strongest memory as the base, append unique content
     from others, preserve all tags and metadata.
     """
+    if not _all_visible(conn, memories):
+        return memories[0].id
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
 

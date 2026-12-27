@@ -135,7 +135,7 @@ def session_forgotten(session_id: str) -> bool:
     """Was memory_forget told to forget this session? As b12_session_forgotten in hooks/_b12_common.sh."""
     try:
         with open(os.path.join(os.path.dirname(get_db_path()), "forgotten-sessions"), encoding="utf-8", errors="replace") as f:
-            return any(len(known) >= 12 and session_id.startswith(known) for known in f.read().split())
+            return not {session_id, session_id[:12]}.isdisjoint(f.read().split())
     except OSError:
         return False
 

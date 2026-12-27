@@ -52,8 +52,9 @@ def daemon(hook_env, tmp_path_factory):
     class Handler(StreamRequestHandler):
         def handle(self):
             vector = base64.b64encode(b"\0\0\x80?" + b"\0" * 4092).decode()
-            texts = json.loads(self.rfile.readline()).get("texts", [])
-            meanwhile(texts)
+            request = json.loads(self.rfile.readline())
+            texts = request.get("texts", [])
+            meanwhile(texts or request.get("op") == "classify")
             self.wfile.write(json.dumps({"ok": True, "embeddings": [vector] * len(texts)}).encode() + b"\n")
 
     todo = []
@@ -64,7 +65,8 @@ def daemon(hook_env, tmp_path_factory):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         python = Path(hook_env["HOME"]) / ".local" / "b12-venv" / "bin" / "python3"
         python.parent.mkdir(parents=True)
-        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        # The hook for prompts would start the real daemon, which loads its model and stays.
+        python.write_text(f'#!/bin/sh\ncase "$*" in *embed_daemon.py*) exit 0 ;; esac\nexec "{sys.executable}" "$@"\n')
         python.chmod(0o755)
         socket.with_suffix(".pid").write_text(str(os.getpid()))
         yield todo
@@ -147,6 +149,24 @@ def _forget(home):
     next(home.rglob("sqlite_vec.db")).with_name("forgotten-sessions").write_text(FORGOTTEN)
 
 
+@pytest.mark.parametrize("hook, waits_for", [("memory-checkpoint.sh", "classify"), ("memory-precompact.sh", "encode_batch")])
+def test_a_session_forgotten_while_a_hook_waits_for_the_model(hook, waits_for, home, daemon, hooks_dir, hook_env, tmp_path_factory):
+    folder = tmp_path_factory.mktemp("transcripts")
+    next(home.rglob("forgotten-sessions")).unlink()
+    buffer = Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "checkpoint" / f".buffer-{FORGOTTEN[:12]}.jsonl"
+    if hook == "memory-checkpoint.sh":   # with these two it has enough to store
+        buffer.parent.mkdir(parents=True)
+        buffer.write_text("".join(json.dumps({"content": f"{_decision('shed')} {n}", "whole": True, "category": "decision", "score": 8, "hash": f"h{n}"}) + "\n" for n in range(2)))
+    daemon.append(lambda: _forget(home))
+    _run(hooks_dir, hook_env, hook, FORGOTTEN, **HOOKS[hook](folder, "shed"))
+    for _ in range(100):
+        if not daemon:
+            break
+        time.sleep(0.05)
+    time.sleep(0.4)
+    assert not daemon and not _sessions(home, "the shed") and b"the shed" not in _written(home)
+
+
 def test_a_session_forgotten_while_the_model_loads(home, daemon, hooks_dir, hook_env, tmp_path_factory):
     """The end of a session is stored in the background, after its text went through the model."""
     folder = tmp_path_factory.mktemp("transcripts")
@@ -162,7 +182,7 @@ def test_a_session_forgotten_while_the_model_loads(home, daemon, hooks_dir, hook
     assert not daemon and _sessions(home) == {KEPT} and not _sessions(home, "the shed")
 
 
-@pytest.mark.parametrize("line, listed", [(FORGOTTEN, True), (f"{FORGOTTEN}\r", True), (f"  {FORGOTTEN[:12]} ", True), ("session", False), ("", False), ("*", False)])
+@pytest.mark.parametrize("line, listed", [(FORGOTTEN, True), (f"{FORGOTTEN}\r", True), (f"  {FORGOTTEN[:12]} ", True), (FORGOTTEN[:15], False), (FORGOTTEN[:7], False), ("", False), ("*", False)])
 @pytest.mark.parametrize("end", ["\n", ""])
 def test_hooks_and_scripts_read_the_list_alike(line, listed, end, home, hooks_dir, hook_env, monkeypatch):
     path = next(home.rglob("forgotten-sessions"))

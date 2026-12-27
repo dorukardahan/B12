@@ -172,11 +172,12 @@ try:
 except ImportError:
     def _pii_scrub(_s):
         return _s
+from shared_patterns import session_forgotten
 texts = [f"[{cat}] {_pii_scrub(text)}" for cat, text in high_value]
 
 # Get embeddings (skip entirely if daemon unavailable)
 embeddings = daemon_encode(texts)
-if embeddings is None:
+if embeddings is None or session_forgotten(sys.argv[5]):   # it may have been forgotten while the model was working
     sys.exit(0)  # No daemon = skip permanent store, staging file still exists
 
 try:

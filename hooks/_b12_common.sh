@@ -195,7 +195,7 @@ subprocess.Popen(
 }
 
 # ── b12_session_forgotten SESSION_ID ─────────────────────────
-# memory_forget lists the sessions it was told to forget beside the store, by their id or its beginning.
+# memory_forget lists the sessions it was told to forget beside the store, by their id or its first 12 characters.
 # No hook writes anything about them. Every tool call asks, so this starts no other program.
 b12_session_forgotten() {
   local _dir _id
@@ -203,7 +203,7 @@ b12_session_forgotten() {
     [ -s "$_dir/mcp-memory/forgotten-sessions" ] || continue
     while read -r _id || [ -n "$_id" ]; do
       _id=${_id%$'\r'}
-      [ "${#_id}" -ge 12 ] && [ "${1#"$_id"}" != "$1" ] && return 0
+      [ -n "$_id" ] && { [ "$_id" = "$1" ] || [ "$_id" = "${1:0:12}" ]; } && return 0
     done < "$_dir/mcp-memory/forgotten-sessions"
   done
   return 1

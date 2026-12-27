@@ -226,7 +226,6 @@ def collect_one(db_path: str, memory_id: int,
                         "deleted_embeddings": 0, "vacuumed": False}
 
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA secure_delete=ON")   # for a captured secret: overwrite it in the file
         emb_deleted = 0
         # Codex review PR #58 round 5 P2: mirror collect()'s FTS-safe
         # trigger swap. Hard-deleting a row whose FTS index entry was
