@@ -833,25 +833,32 @@ def _load_json_safe(path: Path) -> tuple[dict | None, str, str | None]:
 
 
 def _opencode_plugin_loadable(opencode_dir: Path) -> tuple[bool, str]:
-    """For OpenCode, the B12 plugin lives at plugins/b12/index.js (bundled).
+    """For OpenCode, the B12 plugin lives in plugins/b12 (bundled).
 
-    Returns (loadable, detail). "Loadable" here means the bundled JS file
-    exists and is non-empty. We can't actually `import` it without bun;
-    file presence + size is the strongest signal a non-bun probe gets.
+    Returns (loadable, detail). "Loadable" here means the file OpenCode picks
+    exists and is non-empty: the one that "main" in package.json names, or
+    index.js. We can't actually `import` it without bun; file presence + size
+    is the strongest signal a non-bun probe gets.
     """
     plugin_dir = opencode_dir / "plugins" / "b12"
-    js_path = plugin_dir / "index.js"
     if not plugin_dir.is_dir():
         return False, f"plugin dir missing: {plugin_dir}"
+    main = None
+    if (plugin_dir / "package.json").is_file():
+        package, _, error = _load_json_safe(plugin_dir / "package.json")
+        if error or not isinstance(package, dict):
+            return False, f"plugin package.json unreadable: {error or 'not an object'}"
+        main = package.get("main")
+    js_path = plugin_dir / (main if isinstance(main, str) and main.strip() else "index.js").strip()
     if not js_path.is_file():
-        return False, f"plugin js missing: {js_path}"
+        return False, f"plugin js missing: {js_path}; rerun ./install.sh --opencode"
     try:
         size = js_path.stat().st_size
     except OSError as e:
         return False, f"stat failed: {e}"
     if size == 0:
         return False, "plugin js is empty (build may have failed)"
-    return True, f"index.js {size} bytes"
+    return True, f"{js_path.name} {size} bytes"
 
 
 def _antigravity_plugin_loadable() -> tuple[bool, str]:

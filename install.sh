@@ -3301,11 +3301,10 @@ SKILLEOF
 build_opencode_plugin() {
   local PLUGIN_SRC="$SCRIPT_DIR/plugins/opencode"
 
-  # Check bun is installed
-  if ! command -v bun >/dev/null 2>&1; then
-    warn "Bun not found — OpenCode plugin requires Bun to build"
-    warn "Install with: curl -fsSL https://bun.sh/install | bash"
-    return 1
+  # The checkout brings a built plugin, and OpenCode brings its own Bun to run it.
+  if ! command -v bun >/dev/null 2>&1 && [ -f "$PLUGIN_SRC/dist/index.js" ]; then
+    info "Bun not found: the OpenCode plugin is installed as it was built for the release"
+    return 0
   fi
 
   # Verify plugin source exists
@@ -3318,7 +3317,7 @@ build_opencode_plugin() {
   info "Building OpenCode plugin with Bun..."
   (
     cd "$PLUGIN_SRC" || exit 1
-    bun build src/index.ts --outdir dist --target bun --external better-sqlite3 2>&1 | tail -10
+    bun build src/index.ts --outdir dist --target bun 2>&1 | tail -10
   )
 
   if [ ! -f "$PLUGIN_SRC/dist/index.js" ]; then
@@ -3353,8 +3352,8 @@ deploy_opencode_plugin() {
   # Copy compiled index.js (OpenCode loads this directly)
   cp "$COMPILED_JS" "$PLUGIN_DEST/index.js"
 
-  # Copy package.json for dependency info (optional, OpenCode uses bundled)
-  cp "$PLUGIN_SRC/package.json" "$PLUGIN_DEST/package.json" 2>/dev/null || true
+  # OpenCode loads the file that "main" names, and here index.js lies beside package.json.
+  sed 's|\./dist/index\.js|./index.js|' "$PLUGIN_SRC/package.json" > "$PLUGIN_DEST/package.json"
 
   info "B12 OpenCode plugin deployed to $PLUGIN_DEST/index.js"
   return 0

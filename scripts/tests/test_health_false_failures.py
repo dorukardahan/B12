@@ -4,6 +4,9 @@
   tools' hooks that install.sh deliberately keeps in the same settings.json.
 - The Antigravity probe parsed `agy plugin list` as JSON, but agy 1.5 prints
   text unless given --json, and its JSON is a list.
+
+And one that passed on a broken install: the OpenCode plugin whose package.json
+names a file that is not there.
 """
 from __future__ import annotations
 
@@ -105,3 +108,20 @@ def test_a_daemon_that_cannot_answer_the_prompt_hook_is_reported(monkeypatch, re
     monkeypatch.setattr(H, "_ask_embed_daemon", lambda request: {"ok": True} if request["op"] == "health" else recall)
     result = H.check_embed_daemon()
     assert result.status == status and (status == H.Status.OK or "unknown_op" in result.detail)
+
+
+@pytest.mark.parametrize("package, js, loadable", [
+    ('{"main": "./dist/index.js"}', "index.js", False),
+    ('{"main": "./dist/index.js"}', "dist/index.js", True),
+    ('{"main": "./index.js"}', "index.js", True),
+    ('{"name": "b12"}', "index.js", True),
+    ('{"main": ', "index.js", False),
+    (None, "index.js", True),
+])
+def test_the_opencode_plugin_is_loadable_when_the_file_opencode_picks_is_there(package, js, loadable, tmp_path):
+    folder = tmp_path / "plugins" / "b12"
+    (folder / js).parent.mkdir(parents=True)
+    (folder / js).write_text("export default 1\n")
+    if package is not None:
+        (folder / "package.json").write_text(package)
+    assert H._opencode_plugin_loadable(tmp_path)[0] is loadable
