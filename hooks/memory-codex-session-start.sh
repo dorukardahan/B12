@@ -56,11 +56,8 @@
   #      transcript as in Claude Code (scripts/session_note.py). They stand
   #      before the goal, because a long goal would push them over the cap.
   #   1. Active /goal (if any) — early because it shapes everything else.
-  #   2. Top-K recent memories for this project (FTS query via the
-  #      shared MCP daemon would be heavier; we use a fast SQLite
-  #      grep for the session-start emission and let the model pull
-  #      richer context via memory_search MCP tool if needed).
-  #   3. Cross-project highlights (latest 3 decisions / learnings).
+  #   2. The memories of this project that were stored on purpose
+  #      (scripts/start_memories.py, as in Claude Code).
   BODY=""
 
   if [ "$SOURCE" = "compact" ] && [ -f "$TRANSCRIPT" ]; then
@@ -96,71 +93,9 @@ ${GOAL_BODY}
   fi
 
   if [ -f "$DB" ]; then
-    BODY="${BODY}📚 B12 — recent context for **${PROJECT}** (Codex SessionStart, source=${SOURCE}):
-
+    MEMORIES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/start_memories.py" "$DB" "$PROJECT")
+    [ -n "$MEMORIES" ] && BODY="${BODY}📚 ${MEMORIES}
 "
-    # SQL via python so we get safe parameter binding — directory
-    # basenames can contain apostrophes (john's-app) AND LIKE wildcards
-    # `%` / `_`. The latter (round 3 P2) would silently match unrelated
-    # tags (`proj:my_app` LIKE `%proj:myXapp%`). We escape % / _ with a
-    # backslash and add ESCAPE '\\' to the LIKE clause.
-    DB_OUT=$(python3 - "$DB" "$PROJECT" << 'PYEOF' 2>/dev/null
-import sys, sqlite3
-db_path, project = sys.argv[1], sys.argv[2]
-# Escape LIKE wildcards. Must precede the backslash escape so we do not
-# double-escape our own escape character.
-proj_escaped = project.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-try:
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    # Tag boundary fix (Codex review PR #41 round 4): the tags column is
-    # comma-separated (`proj:B12,user:codex,...`). Plain LIKE substring
-    # matching means `proj:api` would also match `proj:api-v2`. Wrap the
-    # haystack and needle in commas so `proj:api` matches `,proj:api,`
-    # exactly. `','||tags||','` produces the wrapped haystack at query
-    # time without modifying stored rows.
-    proj_pat = f"%,proj:{proj_escaped},%"
-    proj_recent = conn.execute(
-        """
-        SELECT content, memory_type
-        FROM memories
-        WHERE (',' || tags || ',') LIKE ? ESCAPE '\\' AND deleted_at IS NULL
-        ORDER BY updated_at DESC LIMIT 6
-        """,
-        (proj_pat,),
-    ).fetchall()
-    if proj_recent:
-        for row in proj_recent:
-            content = (row["content"] or "").replace("\n", " ").replace("  ", " ")[:200]
-            mtype = row["memory_type"] or "general"
-            print(f"- {content} [type={mtype}]")
-    else:
-        print("- (no project memories yet)")
-    cross = conn.execute(
-        """
-        SELECT content
-        FROM memories
-        WHERE memory_type IN ('decision', 'learning', 'gotcha')
-          AND (',' || tags || ',') NOT LIKE ? ESCAPE '\\' AND deleted_at IS NULL
-        ORDER BY updated_at DESC LIMIT 3
-        """,
-        (proj_pat,),
-    ).fetchall()
-    if cross:
-        print("")
-        print("🔗 Cross-project highlights:")
-        for row in cross:
-            content = (row["content"] or "").replace("\n", " ").replace("  ", " ")[:180]
-            print(f"- {content}")
-except Exception:
-    # Fail-open — empty stdout is fine; outer hook wrapper still exits 0.
-    pass
-PYEOF
-)
-    if [ -n "$DB_OUT" ]; then
-      BODY="${BODY}${DB_OUT}
-"
-    fi
   fi
 
   # Empty-body guard — no JSON output at all is the cleanest signal to

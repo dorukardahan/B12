@@ -102,6 +102,7 @@ py-modules = [
     "opencode_extract",
     "prompt_recall",
     "session_note",
+    "start_memories",
     "shared_patterns",
     "surfacing_engine",
     "train_classifier",
