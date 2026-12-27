@@ -193,6 +193,18 @@ WHOLE = [  # stored exactly as written
     ("Should we use Postgres instead of SQLite because of the load?", []),
     ("I'll use the review skill for this because the diff is large.", []),
     ("This is slower, because every row is read twice.", []),
+    # Somebody else's words and examples are no statement, own words around them are one.
+    *[(text, []) for text in ('"We decided to use PostgreSQL instead of SQLite, because ..." is never found.', "The title says 'We decided to keep SQLite' in small letters.",
+                              "Başlıkta “Redis yerine SQLite kullanıyoruz, çünkü tek makine var” yazıyor.", "Under the plan stands «we decided to wait because of the rain» in red.",
+                              "The title says 'We don't use Redis because it is slow' in small letters.", "The title says ‘We don’t use Redis because it is slow’ in small letters.",
+                              "Başlıktaki 'Redis yerine SQLite kullanıyoruz, çünkü tek makine var'ı sildim.", "The heading is _'We stay because of the rain'_ in red.")],
+    *[(text, [text]) for text in ('We decided to call it "Compact", because the old name was taken.', "Klasöre 'yedek' adını verdik, çünkü eski ad doluydu.",
+                                  "The hook turns it into `general`'s form, because an old daemon may still send `''` as the type.",
+                                  "B12'nin testleri yavaştı, çünkü her biri 3'er sunucu açıyordu.",
+                                  'The 27" screen was replaced because the 32" one shows two files side by side.',
+                                  'The size is 27 " wide because the 32 " panel did not fit.',
+                                  'We escape `"` in the title, because the shell reads `"` as the end of the text.',
+                                  '`"` işaretini kaçırıyoruz, çünkü kabuk `"` işaretini metnin sonu sayıyor.')],
 ])
 def test_only_statements_that_stand_alone(text, expected):
     assert [s for s, _, _ in sp.extract_statements(text, PATTERNS)] == expected
@@ -212,7 +224,8 @@ def test_clip_leaves_no_piece_of_a_sentence():
 @pytest.mark.parametrize("text", [
     "We kept the old parser because it still works. " * 4000,
     "1. " * 40000 + "because the list never ends.",
-], ids=["one endless paragraph", "one endless row of numbers"])
+    "„a b " * 20000 + "because no mark is closed.",
+], ids=["one endless paragraph", "one endless row of numbers", "marks that never close"])
 def test_time_grows_with_the_text_only(text):
     """The Stop hook has a few seconds for the whole reply."""
     start = time.monotonic()
