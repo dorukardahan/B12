@@ -65,7 +65,7 @@ var PATTERNS = [
   },
   {
     label: "generic",
-    re: /(password|passwd|passphrase|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?!https?:\/\/|[^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}[0-9]|[^\s`'"*][^\s`'"]{0,200}[!@#$%^&*+~?][^\s`'"])([^\s`'"]{6,})/gi
+    re: /(password|passwd|passphrase|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?!https?:\/\/|[$*&][a-z_]{1,60}(?=[;,.]{0,3}(?:[\s`'"]|$))|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s|[^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'"]))([^\s`'"]{6,})/gi
   },
   {
     label: "generic",

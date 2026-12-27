@@ -68,7 +68,7 @@ const PATTERNS: SecretPattern[] = [
   {
     // A password with any characters. See the Python module for what stays. `ı` and `İ`: see below.
     label: "generic",
-    re: /(password|passwd|passphrase|parola|[şs][iıİ]fre)[a-zçğıİöşü]{0,3}[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?!https?:\/\/|[^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}[0-9]|[^\s`'"*][^\s`'"]{0,200}[!@#$%^&*+~?][^\s`'"])([^\s`'"]{6,})/gi,
+    re: /(password|passwd|passphrase|parola|[şs][iıİ]fre)[a-zçğıİöşü]{0,3}[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?!https?:\/\/|[$*&][a-z_]{1,60}(?=[;,.]{0,3}(?:[\s`'"]|$))|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s|[^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'"]))([^\s`'"]{6,})/gi,
   },
   {
     // DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY.

@@ -70,13 +70,13 @@ _PATTERNS = [
         r"\bhttps?://[^:\s/@]*:(?![0-9]{1,5}[,;&'\"<>|?#()])[^@\s/\"<>]+@[^\s'\"]+"
     )),
     # The next three share a label: the keyword stays, the value goes.
-    # A password can be short and hold any character. It has a digit, or a symbol between other characters. A plain
-    # word ("password: required!"), code ("password=${NAME}", "=$NAME", ": !secret name") and an address stay.
+    # A password can be short and hold any character. It has a digit, or a symbol that is not at its end. What stays:
+    # a plain word ("password: required!"), an address, and code: "=${NAME}", "=$NAME", ": *alias", ": !secret name".
     # Everything is bounded, so that a long row of the same character costs no time.
     ("generic", re.compile(
         r"(?i)(password|passwd|passphrase|parola|[şs]ifre)[a-zçğıöşü]{0,3}[`*'\"]{0,9}\s{0,40}[=:][\s`*'\"]{0,40}"
-        r"(?!https?://|[^\s`'\"]{0,200}[(){}<>\[\]])"
-        r"(?=[^\s`'\"]{0,200}[0-9]|[^\s`'\"*][^\s`'\"]{0,200}[!@#$%^&*+~?][^\s`'\"])"
+        r"(?!https?://|[$*&][a-z_]{1,60}(?=[;,.]{0,3}(?:[\s`'\"]|$))|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s"
+        r"|[^\s`'\"]{0,200}[(){}<>\[\]])(?=[^\s`'\"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'\"]))"
         r"([^\s`'\"]{6,})"
     )),
     # DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY: keywords inside of a longer name. The value has letters

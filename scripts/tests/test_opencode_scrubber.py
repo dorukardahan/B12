@@ -28,10 +28,10 @@ VALUES = ["zebrazebra77zebra", "ZEBRA/zebra+zebra=", "kırmızıkırmızı77", "
 LONGER_NAMES = ["DB_PASSWORD", "XAI_API_KEY", "client_secret", "ACCESS_TOKEN", "SECRET_KEY", "api-key-prod", "X-Api-Key", "myToken", "private key", "aws_access_key_id"]
 WITH_A_DIGIT = ["zebra77zebra77", "ZEBRA/zebra7zebra="]
 PASSWORDS = ["password", "Passwd", "passphrase", "PGPASSWORD", "DB_PASSWORD", "şifre", "ŞİFRE", "şifrem", "şifresi", "parolası", "Parolam"]
-SHORT = ["hunter2", "hunter2Xy!77", "Zebra!Zebra", "kahve%42", "z7;z,z:z|z&z", "$zebra~zebra", "!zebra7", "zebra*zebra"]
+SHORT = ["hunter2", "hunter2Xy!77", "Zebra!Zebra", "kahve%42", "z7;z,z:z|z&z", "$zebra~zebra", "$zebra7", "!zebraz", "@zebraz", "+zebraz", "*zebra!z", "zebra*zebra"]
 SECRETS = [(form.format(name, value), value) for names, values in ((NAMES, VALUES), (LONGER_NAMES, WITH_A_DIGIT), (PASSWORDS, SHORT)) for form in FORMS for name in names for value in values]
 PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
-         "password: required", "password: required!", "password=$DB_PASSWORD", "export PGPASSWORD=$PGPASS psql", "password: !secret db_password", "password: *default_pw", "Reset password: http://localhost:3000/reset?step=2",
+         "password: required", "password: required!", "password=$DB_PASSWORD", "password=$DB_PASSWORD;", "password: !vault |", "password: &default_pw", "export PGPASSWORD=$PGPASS psql", "password: !secret db_password", "password: *default_pw", "Reset password: http://localhost:3000/reset?step=2",
          "token_expires_at: 2026-12-27T10:00:00Z", "API_KEY_ENV=OPENAI_API_KEY_V2", "secret_name: prod-db-credentials-v2", "token_model: some-model-4-5-20251101",
          '{"url":"http://localhost:3000","email":"me@example.org","ok":1}', '<a href="http://localhost:3000">me@example.org</a>', "origin=https://app.example.org:8443,contact=ops@example.org", "http://localhost:8080?mail=a@example.org", "http://localhost:3000|me@example.org",
          "{'url':'http://localhost:3000','email':'me@example.org'}", '{"url":"https://example.org","email":"me@example.org"}', "Şifre: değişti.", "password=${DB_PASSWORD}", "password: <your password>", "password=[REDACTED:generic]", "password=SHA256(HMAC(x1))",
