@@ -61,6 +61,7 @@ def test_replies_reach_the_store(call, store, hooks_dir, hook_env):
         time.sleep(0.05)
     assert [r["content"] for r in rows] == FOUND
     assert all(json.loads(r["metadata"])["whole"] is True for r in rows)   # the lookup need not guess
+    assert {json.loads(r["metadata"])["session_id"] for r in rows} == {"flush-session-1"}   # memory_forget finds them by it
 
 
 def test_the_raw_output_of_failed_commands_is_not_stored(store, hooks_dir, hook_env):

@@ -46,7 +46,7 @@ LOAD_REASON=$(echo "$INPUT" | jq -r '.load_reason // ""')
 PARENT_PATH=$(echo "$INPUT" | jq -r '.parent_file_path // .trigger_file_path // ""')
 
 # Skip when essential fields are empty (defensive).
-if [ -z "$FILE_PATH" ]; then
+if [ -z "$FILE_PATH" ] || b12_session_forgotten "$SESSION_ID"; then
   echo '{}'
   exit 0
 fi
@@ -118,6 +118,8 @@ LINE=$(jq -nc \
   --arg pp "$PARENT_PATH" \
   '{ts:$ts,session_id:$sid,file_path:$fp,memory_type:$mt,load_reason:$lr,parent:$pp}')
 echo "$LINE" >> "$LOG_FILE" 2>/dev/null
+b12_take_back "$SESSION_ID" "$LOG_FILE"
+b12_session_forgotten "$SESSION_ID" && rm -f "$DEDUP_FILE"
 
 echo '{}'
 exit 0

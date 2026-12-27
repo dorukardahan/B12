@@ -309,7 +309,12 @@ def import_memories(
                     )
 
             elif record_type == "memory":
-                imported = _import_memory(conn, record, mode, source_name, hash_remap)
+                try:
+                    imported = _import_memory(conn, record, mode, source_name, hash_remap)
+                except sqlite3.IntegrityError as e:
+                    if "memory_forget" not in str(e):
+                        raise
+                    imported = False   # it is of a session that memory_forget was told to forget
                 if imported:
                     result.memories_imported += 1
                     # Track the stored content_hash (recomputed exactly as
@@ -403,16 +408,16 @@ def _import_memory(
         if mode == "merge":
             if existing["deleted_at"] is not None:
                 # Undelete if soft-deleted
-                conn.execute(
+                revived = conn.execute(
                     "UPDATE memories SET deleted_at = NULL, strength = 1.0 WHERE content_hash = ?",
                     (content_hash,)
                 )
-                return True
+                return revived.rowcount > 0   # not one that memory_forget made private
             return False  # Already exists, skip
         # Replace mode: already cleared above, but entry might exist from this import
         if existing["deleted_at"] is None:
             return False
-        conn.execute(
+        revived = conn.execute(
             """UPDATE memories
                SET content = ?, tags = ?, memory_type = ?, metadata = ?,
                    strength = ?, updated_at = ?, updated_at_iso = ?,
@@ -431,7 +436,7 @@ def _import_memory(
                 content_hash,
             ),
         )
-        return True
+        return revived.rowcount > 0
 
     # Prepare metadata with provenance
     metadata = _metadata_with_import(record, source_name, content_hash)

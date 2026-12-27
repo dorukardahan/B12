@@ -35,6 +35,9 @@
   SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
   PROMPT=$(printf '%s' "$INPUT" | jq -r '.prompt // empty' 2>/dev/null)
   [ -z "$SID" ] && exit 0
+  # shellcheck disable=SC1091
+  . "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
+  b12_session_forgotten "$SID" && exit 0
   [ -z "$PROMPT" ] && exit 0
 
   ACTIVE_GOAL_FILE="$STATE_DIR/active-codex-goal-${SID}.txt"

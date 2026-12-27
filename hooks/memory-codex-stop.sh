@@ -32,6 +32,9 @@ LAST=$(printf '%s' "$INPUT" | jq -r '
 ' 2>/dev/null)
 
 [ -z "$SID" ] && exit 0
+# shellcheck disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
+b12_session_forgotten "$SID" && exit 0
 
 # If an active /goal is in flight, append this turn's progress so the next
 # SessionStart can re-prime against it. Best-effort and intentionally cheap.

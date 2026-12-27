@@ -53,6 +53,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from shared_patterns import IS_FORGOTTEN, IS_PRIVATE
+
 
 # Keep hook logs clean and prevent noisy tokenizer warnings.
 warnings.filterwarnings("ignore")
@@ -554,6 +556,18 @@ def upsert_session_summary(
     if owns_txn:
         conn.execute("BEGIN IMMEDIATE")
     try:
+        # A summary that memory_forget made private stops the later ones of its session, which tell the same. With the first
+        # twelve characters as id, as older versions stored it, it can also be of another session that begins like this one.
+        its_id = "CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.session_id') END"
+        private = conn.execute(
+            f"""SELECT id FROM memories WHERE memory_type = 'session_summary' AND deleted_at IS NOT NULL AND {IS_PRIVATE}
+                 AND ({its_id} = ?1 OR {its_id} = ?2 AND NOT EXISTS (
+                     SELECT 1 FROM (SELECT {its_id} AS other, memory_type, deleted_at FROM memories) WHERE substr(other, 1, 12) = ?2
+                       AND length(other) > 12 AND (other != ?1 OR memory_type = 'session_summary' AND deleted_at IS NULL)))""", (sid, sid[:12])).fetchone()
+        if private:
+            if owns_txn:
+                conn.commit()
+            return int(private[0])
         row = select_session_summary_canonical(
             conn, session_id=sid, content_hash=content_hash,
         )
@@ -879,11 +893,13 @@ def merge_or_insert(
     cols = _get_table_columns(conn, "memories")
     has_valid_until = "valid_until" in cols
     dup_sql = (
-        "SELECT id, valid_until FROM memories WHERE content_hash = ? AND deleted_at IS NULL LIMIT 1"
+        "SELECT id, valid_until, deleted_at FROM memories WHERE content_hash = ? LIMIT 1"
         if has_valid_until
-        else "SELECT id, NULL AS valid_until FROM memories WHERE content_hash = ? AND deleted_at IS NULL LIMIT 1"
+        else "SELECT id, NULL AS valid_until, deleted_at FROM memories WHERE content_hash = ? LIMIT 1"
     )
     dup = conn.execute(dup_sql, (content_hash,)).fetchone()
+    if dup and dup[2] is not None:   # deleted or private: what a hook picks up does not bring it back
+        return MergeResult(action="noop_duplicate", memory_id=int(dup[0]), reason="hidden")
     if dup:
         expired = False
         if has_valid_until and dup[1]:
@@ -941,6 +957,13 @@ def merge_or_insert(
 
         model_name = os.environ.get("MCP_EMBEDDING_MODEL", DEFAULT_MODEL_NAME)
         new_embedding = _encode_embedding_bytes(merged_content, model_name=model_name)
+
+        # The sentence goes into a row of another session, so the triggers of the store do not see whose it is.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")   # from here on memory_forget waits
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'b12_forgotten_sessions'").fetchone() and conn.execute(
+                f"SELECT 1 FROM (SELECT ? AS metadata, ? AS tags) WHERE {IS_FORGOTTEN}", (metadata_str, tags_str)).fetchone():
+            return MergeResult(action="noop_duplicate", memory_id=int(best_id), reason="forgotten")
 
         cols = _get_table_columns(conn, "memories")
         has_strength = "strength" in cols

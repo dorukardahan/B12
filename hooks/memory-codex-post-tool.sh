@@ -55,6 +55,9 @@ exec 2>/dev/null
 
   TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
   SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
+  # shellcheck disable=SC1091
+  . "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
+  b12_session_forgotten "$SID" && exit 0
 
   # Tool-name allowlist — defensive guard against matcher widening.
   case "$TOOL_NAME" in
@@ -102,7 +105,7 @@ elif tool_name in ("shell", "unified_exec"):
             cmd = " ".join(str(c) for c in cmd)
         elif cmd is None:
             cmd = ""
-    summary = f"{tool_name} cmd={str(cmd)[:200]}"
+    summary = f"{tool_name} cmd={' '.join(str(cmd).split())[:200]}"
 else:
     sys.exit(0)
 try:
@@ -111,6 +114,7 @@ try:
 except OSError:
     pass
 PYEOF
+  b12_take_back "$SID" "$TELE_LOG"
   } >/dev/null 2>&1 & disown
 
 } || true

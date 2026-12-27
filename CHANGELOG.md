@@ -4,6 +4,10 @@ All notable changes to B12 are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `memory_forget` can take back what it did: `mode="restore"` with the hash of a memory or the id of a session.
+- The start text names the session, so that you can say "forget this session".
+
 ### Changed
 - A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex shows the same list.
 
@@ -17,6 +21,12 @@ All notable changes to B12 are documented in this file.
 - Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months.
 - Codex: the log of file changes names the files again. It said `files=` for every patch.
 - Codex does not wait any more for the log entry that a hook writes after a tool call. The hook kept an output open until the entry was written.
+- `memory_forget` does what it says. A private memory is seen nowhere: before, it only got a tag that nothing read, and every search still showed it. What you made private with an older version is hidden at the next start of the server.
+- "Forget this session" works for the running session. The hooks wrote it all down again when it ended. Now they write nothing about it, and what they had stored and noted is hidden or gone. Part of what hooks stored before this version does not name its session: make such sentences private one by one.
+- Erasing a memory for good takes its text out of the database file. It stayed readable there. Erasing also works when the memory is hidden already.
+- Erasing hidden memories, as the weekly audit does with `--fix`, no longer damages the ranking of the text search. The server fills the text indexes anew at its first start, which repairs a damaged one.
+- A sentence that you had deleted or made private and that turned up again cost the other sentences of that session. They are stored now.
+- After a compaction, a session no longer gets the files that another session was working on.
 
 ### Removed
 - The Cline hook for a compaction. It left a copy of the whole conversation in `memory-staging` each time, which nothing read or deleted, and the current Cline does not call it. `install.sh --cline` removes the hook and the copies.

@@ -276,7 +276,7 @@ Start a new Claude Code session. Run `/mcp` — you should see `B12 · connected
 - `memory_search` — hybrid semantic + full-text search
 - `memory_update` — update metadata, tags, or strength
 - `memory_delete` — soft-delete (or hard-delete with `hard=True`) a memory by content hash
-- `memory_forget` — privacy-focused forget (privatize / forget_session / hard_delete)
+- `memory_forget` — make a memory or a whole session private, restore it, or erase a captured secret (privatize / forget_session / restore / hard_delete)
 - `memory_quality` — rate, get, or analyze memory quality
 - `memory_session_context` — get the broad context of a project (memories, last summary, policy), when a task needs it
 - `memory_consolidate` — find near-duplicate memories (dry run by default); applies strict dedup only, merging is opt-in

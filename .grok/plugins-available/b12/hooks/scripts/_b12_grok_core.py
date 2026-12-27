@@ -61,6 +61,7 @@ try:
         extract_gotchas,
         extract_learnings,
         extract_preferences,
+        session_forgotten,
     )
     from write_time_merge import merge_or_insert  # noqa: E402
     CORE_OK = True
@@ -82,6 +83,9 @@ except Exception as e:  # pragma: no cover
 
     def extract_preferences(_text):
         return []
+
+    def session_forgotten(_session_id):
+        return False
 
 
 # PII/secret scrubber, resolved independently of CORE_OK so the FTS-only
@@ -179,9 +183,8 @@ def store_items(items):
         + (" AND (valid_until IS NULL OR valid_until > datetime('now'))" if _has_vu else "")
     )
     # Revive a SOFT-DELETED (or EXPIRED, when valid_until exists) row before the
-    # daemon/merge split: merge_or_insert filters deleted_at IS NULL and would hit
-    # the UNIQUE index on a soft-deleted dup, and an expired row would be skipped
-    # above without this. Clearing deleted_at (+ valid_until) makes it visible
+    # daemon/merge split: merge_or_insert leaves a deleted row alone, and an expired
+    # row would be skipped above without this. Clearing deleted_at (+ valid_until) makes it visible
     # again (v11 ghost-memory); embedding_backfill restores the vector.
     _revive_sql = (
         "SELECT 1 FROM memories WHERE content_hash = ? AND ("
@@ -211,12 +214,12 @@ def store_items(items):
             if conn.execute(_live_sql, (ch,)).fetchone():
                 continue
             if conn.execute(_revive_sql, (ch,)).fetchone():
-                conn.execute(
+                # rowcount: what memory_forget made private stays hidden
+                stored += conn.execute(
                     _revive_update,
                     (content, tags_str, memory_type, meta_str,
                      now.timestamp(), now.isoformat(), ch),
-                )
-                stored += 1
+                ).rowcount
                 continue
             emb = _daemon_encode(content)
             try:

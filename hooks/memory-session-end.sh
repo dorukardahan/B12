@@ -13,6 +13,8 @@
 
 set -o pipefail 2>/dev/null || true
 export PYTHONUTF8=1   # the notes hold letters that not every locale can write
+# shellcheck disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
 
 # ── Self-timeout watchdog ─────────────────────────────────────
 # Kills this script if it exceeds max runtime. Prevents orphan processes.
@@ -94,6 +96,12 @@ rm -f "$STAGING_DIR/precompact-${SESSION_ID}.txt" 2>/dev/null
 # and the counters and lists that the hooks keep for each session, a month after their last use
 find "$B12_BASE/state" -maxdepth 1 -type f \( -name 'instr-loaded-dedup-*' -o -name 'session-*' -o -name 'topicshift-*' \) -mtime +30 -delete 2>/dev/null
 
+if b12_session_forgotten "$SESSION_ID"; then
+  cleanup_antigravity_transcript
+  echo '{}'
+  exit 0
+fi
+
 # ── Idle-timeout heuristic (v6, 2026-05-19) ─────────────────────
 # Claude Code emits SessionEnd with .reason ∈ {clear, logout,
 # prompt_input_exit, other}. The first three are explicit user
@@ -166,7 +174,7 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
-                             INFRA_RE, CONTENT_RE,
+                             INFRA_RE, CONTENT_RE, session_forgotten,
                              summary_filter, clip, extract_statements)
 from session_note import closing_question, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
 
@@ -405,7 +413,7 @@ lines.append(f"# Session Summary: {project_name}")
 lines.append(f"- **Date**: {now}")
 lines.append(f"- **Directory**: {cwd}")
 lines.append(f"- **Setup**: {setup_context}")
-lines.append(f"- **Session**: {session_id[:12]}")
+lines.append(f"- **Session**: {session_id}")
 lines.append(f"- **User messages**: {len(user_messages)}")
 lines.append(f"- **Tools used**: {', '.join(sorted(tools_used)[:15]) if tools_used else 'none'}")
 lines.append(f"- **Memory ops**: {memory_stores} stores, {memory_searches} searches")
@@ -594,6 +602,8 @@ handoff_text = scrub(handoff_text)
 # ═══════════════════════════════════════════════════════════════
 # WRITE OUTPUT FILES
 # ═══════════════════════════════════════════════════════════════
+if session_forgotten(session_id):   # while the transcript was read
+    raise SystemExit
 
 # Full project-specific summary
 summary_file = os.path.join(summary_dir, f"{project_name}-latest.md")
@@ -965,7 +975,7 @@ try:
             m_metadata = json.dumps({
                 "project": project_name, "setup": setup_context,
                 "scope": "project", "type": mem_type,
-                "source_session": session_id[:12],
+                "session_id": session_id, "source_session": session_id[:12],
                 "importance_score": imp,
                 "extraction_method": "regex_v2", "whole": True,
                 "extraction_patterns": [_section_hdr.lstrip('# ')]
@@ -1083,6 +1093,7 @@ fi
 
 # Log session end
 echo "{\"session\":\"$SESSION_ID\",\"project\":\"$PROJECT_NAME\",\"setup\":\"$SETUP_CONTEXT\",\"reason\":\"$REASON\",\"time\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" >> "$LOG_DIR/sessions.jsonl"
+b12_take_back "$SESSION_ID" "$LOG_DIR/sessions.jsonl"
 
 # Keep log reasonable
 if [ -f "$LOG_DIR/sessions.jsonl" ]; then

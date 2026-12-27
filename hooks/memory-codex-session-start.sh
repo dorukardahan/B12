@@ -59,6 +59,9 @@
   #   2. The memories of this project that were stored on purpose
   #      (scripts/start_memories.py, as in Claude Code).
   BODY=""
+  [ "$SID" != unknown ] && BODY="B12 memory. Session: ${SID}.
+
+"   # memory_forget needs the id
 
   if [ "$SOURCE" = "compact" ] && [ -f "$TRANSCRIPT" ]; then
     NOTES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/session_note.py" "$TRANSCRIPT")
@@ -98,10 +101,9 @@ ${GOAL_BODY}
 "
   fi
 
-  # Empty-body guard — no JSON output at all is the cleanest signal to
-  # Codex that the hook had nothing to add. Returning an empty
-  # additionalContext would still surface a useless header in the model
-  # view.
+  # Empty-body guard (no id, and nothing found) — no JSON output at all is the
+  # cleanest signal to Codex that the hook had nothing to add. Returning an empty
+  # additionalContext would still surface a useless header in the model view.
   if [ -z "$BODY" ]; then
     exit 0
   fi
@@ -128,7 +130,8 @@ PYEOF
   }
 
   if command -v b12_codex_emit_with_spillover >/dev/null 2>&1; then
-    EMIT=$(b12_codex_emit_with_spillover "$BODY" "$SID" 2>/dev/null)
+    EMIT=""   # what does not fit goes into a file, but not from a session that memory_forget was told to forget
+    b12_session_forgotten "$SID" || EMIT=$(b12_codex_emit_with_spillover "$BODY" "$SID" 2>/dev/null)
     if [ -z "$EMIT" ]; then
       EMIT=$(_b12_codex_truncate_bytes "$BODY" 9200)
     fi

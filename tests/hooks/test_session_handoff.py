@@ -249,7 +249,7 @@ def _compact(hooks_dir, env, tmp_path, lines, **payload):
 def _after_compaction(hooks_dir, env, tmp_path, lines, topics="{}", **more):
     """The start text after a compaction, and the lines of the notes in it."""
     base = Path(env["B12_DATA_DIR"])
-    (base / "memory-staging" / "working-memory.json").write_text(json.dumps({"modified_files": ["a.py", "b.py"], "active_files": ["c.py"]}))
+    (base / "memory-staging" / "working-memory.json").write_text(json.dumps({"session_id": "s", "modified_files": ["a.py", "b.py"], "active_files": ["c.py"]}))
     (base / "memory-summaries" / "cross-project-index.json").write_text(topics)
     text = _compact(hooks_dir, {**env, **more}, tmp_path, lines)
     assert "MEMORY SYSTEM: Context compacted." in text and "Modified: a.py, b.py" in text and len(text) < 6100
@@ -277,6 +277,13 @@ def test_the_notes_after_a_compaction(hooks_dir, hook_env, stored, tmp_path):
     # The latest five statements go to the store
     assert stored(tmp_path / "t.jsonl") == [f"  [decision] Disk {n}: we decided to keep the backup on it, because the old one is full." for n in (6, 5, 4, 3, 2)]
     assert stored(tmp_path / "t.jsonl", agent_id="a1") is None   # a subagent has its own hook
+
+
+def test_files_of_another_session_are_not_shown(hooks_dir, hook_env, tmp_path):
+    """All sessions share one file for what they work on."""
+    text = _after_compaction(hooks_dir, hook_env, tmp_path, SESSION)[0]
+    assert "Active: c.py" in text and "Session: s." in text
+    assert "c.py" not in _compact(hooks_dir, hook_env, tmp_path, SESSION, session_id="another")
 
 
 def test_the_notes_name_open_work_and_new_files(hooks_dir, hook_env, tmp_path):

@@ -301,9 +301,14 @@ fi
 LAST_SESSION=""
 LAST_SESSION_SOURCE=""
 
+# Are the notes PROJECT-*.md of a session that memory_forget was told to forget? It cleans the folder of its own setup only.
+_of_forgotten() {
+  b12_session_forgotten "$(sed -nE 's/^(- \*\*Session\*\*|Project: .*\| Session): ([^ ]+).*/\2/p' "$SUMMARY_DIR/$1-latest.md" 2>/dev/null | head -1)"
+}
+
 # Try handoff first (24h gate)
 HANDOFF_FILE="$SUMMARY_DIR/${PROJECT_NAME}-handoff.md"
-if [ -f "$HANDOFF_FILE" ]; then
+if [ -f "$HANDOFF_FILE" ] && ! _of_forgotten "$PROJECT_NAME"; then
   HANDOFF_AGE=$(( $(date +%s) - $(file_mtime "$HANDOFF_FILE") ))
   if [ "$HANDOFF_AGE" -lt 86400 ]; then
     LAST_SESSION=$(head -20 "$HANDOFF_FILE")
@@ -313,10 +318,10 @@ fi
 
 # Fallback: full session summary
 if [ -z "$LAST_SESSION" ]; then
-  if [ -f "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" ]; then
+  if [ -f "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" ] && ! _of_forgotten "$PROJECT_NAME"; then
     LAST_SESSION=$(cat "$SUMMARY_DIR/${PROJECT_NAME}-latest.md" 2>/dev/null | head -30)
     LAST_SESSION_SOURCE="project"
-  elif [ -f "$SUMMARY_DIR/global-latest.md" ]; then
+  elif [ -f "$SUMMARY_DIR/global-latest.md" ] && ! _of_forgotten global; then
     LAST_SESSION=$(cat "$SUMMARY_DIR/global-latest.md" 2>/dev/null | head -30)
     LAST_SESSION_SOURCE="global"
   fi
@@ -425,6 +430,9 @@ _NL=$'\n'   # nothing expands a \n later: in a path or a memory it is text
 # A part of the text between its two markers
 _section() { printf '\n\n--- %s ---\n%s\n--- END %s ---' "$1" "$3" "$2"; }
 
+SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
+SESSION_INFO=""
+[ -n "$SESSION_ID" ] && SESSION_INFO=" Session: ${SESSION_ID}."   # memory_forget needs it
 PARENT_INFO=""
 [ -n "$PARENT_PROJECT" ] && PARENT_INFO=" (parent: ${PARENT_PROJECT})"
 
@@ -459,7 +467,7 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # ═══════════════════════════════════════════════════════════
   # BUILD CONTEXT — scope-aware, token-efficient
   # ═══════════════════════════════════════════════════════════
-  CONTEXT="MEMORY SYSTEM ACTIVE (b12-memory v1.0). Setup: ${SETUP_CONTEXT}. Project: ${PROJECT_NAME}${PARENT_INFO} (${CWD})."
+  CONTEXT="MEMORY SYSTEM ACTIVE (b12-memory v1.0). Setup: ${SETUP_CONTEXT}. Project: ${PROJECT_NAME}${PARENT_INFO} (${CWD}).${SESSION_INFO}"
 
   # --- Behavioral instructions (shared variable, injected on startup + compact) ---
   CONTEXT="${CONTEXT}${_NL}${_NL}${BEHAVIORAL_INSTR}"
@@ -597,7 +605,6 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # team-*.json exists, preventing cross-session roster leakage between
   # unrelated projects sharing the same B12_DATA_DIR.
   TEAM_STATE_DIR="$B12_BASE/state"
-  SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
   AGENT_ID="${CLAUDE_CODE_AGENT_ID:-${CLAUDE_CODE_PARENT_AGENT_ID:-}}"
   if [ -d "$TEAM_STATE_DIR" ] && [ -n "$SESSION_ID$AGENT_ID" ]; then
     MATCHED_TEAM=""
@@ -670,8 +677,8 @@ elif [ "$SOURCE" = "compact" ]; then
   WM_FILE="$STAGING_DIR/working-memory.json"
   if [ -f "$WM_FILE" ] && command -v jq &>/dev/null; then
     WM_AGE=$(( $(date +%s) - $(file_mtime "$WM_FILE") ))
-    # Only use if updated within last 2 hours (same session)
-    if [ "$WM_AGE" -lt 7200 ]; then
+    # One file for all sessions: only what this one left there, in the last two hours
+    if [ "$WM_AGE" -lt 7200 ] && [ "$(jq -r '.session_id // ""' "$WM_FILE" 2>/dev/null)" = "$SESSION_ID" ]; then
       WM_MODIFIED=$(jq -r '.modified_files // [] | .[0:8] | join(", ")' "$WM_FILE" 2>/dev/null)
       WM_ACTIVE=$(jq -r '.active_files // [] | .[0:8] | join(", ")' "$WM_FILE" 2>/dev/null)
       WM_SEARCH=$(jq -r '.search_patterns // [] | .[0:5] | join(", ")' "$WM_FILE" 2>/dev/null)
@@ -685,7 +692,7 @@ elif [ "$SOURCE" = "compact" ]; then
   fi
 
   # Build comprehensive context (same structure as startup, with staged summary replacing last session)
-  CONTEXT="MEMORY SYSTEM: Context compacted. Setup: ${SETUP_CONTEXT}. Project: ${PROJECT_NAME}${PARENT_INFO} (${CWD})."
+  CONTEXT="MEMORY SYSTEM: Context compacted. Setup: ${SETUP_CONTEXT}. Project: ${PROJECT_NAME}${PARENT_INFO} (${CWD}).${SESSION_INFO}"
 
   # Full behavioral instructions — critical for proper B12 tool usage after compaction
   CONTEXT="${CONTEXT}${_NL}${_NL}${BEHAVIORAL_INSTR}"

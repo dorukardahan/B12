@@ -41,6 +41,11 @@ if [ "${#RESPONSE}" -lt 200 ]; then
   exit 0
 fi
 
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
+
 B12_BASE="${B12_DATA_DIR:-$HOME/.B12}"
 STAGING_DIR="$B12_BASE/memory-staging"
 CHECKPOINT_DIR="$STAGING_DIR/checkpoint"
@@ -118,6 +123,7 @@ try:
 except OSError:
     pass
 PYEOF
+b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
 } >/dev/null 2>&1 &
 disown
 

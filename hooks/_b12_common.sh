@@ -194,6 +194,29 @@ subprocess.Popen(
   return 0
 }
 
+# ── b12_session_forgotten SESSION_ID ─────────────────────────
+# memory_forget lists the sessions it was told to forget beside the store, by their id or its first 12 characters.
+# No hook writes anything about them. Every tool call asks, so this starts no other program.
+b12_session_forgotten() {
+  local _dir _id
+  for _dir in "$HOME/Library/Application Support" "$HOME/.local/share" "$HOME/AppData/Local"; do
+    [ -s "$_dir/mcp-memory/forgotten-sessions" ] || continue
+    while read -r _id || [ -n "$_id" ]; do
+      _id=${_id%$'\r'}
+      [ -n "$_id" ] && { [ "$_id" = "$1" ] || [ "$_id" = "${1:0:12}" ]; } && return 0
+    done < "$_dir/mcp-memory/forgotten-sessions"
+  done
+  return 1
+}
+
+# ── b12_take_back SESSION_ID LOG ─────────────────────────────
+# After a hook has added a line to a log: it may have been at work while memory_forget cleaned up, and then the line goes too.
+b12_take_back() {
+  b12_session_forgotten "$1" && [ -f "$2" ] || return 0
+  grep -vF -e "\"$1\"" -e "\"${1:0:12}\"" -e "sid=$1 " "$2" > "$2.$$"
+  if [ $? -lt 2 ]; then mv "$2.$$" "$2"; else rm -f "$2.$$"; fi   # 1: no line is left
+}
+
 # ── b12_should_skip_trivial TOOL_NAME TOOL_INPUT_JSON ─────────
 # S4 trivial-call whitelist. Returns 0 (skip the hook) for cheap
 # operations where surfacing memory is more cost than value. Caller
