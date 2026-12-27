@@ -191,7 +191,7 @@ WHOLE = [  # stored exactly as written
     ("Should we use Postgres instead of SQLite because of the load?", []),
     ("I'll use the review skill for this because the diff is large.", []),
     # In Turkish the verb at the end tells what the agent is about to do. A recommendation, or what it cannot do, has the same form.
-    *[(text, []) for text in ("Test ise hata verip durmuş, nedenine bakıyorum.", "Eski sunucu yerine yeni sunucuyu yarın deneyeceğim.", "Kopya bozuk çıktı, bu yedek yerine öbürünü kuruyorum…",
+    *[(text, []) for text in ("Kapının boyasında bir sorun kaldı, sebebini yarın arayacağım.", "Eski sunucu yerine yeni sunucuyu yarın deneyeceğim.", "Kopya bozuk çıktı, bu yedek yerine öbürünü kuruyorum…",
                               "Eski adı bırakmaya karar verdik ve belgeleri buna göre düzelteceğim.", "Bu yedek yerine öbürünü kurmayacağım.")],
     *[(text, [text]) for text in ("Bu sunucu yerine küçük olanı öneriyorum.", "Bu sunucu yerine küçük olanı tavsiye ediyorum.", "İzin eksik olduğu için eski sunucu yerine yenisini kuramıyorum.",
                                   "Bu sunucu yerine küçük olanı önermiyorum.", "Eski sürüm yerine yenisini kurmanı tavsiye etmiyorum.", "Yetkim olmadığı için eski anahtar yerine yenisini kuramayacağım.",
