@@ -74,9 +74,10 @@ _PATTERNS = [
         r"([^\s`'\"]{6,})"
     )),
     # DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY: keywords inside of a longer name. The value has letters
-    # and digits, unlike a path or a count.
+    # and digits, unlike a word or a count. A name that says where the key lies (api_key_path) stays with its value.
     ("generic", re.compile(
-        r"(?i)((?:api|access|private|secret)[_\- ]?key|password|passwd|secret|token)(?:[_\-][A-Za-z0-9_\-]{1,30})?"
+        r"(?i)((?:api|access|private|secret)[_\- ]?key|password|passwd|secret|token)"
+        r"(?![A-Za-z0-9_\-]{0,30}[_\-](?:path|file|dir|folder|url)[`*'\"]*\s*[=:])(?:[_\-][A-Za-z0-9_\-]{1,30})?"
         r"[`*'\"]*\s*[=:][\s`*'\"]*(?=[A-Za-z_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z])"
         r"([A-Za-z0-9_\-+=/.]{12,})['\"]?"
     )),

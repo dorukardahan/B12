@@ -68,7 +68,7 @@ const PATTERNS: SecretPattern[] = [
   {
     // DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY.
     label: "generic",
-    re: /((?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|token)(?:[_\-][A-Za-z0-9ıİ_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-zıİ_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-zıİ])([A-Za-z0-9ıİ_\-+=/.]{12,})['"]?/gi,
+    re: /((?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9ıİ_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-zıİ_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-zıİ])([A-Za-z0-9ıİ_\-+=/.]{12,})['"]?/gi,
   },
   {
     // Leading boundary: Python's `\b` is Unicode-aware, but JS `\b` is ASCII-only

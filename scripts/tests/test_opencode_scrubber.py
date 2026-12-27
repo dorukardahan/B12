@@ -31,7 +31,7 @@ SHORT = ["hunter2", "hunter2Xy!77", "Zebra!Zebra", "kahve%42", "z7;z,z:z|z&z", "
 SECRETS = [(form.format(name, value), value) for names, values in ((NAMES, VALUES), (LONGER_NAMES, WITH_A_DIGIT), (PASSWORDS, SHORT)) for form in FORMS for name in names for value in values]
 PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
          "password: required", "password: required!", "Şifre: değişti.", "password=${DB_PASSWORD}", "password: <your password>", "password=[REDACTED:generic]", "password=SHA256(HMAC(x1))",
-         "input_tokens: 123456789012", "total_token_count=123456789012", "token: 128k", "tokens=32768", "secret: ~/.config/app/key1", "api_key_path=keys/of/the/app.txt", "SECRET_KEY = os.environ['KEY_1']",
+         "input_tokens: 123456789012", "total_token_count=123456789012", "token: 128k", "tokens=32768", "secret: ~/.config/app/key1", "api_key_path=/etc/app/keys/key2026.pem", "TOKEN_FILE=/run/secrets/token2026", "`secret-key-dir`: `keys/2026/of-the-app`", "private_key_url: docs/keys2026/index.html", "SECRET_KEY = os.environ['KEY_1']",
          "https://host:8080/a@b", "http://host/a:b@c", "12:34:56 is no token", "xai-grok-build-of-december-with-a-long-name", "npm_config_minimum_release_age_of_the_project"]
 EXAMPLES = [f"Use {text} for it." for text in [*TOKENS, *(text for text, _ in SECRETS)]] + PLAIN
 

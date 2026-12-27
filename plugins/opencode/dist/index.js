@@ -65,7 +65,7 @@ var PATTERNS = [
   },
   {
     label: "generic",
-    re: /((?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|password|passwd|secret|token)(?:[_\-][A-Za-z0-9\u0131\u0130_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-z\u0131\u0130_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z\u0131\u0130])([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
+    re: /((?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9\u0131\u0130_\-]{0,30}[_\-](?:path|f[i\u0131\u0130]le|d[i\u0131\u0130]r|folder|url)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9\u0131\u0130_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-z\u0131\u0130_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z\u0131\u0130])([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
   },
   {
     label: "generic",
