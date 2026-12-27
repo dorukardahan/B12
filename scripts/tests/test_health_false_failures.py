@@ -136,6 +136,7 @@ def test_the_opencode_plugin_is_loadable_when_the_file_opencode_picks_is_there(p
     ('[plugins]\nenabled = ["b12"]\ndisabled = ["b12"]\n', "run_detached.py", "switched off"),
     ('[plugins]\nenabled = "all"\n', "run_detached.py", "not switched on"),
     ('[plugins]\nenabled = 3\n', "run_detached.py", "unreadable"),
+    ('disabled_mcp_servers = ["B12"]\n[plugins]\nenabled = ["b12"]\n', "run_detached.py", "server is switched off"),
     ('[plugins]\nenabled = ["b12"]\n', "b12-session-end.py", "another version"),
     ('[plugins]\nenabled = ["b12"]\n', None, "plugin missing"),
 ])

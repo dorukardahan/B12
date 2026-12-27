@@ -27,7 +27,10 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:  # pragma: no cover — SDK v2, which CI starts too
     from mcp.server.mcpserver import MCPServer as FastMCP
-from shared_patterns import IS_FORGOTTEN, IS_PRIVATE, is_usable_identity_dimension, is_usable_session_id
+from shared_patterns import IS_FORGOTTEN, IS_PRIVATE, is_usable_identity_dimension, is_usable_session_id, notes_lock
+
+if os.environ.get("B12_DATA_DIR", "").startswith("~"):   # Grok hands it on as it stands in its config
+    os.environ["B12_DATA_DIR"] = os.path.expanduser(os.environ["B12_DATA_DIR"])
 
 # Consolidation engine (lazy import path — scripts/ is on sys.path)
 try:
@@ -2120,21 +2123,23 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
     def text(file: Path) -> str:
         return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else ""
 
-    for latest in (data / "memory-summaries").glob("*-latest.md"):
-        if is_of_it(text(latest)):   # the other two are of the same moment, and do not name the session
-            for part in ("latest", "handoff", "exec"):
-                latest.with_name(latest.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
-    for history in (data / "memory-summaries").glob("*-history.md"):
-        end = "<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text(history) else "---"
-        entries: list[str] = []
-        for part in text(history).split(end):
-            if entries and "- **Session**: " not in part:   # in the old form "---" can also stand in a summary
-                entries[-1] += end + part
-            else:
-                entries.append(part)
-        others = [entry.strip() for entry in entries if not is_of_it(entry)]
-        if len(others) < len(entries):
-            history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
+    summaries = data / "memory-summaries"
+    with notes_lock(data):   # no session that ends now writes them back
+        for latest in summaries.glob("*-latest.md"):
+            if is_of_it(text(latest)):   # the other two are of the same moment, and do not name the session
+                for part in ("latest", "handoff", "exec"):
+                    latest.with_name(latest.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
+        for history in summaries.glob("*-history.md"):
+            end = "<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text(history) else "---"
+            entries: list[str] = []
+            for part in text(history).split(end):
+                if entries and "- **Session**: " not in part:   # in the old form "---" can also stand in a summary
+                    entries[-1] += end + part
+                else:
+                    entries.append(part)
+            others = [entry.strip() for entry in entries if not is_of_it(entry)]
+            if len(others) < len(entries):
+                history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
     if not everything:
         return
     for folder in (data / "memory-staging").glob("*/*"):   # OpenCode has <project>/<session>

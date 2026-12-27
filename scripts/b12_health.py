@@ -11,6 +11,8 @@ Usage:
     python3 scripts/b12_health.py --fix
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -872,11 +874,14 @@ def _grok_plugin_loadable(grok_dir: Path, raw: str) -> tuple[bool, str]:
     if "run_detached.py" not in hooks_file.read_text(encoding="utf-8") or not launcher.is_file():
         return False, "B12 plugin is of another version than the hooks; run ./install.sh --grok"
     try:
-        from grok_config import loads, plugin_state
+        from grok_config import loads, plugin_state, registered
     except ImportError:   # Python before 3.11, which has no parser for the config, cannot tell
         return True, f"plugin installed: {hooks_file.parent.parent}"
     try:
-        state = plugin_state(loads(raw), grok_dir / "plugins" / "b12")
+        config = loads(raw)
+        if not registered(config):
+            return False, "the B12 server is switched off; run: grok mcp enable B12"
+        state = plugin_state(config, grok_dir / "plugins" / "b12")
     except (ValueError, AttributeError, TypeError) as e:
         return False, f"config.toml unreadable: {e}"
     if state == "off":

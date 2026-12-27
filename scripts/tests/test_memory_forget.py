@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ import b12_cli  # noqa: E402
 import b12_gc  # noqa: E402
 import codex_session_end  # noqa: E402
 import export_import  # noqa: E402
+from shared_patterns import notes_lock  # noqa: E402
 from write_time_merge import merge_or_insert, upsert_session_summary  # noqa: E402
 
 server = pytest.importorskip("b12_mcp_server")
@@ -742,3 +744,15 @@ def test_a_nightly_run_with_an_old_copy(hidden, step, store, monkeypatch):
     assert store.live() == [texts[1 - hidden]]
     store.call("memory_forget", digests[hidden], mode="restore")
     assert store.live() == texts
+
+
+def test_a_session_that_ends_now_does_not_write_the_notes_back(store):
+    """The hook holds the lock while it writes. The notes go when it is done, so what it writes goes too."""
+    late = store.notes / "shop-latest.md"
+    with notes_lock(store.notes.parent):
+        forget = threading.Thread(target=server._drop_notes_of, args=([SESSION],))
+        forget.start()
+        time.sleep(0.3)
+        late.write_text(f"- **Session**: {SESSION}\n")
+    forget.join(timeout=20)
+    assert not late.exists()

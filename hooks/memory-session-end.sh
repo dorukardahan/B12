@@ -173,7 +173,7 @@ OWN_SUMMARY="$LOG_DIR/summary-$$-${SESSION_ID}.md"
 # Extract structured session summary from transcript
 if [ -f "$TRANSCRIPT_PATH" ]; then
   python3 - "$TRANSCRIPT_PATH" "$PROJECT_NAME" "$SESSION_ID" "$SUMMARY_DIR" "$CWD" "$SETUP_CONTEXT" "$OWN_SUMMARY" << 'PYEOF'
-import fcntl, sys, json, os, re, signal
+import sys, json, os, re, signal
 from datetime import datetime, timezone
 
 # Transcript parse must complete within 25s (leaves 5s for embed launch)
@@ -185,7 +185,7 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
-                             INFRA_RE, CONTENT_RE, is_usable_session_id, session_forgotten,
+                             INFRA_RE, CONTENT_RE, is_usable_session_id, notes_lock, session_forgotten,
                              summary_filter, clip, extract_statements)
 from session_note import closing_question, entries, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
 
@@ -206,7 +206,7 @@ assistant_messages = []
 last_reply = ''
 waiting = 0   # messages of the user since the agent last said something
 tasks = {}   # the agent's own task list: id -> [subject, state, time of the last change]
-stamp = said_at = ''   # the time of the last entry, and of the last one in which somebody spoke
+stamp = active_at = ''   # the time of the last entry, and of the last one in which somebody said or did something
 tools_used = set()
 files_modified = set()
 memory_stores = 0
@@ -249,7 +249,7 @@ try:
                 if typed:
                     waiting += 1
                     user_messages.append(' '.join(typed.split())[:1000])
-                    said_at = obj.get('timestamp') or said_at
+                    active_at = obj.get('timestamp') or active_at
 
                 stamp = obj.get('timestamp') or stamp
                 result = obj.get('toolUseResult')
@@ -262,6 +262,7 @@ try:
                         tasks[str(result['taskId'])][1:] = [change.get('to'), stamp]
 
                 for block in reply_blocks(obj):
+                    active_at = obj.get('timestamp') or active_at
                     if block.get('type') == 'text' and block.get('text', '').strip():
                         text = block['text']
                         # Strip thinking blocks before processing
@@ -272,7 +273,6 @@ try:
                         scan_text = clip(text, 4000)
                         assistant_messages.append(scan_text)
                         last_reply, waiting = text, 0
-                        said_at = obj.get('timestamp') or said_at
 
                         # Layer 0: Skip session summary recitations (v12.2)
                         if summary_filter(scan_text):
@@ -422,16 +422,16 @@ content_items = latest(content_items, 'content')
 # ═══════════════════════════════════════════════════════════════
 
 now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-last_message = datetime.now(timezone.utc)
+TIME_FORMAT = '%Y-%m-%d %H:%M:%S UTC'   # sorts as text
+right_now = datetime.now(timezone.utc).strftime(TIME_FORMAT)
 try:   # not later than now, whatever the clock was that wrote it
-    last_message = min(last_message, datetime.fromisoformat(said_at.replace('Z', '+00:00')).astimezone(timezone.utc))
+    last_activity = min(right_now, datetime.fromisoformat(active_at.replace('Z', '+00:00')).astimezone(timezone.utc).strftime(TIME_FORMAT))
 except (ValueError, TypeError, AttributeError, OverflowError):   # the host writes no times
-    pass
-last_message = last_message.strftime('%Y-%m-%d %H:%M:%S UTC')
+    last_activity = right_now
 lines = []
 lines.append(f"# Session Summary: {project_name}")
 lines.append(f"- **Date**: {now}")
-lines.append(f"- **Last message**: {last_message}")
+lines.append(f"- **Last activity**: {last_activity}")
 lines.append(f"- **Directory**: {cwd}")
 lines.append(f"- **Setup**: {setup_context}")
 lines.append(f"- **Session**: {session_id}")
@@ -636,18 +636,24 @@ try:
 except OSError as e:
     sys.stderr.write(f"SessionEnd: no summary for the memory store: {e}\n")
 
-lock = open(os.path.join(summary_dir, '.notes.lock'), 'w')   # until this process ends
-fcntl.flock(lock, fcntl.LOCK_EX)
+lock = notes_lock(os.path.dirname(summary_dir))   # one session at a time, until this process ends
+if session_forgotten(session_id):   # while it waited
+    if os.path.exists(own_summary):
+        os.unlink(own_summary)
+    raise SystemExit
 
 def is_the_latest(name):
     """No note stands there of another conversation that went on longer. The last session to end is not always it."""
+    path = os.path.join(summary_dir, name)
     try:
-        with open(os.path.join(summary_dir, name), errors='replace') as f:
+        with open(path, errors='replace') as f:
             head = f.read(4000)
+        other = re.search(r'^- \*\*Last activity\*\*: (.+)$', head, re.MULTILINE)   # notes of OpenCode have none
+        other = other[1] if other else datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).strftime(TIME_FORMAT)
     except OSError:
         return True
-    other = re.search(r'^- \*\*Last message\*\*: (.+)$', head, re.MULTILINE)   # in the form of last_message
-    return not other or other[1] <= last_message or f"- **Session**: {session_id}\n" in head
+    same = is_usable_session_id(session_id) and f"- **Session**: {session_id}\n" in head
+    return same or other <= last_activity or other > right_now   # the clock was wrong then
 
 # Full project-specific summary, the compact one for fast SessionStart loading, and the Sprint handoff (v12)
 if is_the_latest(f"{project_name}-latest.md"):

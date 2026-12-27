@@ -227,18 +227,18 @@ def test_grok_installer_config_follows_canonical_contract(validator):
     "old,new,expected",
     [
         (
-            "command = {command}",
-            'command = "node"',
+            "'command': python",
+            "'command': 'node'",
             "launch command",
         ),
         (
-            "args = [{server}]",
-            'args = ["old_b12_mcp_server.py.bak"]',
+            "'args': [script]",
+            "'args': ['old_b12_mcp_server.py.bak']",
             "does not reference",
         ),
         (
-            'MCP_MAX_RESPONSE_CHARS = "40000"',
-            'MCP_MAX_RESPONSE_CHARS = "123"',
+            "'MCP_MAX_RESPONSE_CHARS': '40000'",
+            "'MCP_MAX_RESPONSE_CHARS': '123'",
             "MCP_MAX_RESPONSE_CHARS",
         ),
     ],

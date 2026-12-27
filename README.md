@@ -435,6 +435,7 @@ B12/
 │   ├── hook_adapter.py             #   Codex CLI hook adapter (translates Codex events to B12)
 │   ├── antigravity_hook_adapter.py #   Antigravity hook adapter (PreInvocation/PostToolUse/Stop)
 │   ├── run_detached.py            #   Starts a hook in the background, for hosts that stop hooks early (Grok)
+│   ├── grok_config.py             #   Server and plugin in ~/.grok/config.toml, for the installer and the health check
 │   ├── antigravity_install.py      #   Antigravity plugin staging/config helpers
 │   ├── embedding_backfill.py       #   Backfills missing vectors (also an hourly SessionStart safety net)
 │   ├── heal_embedding_model.py     #   Self-heals MCP_EMBEDDING_MODEL drift across deployed configs (DB-dim driven)

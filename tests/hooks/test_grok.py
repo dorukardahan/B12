@@ -6,6 +6,7 @@ subagents. And where Grok ran the hooks of Claude Code, each session replaced th
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -21,6 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 import session_note as sn  # noqa: E402
+import shared_patterns as sp  # noqa: E402
 from test_forgotten_session import FORGOTTEN, KEPT, _list, _sessions, _written, daemon, home  # noqa: E402, F401
 from test_installer_leaves_links import _function, _run  # noqa: E402
 
@@ -116,10 +118,18 @@ def test_after_a_rewind_the_note_of_the_compaction_before_is_replaced(home, daem
 
 @pytest.mark.parametrize("reply, left", [
     ("The banana is bent. We decided to wait for the ship, because it brings the p", "The banana is bent."), ("We decided to wait", None),
-    ('She said "stop." And th', 'She said "stop."'), ("It is done.", "It is done."), ("x" + "." * 200_000 + "y", None)])
-def test_a_reply_that_was_stopped_ends_with_a_whole_sentence(reply, left):
-    stopped = line("turn_completed", "_x.ai/session/update", stop_reason="cancelled")
-    assert _spoken([typed("Paint the banana.", 0), said(reply), stopped]) == ["Paint the banana.", *([left] if left else [])]
+    ('She said "stop." And th', 'She said "stop."'), ("It is done.", "It is done."), ("x" + "." * 200_000 + "y", None),
+    ("It works. We decided to use a queue, e.g. SQLite or Red", "It works."), ("Bitti. Karar verdik, yayın 27. Aralık günü ol", "Bitti.")])
+@pytest.mark.parametrize("end", [[line("turn_completed", "_x.ai/session/update", stop_reason="cancelled")], []], ids=["with Ctrl+C", "with the terminal"])
+def test_a_reply_that_was_stopped_ends_with_a_whole_sentence(reply, left, end):
+    assert _spoken([typed("Paint the banana.", 0), said(reply), *end]) == ["Paint the banana.", *([left] if left else [])]
+
+
+def test_a_prompt_that_grok_took_back_before_it_answered_was_never_said():
+    """Grok writes no line about it: the next prompt gets the same number. The parts of one prompt come in the same moment."""
+    first, second = at(1_798_300_000, typed("Delete the apple.", 1)), at(1_798_300_004, typed("Paint the banana.", 1), typed("See b.txt.", 1), said("Done."), DONE)
+    assert _texts([*at(1_798_299_000, *APPLE), *first, *second]) == _texts([*at(1_798_299_000, *APPLE), *second])
+    assert _texts(second)[0] == ("user", ["Paint the banana.", "See b.txt."])
 
 
 def test_what_grok_writes_in_the_name_of_the_user_is_not_typed():
@@ -246,9 +256,7 @@ def test_sessions_that_end_together_do_not_mix(home, daemon, hook_env):  # noqa:
 def test_one_session_at_a_time_writes_the_shared_notes(home, daemon, hook_env):  # noqa: F811
     """Else the history loses one, and the text of two can stand in one file."""
     notes = home / ".B12" / "memory-summaries"
-    notes.mkdir(parents=True, exist_ok=True)
-    with open(notes / ".notes.lock", "w") as other:
-        fcntl.flock(other, fcntl.LOCK_EX)
+    with sp.notes_lock(home / ".B12"):
         hook, end = _start(hook_env, home, "g-apple", _about("apple", 1_798_300_000)), time.time() + 20
         while time.time() < end and not list((home / ".B12" / "memory-logs").glob("summary-*")):
             time.sleep(0.05)
@@ -265,6 +273,54 @@ def test_the_note_is_that_of_the_last_conversation_and_not_of_the_last_to_end(ho
     assert _sessions(home, "paint the apple") == {"g-1"} and "apple" in _notes(home)["shop-history.md"]
     _end(hook_env, home, [*_about("apple", 1_798_300_000), *at(1_798_300_900, typed("And the pear?", 1), said("The pear is green."), DONE)], session="g-1")
     assert "And the pear?" in _notes(home)["shop-handoff.md"]
+
+
+def test_work_counts_like_words(home, daemon, hook_env):  # noqa: F811
+    """An hour of tool calls after the last sentence is later than a short question in another window."""
+    work = [*at(1_798_300_000, typed("Move all files.", 0), said("I start.")), *at(1_798_303_600, tool("write", {"file_path": "/w/shop/a.py"}), DONE)]
+    _end(hook_env, home, _about("banana", 1_798_300_600), session="g-2")
+    _end(hook_env, home, work, session="g-1")
+    assert "Move all files." in _notes(home)["shop-handoff.md"]
+
+
+@pytest.mark.parametrize("note, stays", [
+    ("# Session Summary: shop\n- **Last activity**: 2999-01-01 00:00:00 UTC\n- **Session**: s-0\n", False),   # the clock of the computer was wrong then
+    ("# Session Summary: shop\n- **Session**: s-0\n", True)], ids=["from the future", "without a time, and newer than the session"])
+def test_a_note_that_another_program_or_clock_wrote(note, stays, home, daemon, hook_env):  # noqa: F811
+    latest = home / ".B12" / "memory-summaries" / "shop-latest.md"
+    latest.write_text(note)
+    _end(hook_env, home, _about("apple", int(time.time()) - 600), session="g-1")
+    assert (latest.read_text() == note) is stays
+
+
+def test_an_older_session_without_an_id_does_not_replace_a_newer_one(home, hook_env):  # noqa: F811
+    for fruit, seconds in (("banana", 1_798_300_600), ("apple", 1_798_300_000)):
+        _end(hook_env, home, _about(fruit, seconds), session_id=None)
+    assert "banana" in _notes(home)["shop-handoff.md"]
+
+
+def test_a_session_that_is_forgotten_while_it_waits_leaves_nothing(home, daemon, hook_env):  # noqa: F811
+    notes, logs = home / ".B12" / "memory-summaries", home / ".B12" / "memory-logs"
+    with sp.notes_lock(home / ".B12"):
+        hook, end = _start(hook_env, home, "g-apple", _about("apple", 1_798_300_000)), time.time() + 20
+        while time.time() < end and not list(logs.glob("summary-*")):
+            time.sleep(0.05)
+        _list(home, "g-apple")
+    assert hook.wait(timeout=30) == 0
+    _wait(hook_env)
+    assert not list(notes.glob("*.md")) and not _sessions(home, "paint the apple")
+
+
+def test_notes_are_written_where_there_are_no_locks_and_where_one_is_never_released(tmp_path, monkeypatch):
+    start = time.monotonic()
+    with sp.notes_lock(tmp_path), sp.notes_lock(tmp_path, seconds=0.2):
+        assert 0.2 <= time.monotonic() - start < 2
+    monkeypatch.setattr(fcntl, "flock", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no locks here")))
+    with sp.notes_lock(tmp_path):
+        pass
+    monkeypatch.setitem(sys.modules, "fcntl", None)   # Windows
+    with sp.notes_lock(tmp_path):
+        assert time.monotonic() - start < 2
 
 
 def test_a_clock_that_ran_ahead_does_not_keep_the_next_notes_out(home, daemon, hook_env):  # noqa: F811
@@ -409,6 +465,7 @@ def test_a_hook_that_is_not_there_does_no_harm(tmp_path):
 # ── The installer ───────────────────────────────────────────
 
 tomllib = pytest.importorskip("tomllib")
+import grok_config  # noqa: E402
 CONFIGS = {
     "empty": ("", '\n[plugins]\nenabled = ["b12"]\n'.lstrip()),
     "no table": ('[cli]\na = 1\n', '[cli]\na = 1\n\n[plugins]\nenabled = ["b12"]\n'),
@@ -479,20 +536,21 @@ def test_the_installer_says_that_the_plugin_is_on_only_when_grok_loads_it(text, 
     assert real.read_bytes() == before and path.is_symlink()
 
 
-MINE = '[mcp_servers.B12]   # mine\n# why\ncommand = "/old"\nargs = [\n  "a",\n]\nx = [\n  ["b"],\n]\n\n[mcp_servers.B12.env]\nB12_DATA_DIR = "/old"\n'
+MINE = '[mcp_servers.B12]   # mine\n# why\ncommand = "/old"\nargs = [\n  "a",\n]\nx = [\n  ["b"],\n]\n\n[mcp_servers.B12.env]\nB12_DATA_DIR = "~/.B12"\n'
 SERVERS = {   # config -> what has to stand in it afterwards, word for word
     "empty": ("", ""), "no last line end": ("[cli]\na = 1", "[cli]\na = 1\n\n[mcp"), "a comment alone": ("# mine", "# mine\n\n[mcp"),
-    "in the middle": (f'[cli]\na = 1\n\n{MINE}\n# of ui\n[ui]\nb = 2\n', '[cli]\na = 1\n\n[mcp_servers.B12]\n'), "and what stands below": (f"{MINE}\n# of ui\n[ui]\nb = 2\n", '= "40000"\n\n# of ui\n[ui]\nb = 2\n'),
+    "in the middle": (f'[cli]\na = 1\n\n{MINE}\n# of ui\n[ui]\nb = 2\n', '[cli]\na = 1\n\n[mcp_servers.B12]\n'), "and what stands below": (f"{MINE}\n# of ui\n[ui]\nb = 2\n", '"BAAI/bge-m3"\n\n# of ui\n[ui]\nb = 2\n'),
     "hooks below": (f'{MINE}\n[[hooks.PreToolUse]]\nmatcher = "Bash"\nhooks = [{{ type = "command", command = "/w/guard.sh" }}]\n', '[[hooks.PreToolUse]]\nmatcher = "Bash"\n'),
     "right below": (f"{MINE}[[marketplace.sources]]\nurl = 'x'\n[cli]\na = 1\n", "[[marketplace.sources]]\nurl = 'x'\n[cli]\na = 1\n"),
     "a name in quotes": ('[mcp_servers."B12"]\ncommand = "/old"\n[ui]\nb = 2\n', "[ui]\nb = 2\n"), "a name with blanks": ('[ mcp_servers . B12 ]\ncommand = "/old"\n[ui]\nb = 2\n', "[ui]\nb = 2\n"),
     "other servers": (f'[mcp_servers.a]\ncommand = "a"\n{MINE}[mcp_servers.c]\ncommand = "c"\n', '[mcp_servers.c]\ncommand = "c"\n'), "a server with a longer name": ('[mcp_servers.B12x]\ncommand = "a"\n', '[mcp_servers.B12x]\ncommand = "a"\n'),
     "a byte order mark": ("\ufeff[cli]\na = 1\n", "\ufeff[cli]\na = 1\n"), "windows line ends": ("[cli]\r\na = 1\r\n", '[cli]\r\na = 1\r\n\r\n[mcp_servers.B12]\r\n'),
     "a header in a list": ("[ui]\nx = [\n['mcp_servers.B12'],\n]\n", "x = [\n['mcp_servers.B12'],\n]\n"),
+    "rare line breaks in a comment": (f"{MINE}\n# one\u2028two\x85three\n[ui]\nb = 2\n", "# one\u2028two\x85three\n[ui]\n"),
 }
 UNKNOWN = {
     "on one line": '[mcp_servers]\nB12 = { command = "/old" }\n', "with dots": '[mcp_servers]\nB12.command = "/old"\n', "all on one line": 'mcp_servers = { a = { command = "a" } }\n[ui]\nb = 2\n',
-    "a header in a text": '[ui]\nnote = """\n[mcp_servers.B12]\nhello\n"""\n', "not toml": "[cli\na = 1\n", "a key twice": "[cli]\na = 1\na = 2\n", "servers are a word": 'mcp_servers = "all"\n',
+    "a header in a text": '[ui]\nnote = """\n[mcp_servers.B12]\nhello\n"""\n', "a date in the table": "[mcp_servers.B12]\nsince = 2026-12-27\n", "not toml": "[cli\na = 1\n", "a key twice": "[cli]\na = 1\na = 2\n", "servers are a word": 'mcp_servers = "all"\n',
 }
 
 
@@ -519,6 +577,35 @@ def test_a_config_in_another_form_stays_and_the_installer_says_so(text, tmp_path
     out = _run(tmp_path, "inject_grok_mcp_config || echo not done")
     assert path.read_text() == text and "WARN The B12 MCP server could not be written" in out and "not done" in out and "Traceback" not in out, out
     assert ("at line" in out) == (text.startswith("[cli"))   # what is wrong with a file that cannot be read
+
+
+def test_what_the_user_set_for_the_server_stays(tmp_path):
+    path = _config(tmp_path, '[mcp_servers.B12]\ncommand = "/old"\nargs = ["/old"]\ntool_timeout_sec = 600\ntool_timeouts = { memory_refine = 1.5, "a b" = 2 }\n'
+                             'env = { HF_HOME = "/big/hf", B12_DATA_DIR = "/big/B12", MCP_EMBEDDING_MODEL = "an-old-one" }\n')
+    _run(tmp_path, "inject_grok_mcp_config")
+    entry = tomllib.loads(path.read_text())["mcp_servers"]["B12"]
+    assert entry["tool_timeouts"] == {"memory_refine": 1.5, "a b": 2} and entry["tool_timeout_sec"] == 600 and entry["command"] == sys.executable
+    assert entry["env"] == {"HF_HOME": "/big/hf", "B12_DATA_DIR": "/big/B12", "MCP_EMBEDDING_MODEL": "BAAI/bge-m3", "MCP_MAX_RESPONSE_CHARS": "40000"}
+
+
+@pytest.mark.parametrize("text", ['disabled_mcp_servers = ["B12"]\n\n[mcp_servers.B12]\ncommand = "/old"\nenabled = false\n', 'disabled_mcp_servers = ["x", "B12"]\n', '[mcp_servers.B12]\nenabled = false\n'],
+                         ids=["with grok mcp disable", "before it was installed", "by hand"])
+def test_a_server_that_the_user_switched_off_stays_off(text, tmp_path):
+    path = _config(tmp_path, text)
+    out = _run(tmp_path, "inject_grok_mcp_config || echo not on")
+    config = tomllib.loads(path.read_text())
+    assert "switched off" in out and "grok mcp enable B12" in out and "not on" in out and "registered in" not in out, out
+    assert config.get("disabled_mcp_servers") == tomllib.loads(text).get("disabled_mcp_servers") and config["mcp_servers"]["B12"]["enabled"] is ("false" not in text)
+    assert "missing or switched off" in _run(tmp_path, "verify_grok")
+
+
+@pytest.mark.parametrize("problem", [KeyboardInterrupt, OSError])
+def test_no_copy_of_the_config_stays_behind(problem, tmp_path, monkeypatch):
+    path = _config(tmp_path, "[cli]\na = 1\n")
+    monkeypatch.setattr(grok_config.os, "replace", lambda *_: (_ for _ in ()).throw(problem))
+    with pytest.raises(problem):
+        grok_config.switch_on(path, tmp_path)
+    assert [p.name for p in path.parent.iterdir()] == ["config.toml"] and path.read_text() == "[cli]\na = 1\n"
 
 
 def test_a_home_with_quotes_in_its_name(tmp_path):

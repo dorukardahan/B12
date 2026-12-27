@@ -8,7 +8,7 @@
 
 The file belongs to the user and can hold keys. It is changed as text, so that comments and the order stay, and only
 when the new text says the same as before in everything but B12. Exit codes: 0 done, or yes; 3 the user has switched
-the plugin off; 1 not done, or no. The reason is on stderr.
+it off; 1 not done, or no. The reason is on stderr.
 """
 import copy
 import hashlib
@@ -19,18 +19,7 @@ import sys
 import tempfile
 import tomllib
 
-BLOCK = '''[mcp_servers.B12]
-command = {command}
-args = [{server}]
-enabled = true
-startup_timeout_sec = 20
-tool_timeout_sec = 180
-
-[mcp_servers.B12.env]
-B12_DATA_DIR = {data_dir}
-MCP_EMBEDDING_MODEL = "BAAI/bge-m3"
-MCP_MAX_RESPONSE_CHARS = "40000"
-'''
+LINES = re.compile(r'[^\n]*\n|[^\n]+')   # splitlines() also cuts at characters that can stand in a comment
 
 
 def loads(text):
@@ -58,7 +47,7 @@ def write(path, text, wanted):
             f.write(text)
         os.chmod(new, os.stat(path).st_mode & 0o777)
         os.replace(new, path)
-    except OSError:
+    except BaseException:   # also Ctrl-C
         os.unlink(new)
         raise
 
@@ -77,21 +66,51 @@ def header(line):
     return names
 
 
-def register(path, python, server, data_dir):
+def server(old, python, script, data_dir):
+    """The table of B12. The program and the model are those of this installation, the rest stays as the user has it."""
+    env = {'B12_DATA_DIR': data_dir, 'MCP_MAX_RESPONSE_CHARS': '40000', **old.get('env', {}), 'MCP_EMBEDDING_MODEL': 'BAAI/bge-m3'}
+    env['B12_DATA_DIR'] = os.path.expanduser(env['B12_DATA_DIR'])   # Grok hands "~" on as it is
+    return {'enabled': True, 'startup_timeout_sec': 20, 'tool_timeout_sec': 180, **old, 'command': python, 'args': [script], 'env': env}
+
+
+def toml(value):
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return '[' + ', '.join(map(toml, value)) + ']'
+    if isinstance(value, dict):
+        return '{ ' + ', '.join(f'{toml_key(k)} = {toml(v)}' for k, v in value.items()) + ' }'
+    raise ValueError(value)   # a date
+
+
+def toml_key(name):
+    return name if re.fullmatch('[A-Za-z0-9_-]+', name) else json.dumps(name, ensure_ascii=False)
+
+
+def register(path, python, script, data_dir):
     text = read(path)
     config = loads(text)
-    end = '\r\n' if '\r\n' in text else '\n'
-    block = BLOCK.format(command=json.dumps(python, ensure_ascii=False), server=json.dumps(server, ensure_ascii=False),
-                         data_dir=json.dumps(data_dir, ensure_ascii=False)).replace('\n', end)
-    entry = loads(block)['mcp_servers']['B12']
-    if config.get('mcp_servers', {}).get('B12') == entry:
-        return
+    entry = server(config.get('mcp_servers', {}).get('B12', {}), python, script, data_dir)
     wanted = copy.deepcopy(config)
     wanted.setdefault('mcp_servers', {})['B12'] = entry
-    # The old tables of B12 go. Comments and empty lines below them belong to what comes next.
-    lines, below, place = [], [], None
-    in_b12 = False
-    for line in text.splitlines(keepends=True):
+    if wanted != config:
+        write(path, with_server(text, entry), wanted)
+    return 0 if registered(wanted) else 3
+
+
+def with_server(text, entry):
+    """The text with this table of B12, in the place of the old ones or at the end."""
+    end = '\r\n' if '\r\n' in text else '\n'
+    block = ''.join(f'{line}{end}' for line in [
+        '[mcp_servers.B12]', *(f'{toml_key(k)} = {toml(v)}' for k, v in entry.items() if k != 'env'), '',
+        '[mcp_servers.B12.env]', *(f'{toml_key(k)} = {toml(v)}' for k, v in entry['env'].items())])
+    # Comments and empty lines below the old tables belong to what comes next.
+    lines, below, place, in_b12 = [], [], None, False
+    for line in LINES.findall(text):
         names = header(line)
         if names is not None:
             in_b12 = names[:2] == ['mcp_servers', 'B12']
@@ -110,13 +129,13 @@ def register(path, python, server, data_dir):
     if place is None:
         place = len(lines)
     before, after = ''.join(lines[:place]), ''.join(lines[place:])
-    if before and not before.endswith(('\n', '\r')):
+    if before and not before.endswith('\n'):
         before += end
     if before.strip('\ufeff\r\n') and not before.endswith(end * 2):
         before += end
     if after and not after.startswith(end):
         block += end
-    write(path, before + block + after, wanted)
+    return before + block + after
 
 
 def plugin_state(config, folder):
@@ -129,8 +148,9 @@ def plugin_state(config, folder):
 
 
 def registered(config):
-    server = config.get('mcp_servers', {}).get('B12')
-    return isinstance(server, dict) and server.get('enabled') is not False
+    """`grok mcp disable B12` writes both, the list and the key."""
+    entry = config.get('mcp_servers', {}).get('B12')
+    return isinstance(entry, dict) and entry.get('enabled') is not False and 'B12' not in config.get('disabled_mcp_servers', [])
 
 
 def switch_on(path, folder):
@@ -141,7 +161,7 @@ def switch_on(path, folder):
         return 3 if state == 'off' else 0
     enabled = config.get('plugins', {}).get('enabled', [])
     end = '\r\n' if '\r\n' in text else '\n'
-    lines = text.splitlines(keepends=True)
+    lines = LINES.findall(text)
     table = next((n for n, line in enumerate(lines) if header(line) == ['plugins']), None)
     if table is None:
         lines += ['' if not text or text.endswith('\n') else end, end if text else '', f'[plugins]{end}enabled = ["b12"]{end}']
@@ -162,8 +182,7 @@ def switch_on(path, folder):
 def main(what, path, *more):
     try:
         if what == 'register':
-            register(path, *more)
-            return 0
+            return register(path, *more)
         if what == 'switch-on':
             return switch_on(path, *more)
         config = loads(read(path))

@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from functools import lru_cache
 
 
@@ -50,6 +51,30 @@ def is_usable_identity_dimension(value: object) -> bool:
         and value == value.strip()
         and value.casefold() not in _UNUSABLE_IDENTITY_DIMENSIONS
     )
+
+
+def notes_lock(data_dir, seconds=5):
+    """Holds the notes of all projects for the caller, until the file that comes back is closed.
+
+    Without the lock after `seconds`, or where the folder or the system knows none: a note that
+    two sessions write in the same moment is better than none."""
+    os.makedirs(data_dir, exist_ok=True)
+    lock = open(os.path.join(data_dir, ".notes.lock"), "w")
+    try:
+        import fcntl
+    except ImportError:
+        return lock
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() < end:
+                time.sleep(0.02)
+                continue
+        except OSError:
+            pass
+        return lock
 
 
 # Returned when macOS reports that a live process's binary no longer exists.
@@ -508,10 +533,13 @@ _NEXT_STEP_RE = re.compile(
     re.IGNORECASE)
 
 
+_CUT_RE = re.compile(r'(?<=[.!?…])([%s]*)\s|()\n(?=\s*\n|\s*[-*•] )' % re.escape(_CLOSERS))
+
+
 def clip(text, limit):
     """The first `limit` characters, cut back to the end of a sentence, paragraph or list item."""
-    ends = [m.start() for m in re.finditer(r'(?<=[.!?…])\s|\n(?=\s*\n|\s*[-*•] )', text[:limit])
-            if not _runs_on(text[max(0, m.start() - 16):m.start()], text[m.end():m.end() + 12])]
+    ends = [end for m in _CUT_RE.finditer(text[:limit]) for end in [m.end(m.lastindex)]
+            if not _runs_on(text[max(0, end - 16):end], text[m.end():m.end() + 12])]
     return text if len(text) <= limit else text[:ends[-1] if ends else 0]
 
 

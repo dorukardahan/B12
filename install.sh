@@ -3504,12 +3504,14 @@ inject_grok_mcp_config() {
     info "Created $CONFIG_TOML"
   fi
 
-  if "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" register "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" "$HOME/.B12"; then
-    info "B12 MCP server registered in $CONFIG_TOML"
-  else
-    warn "The B12 MCP server could not be written to $CONFIG_TOML. Set it by hand, as config/grok-config-template.toml shows."
-    return 1
-  fi
+  local result=0
+  "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" register "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" "$HOME/.B12" || result=$?
+  case $result in
+    0) info "B12 MCP server registered in $CONFIG_TOML" ;;
+    3) warn "The B12 MCP server is switched off in $CONFIG_TOML and stays so. Switch it on with: grok mcp enable B12" ;;
+    *) warn "The B12 MCP server could not be written to $CONFIG_TOML. Set it by hand, as config/grok-config-template.toml shows." ;;
+  esac
+  return $result
 }
 
 # ─────────────────────────────────────────────
@@ -3595,7 +3597,7 @@ verify_grok() {
   if [ -x "$VENV_PYTHON" ] && "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" registered "$CONFIG_TOML" 2>/dev/null; then
     info "  ✓ B12 MCP server configured in $CONFIG_TOML"
   else
-    warn "  ✗ B12 MCP server NOT found in $CONFIG_TOML"
+    warn "  ✗ B12 MCP server is missing or switched off in $CONFIG_TOML"
     errors=$((errors + 1))
   fi
 
