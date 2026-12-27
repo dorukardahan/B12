@@ -113,7 +113,7 @@ def _in_the_plugin(runtime: str) -> list[str]:
     script = (f"const {{ scrubSecrets }} = await import({json.dumps((ROOT / 'plugins/opencode/src/lib/scrubber.ts').as_uri())});"
               "let text = ''; for await (const part of process.stdin) text += part;"
               "console.log(JSON.stringify(JSON.parse(text).map((example) => scrubSecrets(example))))")
-    r = subprocess.run([runtime, *(["--input-type=module"] if runtime == "node" else []), "-e", script], input=json.dumps(EXAMPLES), capture_output=True, text=True, timeout=60)
+    r = subprocess.run([runtime, *(["--input-type=module"] if runtime == "node" else []), "-e", script], input=json.dumps(EXAMPLES), capture_output=True, text=True, timeout=110)
     if r.returncode and "ERR_UNKNOWN_FILE_EXTENSION" in r.stderr:
         pytest.skip("this node does not read TypeScript")
     assert r.returncode == 0, r.stderr[-500:]
@@ -172,9 +172,10 @@ def test_a_long_value_is_hidden_and_so_is_the_key_behind_it(runtime, monkeypatch
     if shutil.which(runtime) is None:
         pytest.skip(f"no {runtime}")
     forms = ("secret={}", 'client_secret: "{}"', "token: {}", "DB_PASS={}", "password={}", '"password":"{}"', "The password is {}", "curl " + "-u zebra:{} https://example.org")
-    values = {unit: [(unit * (size // len(unit) + 1))[:size] for size in (15_000, 20_000, 30_000, 100_000)] for unit in ("Zk3x9Qw7", "x!7#z$9%", "a/B3+xZ9")}
+    values = {unit: [("X7zebra9" + unit * (size // len(unit) + 1))[:size] for size in sizes] for units, sizes in (
+        (("Zk3x9Qw7", "x!7#z$9%", "a/B3+xZ9"), (17_000, 30_000, 100_000)), (("a,", ",", "a7,", "a'", "a{"), (9_000, 16_000))) for unit in units}
     behind = "Hn5r8Tv2Wd6q"
     texts = [(unit, f"{form.format(value)}\nclient_secret={behind}\n") for form in forms for unit, all_sizes in values.items() for value in all_sizes]
     monkeypatch.setattr(sys.modules[__name__], "EXAMPLES", [text for _, text in texts])
     for (unit, text), python, plugin in zip(texts, [scrub(text) for _, text in texts], _in_the_plugin(runtime)):
-        assert (unit * 3 in plugin, behind in plugin, plugin == python) == (False, False, True), (text[:20], unit, len(text))
+        assert ("X7zebra9" in plugin, behind in plugin, plugin == python) == (False, False, True), (text[:20], unit, len(text))

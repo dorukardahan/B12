@@ -31,10 +31,13 @@ const CHAR = String.raw`(?:[^\s\x60'\",{]|[,{](?!${NEXT})|${QUOTE}(?!${CLOSED}))
 const KEY_CHAR =
   String.raw`(?:[^\s\x60'\"\\,;{]|[,;](?!\s|$|${NEXT}|[a-zıİ_][a-z0-9ıİ_]{1,30}[=:])|{(?!${NEXT})` +
   String.raw`|\\(?!\\{0,3}${QUOTE}${CLOSED})|${QUOTE}(?!${CLOSED}))`;
-// The rest of a value, a whole row of ordinary signs in one step. Bun counts the steps of a group, and gives a rule up without a
-// word when there are more than about 16,000: then a long value and every key behind it would stay readable in the plugin.
-const REST = String.raw`(?:[^\s\x60'\",{]+|${CHAR})*`;
-const KEY_REST = String.raw`(?:[^\s\x60'\"\\,;{]+|${KEY_CHAR})*`;
+// The rest of a value. One step takes some special signs and the whole row of ordinary ones behind them: Bun counts the steps of
+// a group, and gives a rule up without a word when there are more than about 16,000. Then a long value and the keys behind it would
+// stay readable in the plugin. Nothing may follow these parts in a rule, since a row could be read in many ways.
+const REST = String.raw`[^\s\x60'\",{]*(?:(?:[,{]+(?!${NEXT})|${QUOTE}+(?!${CLOSED}))[^\s\x60'\",{]*)*`;
+const KEY_REST =
+  String.raw`[^\s\x60'\"\\,;{]*(?:(?:[,;]+(?!\s|$|${NEXT}|[a-zıİ_][a-z0-9ıİ_]{1,30}[=:])|{+(?!${NEXT})` +
+  String.raw`|\\+(?!\\{0,3}${QUOTE}${CLOSED})|${QUOTE}+(?!${CLOSED}))[^\s\x60'\"\\,;{]*)*`;
 // Between the name and the value. Markdown and JSON put quotes, backticks or asterisks around the colon. ${NAME:-value} is a variable.
 const IS = String.raw`[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])`;
 // The same for the two older rules, without a YAML alias. A word that an asterisk closes too is in italics, and no alias.
@@ -120,7 +123,7 @@ const LIKE_A_PASSWORD =
   String.raw`(?=${SENTENCE_CHAR}{0,60}?${LETTER})(?=${SENTENCE_CHAR}{0,60}?[0-9])` +
   String.raw`(?=${SENTENCE_CHAR}{0,60}?(?:[!@#$%^&+~]|[*?](?=[a-z0-9ıİ])|[a-zıİ][0-9]{1,20}[a-zıİ]{1,20}[0-9])|${LETTER}{2,30}[0-9]{3}` +
   String.raw`|(?:${LETTER}|[0-9]){8,60}${STOP}|(?:${LETTER}|[0-9]){6}(?:-(?:${LETTER}|[0-9]){6}){2}${STOP}|(?:${LETTER}|[0-9]){6,60}(?:[\x60\"]|'(?!${LETTER})|[.,;!?)*]{0,3}(?:[\r\n]|$)|[.,;]\s))` +
-  String.raw`(${SENTENCE_CHAR}{6}(?:[^\s\x60'\",{.;:?)*]+|${SENTENCE_CHAR})*)`;
+  String.raw`(${SENTENCE_CHAR}{6}[^\s\x60'\",{.;:?)*]*(?:${SENTENCE_CHAR}[^\s\x60'\",{.;:?)*]*)*)`;
 // A word of a seed phrase, unless it is one that only a sentence has: none of these is in the word list of the wallets.
 const WORD =
   String.raw`(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|were|been|its|his|her|their|them|these|those|than|after|could|should|would` +

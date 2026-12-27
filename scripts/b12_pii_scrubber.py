@@ -32,10 +32,12 @@ _NEXT = r"\\{0,3}[\x60'\"][a-z0-9ıİ_.$ \-]{1,40}\\{0,3}[\x60'\"]\s{0,3}:"
 _CHAR = rf"(?:[^\s\x60'\",{{]|[,{{](?!{_NEXT})|{_QUOTE}(?!{_CLOSED}))"
 _KEY_CHAR = (rf"(?:[^\s\x60'\"\\,;{{]|[,;](?!\s|$|{_NEXT}|[a-zıİ_][a-z0-9ıİ_]{{1,30}}[=:])|{{(?!{_NEXT})"
              rf"|\\(?!\\{{0,3}}{_QUOTE}{_CLOSED})|{_QUOTE}(?!{_CLOSED}))")
-# The rest of a value, a whole row of ordinary signs in one step. Bun counts the steps of a group, and gives a rule up without a
-# word when there are more than about 16,000: then a long value and every key behind it would stay readable in the plugin.
-_REST = rf"(?:[^\s\x60'\",{{]+|{_CHAR})*"
-_KEY_REST = rf"(?:[^\s\x60'\"\\,;{{]+|{_KEY_CHAR})*"
+# The rest of a value. One step takes some special signs and the whole row of ordinary ones behind them: Bun counts the steps of
+# a group, and gives a rule up without a word when there are more than about 16,000. Then a long value and the keys behind it would
+# stay readable in the plugin. Nothing may follow these parts in a rule, since a row could be read in many ways.
+_REST = rf"[^\s\x60'\",{{]*(?:(?:[,{{]+(?!{_NEXT})|{_QUOTE}+(?!{_CLOSED}))[^\s\x60'\",{{]*)*"
+_KEY_REST = (rf"[^\s\x60'\"\\,;{{]*(?:(?:[,;]+(?!\s|$|{_NEXT}|[a-zıİ_][a-z0-9ıİ_]{{1,30}}[=:])|{{+(?!{_NEXT})"
+             rf"|\\+(?!\\{{0,3}}{_QUOTE}{_CLOSED})|{_QUOTE}+(?!{_CLOSED}))[^\s\x60'\"\\,;{{]*)*")
 # Between the name and the value. Markdown and JSON put quotes, backticks or asterisks around the colon. ${NAME:-value} is a variable.
 _IS = r"[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])"
 # The same for the two older rules, without a YAML alias. A word that an asterisk closes too is in italics, and no alias.
@@ -113,7 +115,7 @@ _LIKE_A_PASSWORD = (
     rf"(?={_SENTENCE_CHAR}{{0,60}}?{_LETTER})(?={_SENTENCE_CHAR}{{0,60}}?[0-9])"
     rf"(?={_SENTENCE_CHAR}{{0,60}}?(?:[!@#$%^&+~]|[*?](?=[a-z0-9ıİ])|[a-zıİ][0-9]{{1,20}}[a-zıİ]{{1,20}}[0-9])|{_LETTER}{{2,30}}[0-9]{{3}}"
     rf"|(?:{_LETTER}|[0-9]){{8,60}}{_STOP}|(?:{_LETTER}|[0-9]){{6}}(?:-(?:{_LETTER}|[0-9]){{6}}){{2}}{_STOP}|(?:{_LETTER}|[0-9]){{6,60}}(?:[\x60\"]|'(?!{_LETTER})|[.,;!?)*]{{0,3}}(?:[\r\n]|$)|[.,;]\s))"
-    rf"({_SENTENCE_CHAR}{{6}}(?:[^\s\x60'\",{{.;:?)*]+|{_SENTENCE_CHAR})*)"
+    rf"({_SENTENCE_CHAR}{{6}}[^\s\x60'\",{{.;:?)*]*(?:{_SENTENCE_CHAR}[^\s\x60'\",{{.;:?)*]*)*)"
 )
 # A word of a seed phrase, unless it is one that only a sentence has: none of these is in the word list of the wallets.
 _WORD = (r"(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|were|been|its|his|her|their|them|these|those|than|after|could|should|would"

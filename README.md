@@ -613,7 +613,7 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ### v11.89.3 (2026-12-28)
 
-- Very long values without a blank stayed readable in the OpenCode plugin, and are hidden now. With OpenCode, run the installer again with `--opencode`. See [CHANGELOG.md](CHANGELOG.md) for details.
+- Values of more than about 16,000 characters without a blank stayed readable in the OpenCode plugin. Apart from rare ones with thousands of commas or quotes they are hidden now. With OpenCode, run the installer again with `--opencode`. See [CHANGELOG.md](CHANGELOG.md) for details.
 
 ### v11.89.2 (2026-12-28)
 
