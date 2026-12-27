@@ -382,8 +382,8 @@ _PEM_HEADER: re.Pattern[str] = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY--
 try:
     from b12_pii_scrubber import _PATTERNS as _SCRUBBER_PATTERNS
     # Reuse the scrubber's credential shapes for detection, EXCEPT its
-    # pem_private_key rule (its lazy `[\s\S]*?` span-to-END is O(k·n) on a blob
-    # with many BEGIN headers); substitute the bounded header-only matcher above.
+    # pem_private_key rule, which reads on to the end of the block; the bounded
+    # header-only matcher above is enough to know that there is one.
     _SECRET_REGEXES: tuple[re.Pattern[str], ...] = tuple(
         p for label, p in _SCRUBBER_PATTERNS if label != "pem_private_key"
     ) + (_PEM_HEADER,)

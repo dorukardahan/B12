@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,10 @@ TOKENS = ["sk-ant-" + Z, "sk-proj-" + Z, "ghp_" + Z, "github_pat_" + Z, "xoxb-" 
           "postgres://user:zebra@host/app", "mongodb+srv://user:zebra@host/app", "redis://:zebra@host", "https://user:zebra@host/app", "postgres://user:1234-zebra,zebra@host/app",
           "redis://:1234,zebra@localhost/0", "postgres://user:zebra'zebra@host/app", "mysql://user:zebra#zebra?zebra|zebra@host/app", "https://user:zebra'zebra@host/app",
           *(prefix + Z for prefix in ("sk-svcacct-", "sk-admin-", "gho_", "ghs_", "ghu_", "ghr_", "xoxp-", "xapp-", "xai-", "pplx-", "gsk_", "hf_", "npm_", "glpat-")),
-          "1234567890:" + "z" * 35]
+          "1234567890:" + "z" * 35,
+          *(prefix + "0a" * 32 for prefix in ("sk-or-v1-", "sk-kimi-", "ntn_", "lin_api_", "dop_v1_", "whsec_", "GOCSPX-")), "sk-" + "0a" * 16, "sk_" + "0a" * 24, "SG." + "z" * 22 + "." + "z" * 43,
+          "MTIz" * 6 + ".z7z-_z." + "z7" * 19, "https://hooks.slack.com/" + "services/T0ZEBRA00/B0ZEBRA00/" + "z7" * 12, "https://discord.com/api/" + "webhooks/123456789012345678/" + "z7" * 34,
+          "zZ~8Q~" + "z.7-" * 8 + "zz", "Authorization: Basic " + "emVicmE6emVicmE3", "Basic " + "emVicmE6emVicmE3IQ==", *(f"-----BEGIN {kind}-----\nzz7\nzz" for kind in ("PRIVATE KEY", "OPENSSH PRIVATE KEY"))]
 NAMES = ["api_key", "API-KEY", "password", "Passwd", "secret", "TOKEN", "parola", "şifre", "ŞİFRE", "ŞIFRE", "Şıfre", "sifre", "gizli anahtar", "GİZLİ ANAHTAR", "gızlı-anahtar"]
 FORMS = ["{}={}", "{}: {}", "**{}:** {}", "**{}**: `{}`", "`{}`: `{}`", '{{"{}": "{}"}}', "{} = '{}'"]
 VALUES = ["zebrazebra77zebra", "ZEBRA/zebra+zebra=", "kırmızıkırmızı77", "İkiİkiİkiİki77"]
@@ -29,14 +33,47 @@ LONGER_NAMES = ["DB_PASSWORD", "XAI_API_KEY", "client_secret", "ACCESS_TOKEN", "
 WITH_A_DIGIT = ["zebra77zebra77", "ZEBRA/zebra7zebra="]
 PASSWORDS = ["password", "Passwd", "passphrase", "PGPASSWORD", "DB_PASSWORD", "şifre", "ŞİFRE", "şifrem", "şifresi", "parolası", "Parolam"]
 SHORT = ["hunter2", "hunter2Xy!77", "Zebra!Zebra", "kahve%42", "z7;z,z:z|z&z", "$zebra~zebra", "$zebra7", "!zebraz", "@zebraz", "+zebraz", "*zebra!z", "zebra*zebra"]
-SECRETS = [(form.format(name, value), value) for names, values in ((NAMES, VALUES), (LONGER_NAMES, WITH_A_DIGIT), (PASSWORDS, SHORT)) for form in FORMS for name in names for value in values]
+RANDOM = random.Random(7)
+
+
+def _made_of(characters: str, length: int) -> str:
+    return "".join(RANDOM.choice(characters) for _ in range(length))
+
+
+SMALL = "abcdefghijklmnopqrstuvwxyz0123456789"
+DJANGO = ["z7" + _made_of(SMALL + "!@#$%^&*(-_=+)", 48) for _ in range(40)]
+AZURE = [_made_of(SMALL, 3) + "8Q~" + _made_of(SMALL + "_.-~", 33) + "z" for _ in range(20)]
+BRACKETS = ["z7" + _made_of(SMALL + "()[]{}<>", 12) + "7z" for _ in range(40)] + ["zebra(zebra", "z7(zebra)z", "[z7zebraz", "{zebra77", "zebra7>z<", "zebra77)"]
+KEY_NAMES = ["SECRET_KEY", "client_secret", "ACCESS_TOKEN", "private_key", "api-key", "aws_access_key", "gizli anahtar"]
+SHORT_KEYS = ["ab12cd34", "Xy7Pq2Lm9", "zebra+zebra", "z7,zebra;z"]
+PASS_NAMES = ["DB_PASS", "--db-pass", "pwd", "MYSQL_PWD"]
+WITH_A_QUOTE = ["zebra'zebra7", 'z7"zebra', "zebra`7'z\"z"]
+SECRETS = [(form.format(name, value), value) for names, values in ((NAMES, VALUES), (LONGER_NAMES, WITH_A_DIGIT), (PASSWORDS, SHORT), (PASS_NAMES, ["hunter2", "Zebra!Zebra"]), (KEY_NAMES, DJANGO + AZURE + SHORT_KEYS),
+                                                                  ([*PASSWORDS, "DB_PASS", *KEY_NAMES], BRACKETS), (["password", "DB_PASS", "client_secret"], WITH_A_QUOTE)) for form in FORMS for name in names for value in values]
+IN_A_SENTENCE = ["The password is {}", "password is now {}", "The password of the staging server is {}", "The passphrase for host.example.org is `{}`", "kullanıcı adı admin, şifresi {}", "ŞİFRE {}", "Sunucunun parolası '{}'", "parola {}",
+                 "curl -u admin:{} https://example.org", "curl -s https://example.org \\\n  --user 'admin:{}'"]
+SECRETS += [(form.format(value), value) for form in IN_A_SENTENCE for value in ["Zebra2026!x", "zebra7zebra7", "Zebra#7(zebra", "zebra2026"]]
+HEX_NAMES = ["özel anahtarı: {}", "Özel Anahtar = {}", "ÖZEL ANAHTARIM: {}", "ozel anahtari {}", "özel anahtarınız: `{}`", "private key: {}", "Private key is {}", '"privateKey": "{}"']
+SECRETS += [(form.format(value), value) for form in HEX_NAMES for value in ["0x" + "0a" * 32, "Bc" * 32]]
+SEED = "zebra tiger maple ocean river candle basket window garden silver rocket anchor".split()
+PHRASES = [" ".join(SEED), " ".join(SEED * 2), ", ".join(SEED), "\n".join(f"{n}. {word}" for n, word in enumerate(SEED, 1)), '", "'.join(SEED)]
+SECRETS += [(form.format(phrase), phrase) for form in ["seed phrase: {}", "The recovery phrase is {}", 'MNEMONIC="{}"', '{{"mnemonic": ["{}"]}}', "Kurtarma kelimeleri: {}", "GİZLİ KELİMELER: {}"] for phrase in PHRASES]
 PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
          "password: required", "password: required!", "password=$DB_PASSWORD", "password=$DB_PASSWORD;", "password: !vault |", "password: &default_pw", "export PGPASSWORD=$PGPASS psql", "password: !secret db_password", "password: *default_pw", "Reset password: http://localhost:3000/reset?step=2",
          "token_expires_at: 2026-12-27T10:00:00Z", "API_KEY_ENV=OPENAI_API_KEY_V2", "secret_name: prod-db-credentials-v2", "token_model: some-model-4-5-20251101",
          '{"url":"http://localhost:3000","email":"me@example.org","ok":1}', '<a href="http://localhost:3000">me@example.org</a>', "origin=https://app.example.org:8443,contact=ops@example.org", "http://localhost:8080?mail=a@example.org", "http://localhost:3000|me@example.org",
          "{'url':'http://localhost:3000','email':'me@example.org'}", '{"url":"https://example.org","email":"me@example.org"}', "Şifre: değişti.", "password=${DB_PASSWORD}", "password: <your password>", "password=[REDACTED:generic]", "password=SHA256(HMAC(x1))",
          "input_tokens: 123456789012", "total_token_count=123456789012", "token: 128k", "tokens=32768", "secret: ~/.config/app/key1", "api_key_path=/etc/app/keys/key2026.pem", "TOKEN_FILE=/run/secrets/token2026", "`secret-key-dir`: `keys/2026/of-the-app`", "private_key_url: docs/keys2026/index.html", "SECRET_KEY = os.environ['KEY_1']",
-         "https://host:8080/a@b", "http://host/a:b@c", "12:34:56 is no token", "xai-grok-build-of-december-with-a-long-name", "npm_config_minimum_release_age_of_the_project"]
+         "https://host:8080/a@b", "http://host/a:b@c", "12:34:56 is no token", "xai-grok-build-of-december-with-a-long-name", "npm_config_minimum_release_age_of_the_project",
+         "sk-learn and scikit-learn", "sg.team.name", "SG.team.name", "whsec_test", "Basic authentication", "basic HTML5", "Authorization: Basic authentication", "Authorization: Basic BASE64_VALUE", "Basic Introduction to JavaScript2", "Basic Documentation/GuideForBeginners2", "docker run -u 1000:1000", "curl -u admin:$ADMIN_PASS https://example.org", "https://hooks.slack.com/services/...",
+         "PASS: 1628", "pass: 12/12", "first-pass: 120/128", "second_pass: 12.5ms", "--- PASS: TestZebra2 (0.01s)", "PWD=/home/me/app2", "OLDPWD=/home/me/app2", "OLDPWD=zebra-2-zebra", "pwd=$(pwd)", "PWD=$HOME/app2",
+         "The password is 12 characters long", "The password is required", "password is at least 8 characters", "The password is in 1Password", "The password is base64 encoded", "password is SHA256 hashed", "The password is SHA256.", "password is a 12-character string", "The password is 16characters.", "The password is get_token(1)", "password is $DB_PASSWORD_2", "The password is <your-password-1>",
+         "şifresi 3 kez yanlış girildi", "şifresi 90 günde bir değişir", "şifre 2FA ile korunuyor", "Şifresi 1Password'de duruyor", "şifre user1@example.org adresine gitti", "Şifre /etc/app2/conf3 dosyasında", "dosyayı deşifre zebra2026! etti",
+         "seed phrase: twelve words", "The seed phrase is a list of words that are made by the wallet and that nobody else may see at any time", "mnemonic: words that help people learn the names and dates which matter most", "The private key: see docs",
+         "token: 12:34:56", "token: 10:30:15Z", "next_token: 48213377", "input_token: 128k/200k", "api_token: 2026-12-27", "secret: 2026-12-27T10:00:00Z", "secret: v11.88.1-rc", "token: /run/secrets/token2026", "secret: docs/keys-2.md", "secret: src/auth/v2", "token: https://example.org/a1?b=2", "secret: vault.example.org:8200", "token: user1@example.org",
+         "token=$API_TOKEN_2", "DB_PASS=$ADMIN_PASS_2", "${DB_PASSWORD:-zebra7}", "${API_TOKEN:-zebra77z}", "token: ${{ secrets.API_TOKEN_2 }}", "token={{ api_token_2 }}", "token: {token_1}", 'token = f"{user_1}-abc"', "token=%API_TOKEN_2%", "token: $(cat token2.txt)", "api_key: !Ref ApiKey2", "token: !vault |", "token: *default_token_1", "token: process.env.API_TOKEN_2",
+         "token = get_token(1)", "secret = os.environ['KEY_1']", 'token = os.environ["KEY_1"]', "token = self.client.read_v2(user_1, name='a b').strip()", "token: Map<string,int32>", "token: string|null", "token: <your-token-1>", "token: **required**", "token => fetch(token_1)", "spl_token::Token2022", '{"token":"","user":"zebra77"}', '{"password":null,"user":"zebra77"}',
+         "password = hash_password(user_1, rounds=12)", "password={password_1}", "password = bcrypt.hash('zebra7')", "Password:</label><input name=\"p1\">", "?token=abc&user=zebra77"]
 EXAMPLES = [f"Use {text} for it." for text in [*TOKENS, *(text for text, _ in SECRETS)]] + PLAIN
 
 
@@ -58,9 +95,16 @@ def test_nothing_of_the_value_is_left():
 
 def test_the_rules_need_no_time_for_a_long_text_without_blanks():
     start = time.monotonic()
-    for text in ("password:", "token=", "a_secret_key-", "12345678:", "http://a:", "*", " ", "`"):
-        scrub("db_password=" + text * (300_000 // len(text)))
-    assert time.monotonic() - start < 10
+    for text in ("password:", "token=", "token:", "a_secret_key-", "12345678:", "http://a:", "*", " ", "`", "'\"", "\\", "(", "a(", "a.", "a-", "a1", "token=a(", "token=a.b(", "token={", "x_pass=<", "curl ", "curl -u a:", "Basic ", "SG.", "MTIz", "zebra ", "1. zebra ",
+                 "password is ", "password of ", "şifre ", "şifre a1", "seed phrase: ", "mnemonic zebra ", "private key ", ',"a":', "-", "-----BEGIN PRIVATE KEY-----"):
+        scrub("db_password=" + text * (100_000 // len(text)))
+        scrub(text * (100_000 // len(text)))
+    assert time.monotonic() - start < 30
+
+
+def test_a_url_keeps_what_follows_the_key():
+    assert scrub("https://example.org/?access_token=" + "z7" * 8 + "&user=zebra") == "https://example.org/?access_token=[REDACTED:generic]&user=zebra"
+    assert scrub('{"token":"' + "z7" * 8 + '","user":"zebra"}') == '{"token":"[REDACTED:generic]","user":"zebra"}'
 
 
 @pytest.mark.parametrize("runtime", ["bun", "node"])
