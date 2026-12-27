@@ -130,6 +130,16 @@ def test_the_handoff_tells_how_the_session_ended(hooks_dir, hook_env, tmp_path):
     assert "- **User messages**: 4" in summary and "- Leave the docs alone." in summary
 
 
+def test_the_summary_keeps_what_was_decided_last(hooks_dir, hook_env, tmp_path):
+    """It took the first five, and then threw out those that say too little. A long session showed how it began, or nothing."""
+    said = "We decided to keep the notes on disk {}, because the old one is full."
+    lines = [reply(f"The plan is to use disk number {n} for the notes of today.") for n in range(6)] + [reply(said.format(n)) for n in (1, 2, 3, 4, 5, 6, 7, 4)]
+    _end(hooks_dir, hook_env, tmp_path, user("Where do the notes go?", **HUMAN), *lines)
+    summary = (Path(hook_env["B12_DATA_DIR"]) / "memory-summaries" / "demo-latest.md").read_text()
+    section = summary.split("## Decisions Made\n")[1].split("\n\n")[0].split("\n")
+    assert section == [f"- {said.format(n)}" for n in (3, 5, 6, 7, 4)]
+
+
 def test_an_answer_nobody_acted_on_is_shown(hooks_dir, hook_env, tmp_path):
     handoff = _end(hooks_dir, hook_env, tmp_path, user("Test the parser again.", **HUMAN), reply("It works. Shall I publish it?"), user("Yes", **HUMAN))[0]
     assert handoff == ("**Asked last**:\n  - Test the parser again.\n  - Yes (no reply yet)\n**Last reply** (its opening): It works.\n"

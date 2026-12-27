@@ -9,6 +9,7 @@ All notable changes to B12 are documented in this file.
 - OpenCode stores whole sentences, picked the same way as in the other tools, and none from files and command output, which the agent never said. A session of any length keeps what was decided last.
 
 ### Fixed
+- The summary of a session keeps what was decided, learned and solved last. It took the first five matches of each kind and then threw out those that say too little, so a long session showed how it began, or nothing.
 - Words in quotation marks no longer count when B12 looks for decisions, preferences and lessons. A reply that quoted somebody else's sentence or gave an example such as "Always use pnpm." was stored as your own. In 45 days of real replies that was 97 of 2,138 captures.
 - The start text no longer shows a memory twice.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
