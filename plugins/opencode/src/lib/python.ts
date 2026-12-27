@@ -2,6 +2,7 @@ import { execFile } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "os"
+import { scrubSecrets } from "./scrubber.js"
 
 /** What a script of the B12 hook directory prints. Rejects when it fails or takes longer than `timeout` ms. */
 export function runPython(script: string, args: string[], input: string, timeout: number): Promise<string> {
@@ -29,7 +30,7 @@ export function logError(what: string, err: unknown): void {
   try {
     const dir = join(process.env.B12_DATA_DIR || join(homedir(), ".B12"), "memory-logs")
     mkdirSync(dir, { recursive: true })
-    const reason = String(err).replace(/\s+/g, " ")
+    const reason = scrubSecrets(String(err)).replace(/\s+/g, " ")
     appendFileSync(join(dir, "memory-errors.log"), `[${new Date().toISOString()}] OpenCode ${what}: ${reason}\n`)
   } catch {}
 }

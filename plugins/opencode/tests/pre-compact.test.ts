@@ -114,7 +114,7 @@ test("preCompact writes nothing about a forgotten session, and its rows name the
     "ses_0123456789abcdef", "demo", base, db as any,
   )
 
-  writeFileSync(join(base, "forgotten-sessions"), "oc-ses_01234567\n")
+  writeFileSync(join(base, "forgotten-sessions"), "ses_01234567\r\n")
   expect(await compact()).toBe("")
   expect(sessions).toEqual([])
   expect(existsSync(join(base, "memory-staging"))).toBe(false)
@@ -122,4 +122,15 @@ test("preCompact writes nothing about a forgotten session, and its rows name the
   rmSync(join(base, "forgotten-sessions"))
   expect(await compact()).toContain("Session: ses_0123456789abcdef\n")
   expect(sessions).toEqual(["ses_0123456789abcdef"])
+})
+
+test("preCompact leaves no piece of a pasted password where a request is cut", async () => {
+  const base = makeBase()
+  const db = { path: join(base, "store.db"), store: () => ({ id: 1 }) }
+  const user = (before: number) => ({ role: "user", content: "x".repeat(before) + " password: ZebraZebra77ZebraZebra88" })
+
+  const summary = await preCompact([user(170), user(180), user(270), user(280)], "ses_0123456789abcdef", "demo", base, db as any)
+
+  expect(summary).toContain("USER REQUESTS:\n  - xxx")
+  expect(summary).not.toContain("Ze")
 })

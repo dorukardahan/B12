@@ -55,7 +55,7 @@ var PATTERNS = [
   },
   {
     label: "generic",
-    re: /(?<![A-Za-z0-9_])(api[_\-]?key|password|passwd|secret|token|parola|\u015F[i\u0130]fre|s[i\u0130]fre|g[i\u0130]zl[i\u0130][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9_\-+=/.]{12,})['"]?/gi
+    re: /(?<![A-Za-z0-9_])(ap[i\u0131\u0130][_\-]?key|password|passwd|secret|token|parola|\u015F[i\u0131\u0130]fre|s[i\u0131\u0130]fre|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
   }
 ];
 var VALUE_GROUP = { aws_secret: 1, generic: 2 };
@@ -127,9 +127,8 @@ function getDbPath() {
   return join(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
 }
 function sessionForgotten(storePath, sessionId) {
-  const bare = (id) => id.replace(/^oc-/, "");
   try {
-    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8").split(/\s+/).map(bare).some((known) => known.length >= 12 && bare(sessionId).startsWith(known));
+    return readFileSync(join(dirname(storePath), "forgotten-sessions"), "utf-8").split(/\s+/).some((known) => known === sessionId || known.length === 12 && known === sessionId.slice(0, 12));
   } catch {
     return false;
   }
@@ -970,7 +969,7 @@ function logError(what, err) {
   try {
     const dir = join3(process.env.B12_DATA_DIR || join3(homedir2(), ".B12"), "memory-logs");
     mkdirSync2(dir, { recursive: true });
-    const reason = String(err).replace(/\s+/g, " ");
+    const reason = scrubSecrets(String(err)).replace(/\s+/g, " ");
     appendFileSync2(join3(dir, "memory-errors.log"), `[${new Date().toISOString()}] OpenCode ${what}: ${reason}
 `);
   } catch {}
@@ -993,7 +992,7 @@ Session: ${sessionId}`];
   let totalChars = sections[0].length;
   const profilePath = join4(B12_BASE, "user-profile.md");
   if (existsSync4(profilePath)) {
-    const profile = readFileSync2(profilePath, "utf-8").trim();
+    const profile = scrubSecrets(readFileSync2(profilePath, "utf-8").trim());
     if (profile && totalChars + profile.length < CHAR_BUDGET) {
       sections.push(`## User Profile
 ${profile}`);
@@ -1003,7 +1002,7 @@ ${profile}`);
   const summaryDir = join4(B12_BASE, "memory-summaries");
   const summaryFile = project ? join4(summaryDir, `${project}-latest.md`) : null;
   if (summaryFile && existsSync4(summaryFile)) {
-    const summary = readFileSync2(summaryFile, "utf-8").trim();
+    const summary = scrubSecrets(readFileSync2(summaryFile, "utf-8").trim());
     const clipped = summary.slice(0, 1500);
     const section = `## Last Session Summary
 ${clipped}`;
@@ -1047,7 +1046,7 @@ ${text}`);
         }
       }).filter((e) => e != null && e.rating === "-1").slice(0, 3);
       if (lowRated.length > 0) {
-        const text = lowRated.map((e) => `- ${String(e.query || "").slice(0, 80)}: ${String(e.feedback || "low quality")}`).join(`
+        const text = lowRated.map((e) => `- ${scrubSecrets(String(e.query || "")).slice(0, 80)}: ${scrubSecrets(String(e.feedback || "low quality"))}`).join(`
 `);
         if (totalChars + text.length < CHAR_BUDGET) {
           sections.push(`## Recent Feedback (Low Quality)
@@ -1456,7 +1455,8 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   if (!shouldAttemptMessageRetrieval(userMessage)) {
     return "";
   }
-  const keywords = extractKeywords(userMessage).slice(0, MAX_KEYWORDS);
+  userMessage = scrubSecrets(userMessage);
+  const keywords = extractKeywords(userMessage.replace(/\[REDACTED:\w+\]/g, " ")).slice(0, MAX_KEYWORDS);
   if (keywords.length === 0)
     return "";
   const daemonTimeLeft = () => Math.max(0, startTime + DAEMON_BUDGET_MS - Date.now());
@@ -1703,7 +1703,7 @@ async function postTool(input, output, deps) {
   } else if (toolName === "glob" || toolName === "grep") {
     const pattern = input.args.pattern || "";
     if (pattern) {
-      entity = pattern.slice(0, 80);
+      entity = scrubSecrets(pattern).slice(0, 80);
       entityType = "search";
     }
   }
@@ -1844,7 +1844,7 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
   }
   for (const msg of messages) {
     if (msg.role === "user") {
-      const text = msg.content.trim();
+      const text = scrubSecrets(msg.content.trim());
       if (text)
         userMessages.push(text.slice(0, 300));
     } else if (msg.role === "assistant") {
@@ -2096,7 +2096,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   const replies = [];
   for (const msg of messages) {
     if (msg.role === "user") {
-      const text2 = msg.content.trim();
+      const text2 = scrubSecrets(msg.content.trim());
       if (text2 && text2.length > 5) {
         userRequests.push(text2.slice(0, 300));
       }

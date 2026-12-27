@@ -6,6 +6,7 @@ import { isBusy, sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractMacroVerbs, summaryFilter, dedup } from "../lib/patterns.js"
 import { extractStatements, type Statement } from "../lib/statements.js"
 import { logError } from "../lib/python.js"
+import { scrubSecrets } from "../lib/scrubber.js"
 
 function getB12Base(): string {
   return process.env.B12_DATA_DIR || join(homedir(), ".B12")
@@ -59,7 +60,7 @@ export async function sessionEnd(
 
   for (const msg of messages) {
     if (msg.role === "user") {
-      const text = msg.content.trim()
+      const text = scrubSecrets(msg.content.trim())   // before the cut: half a key looks like no key any more
       if (text && text.length > 5) {
         userRequests.push(text.slice(0, 300))
       }

@@ -2,7 +2,7 @@ import { join, basename, relative, isAbsolute } from "path"
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs"
 import { homedir } from "os"
 import { B12Database, computeContentHash } from "../lib/db.js"
-import * as daemon from "../lib/daemon.js"
+import { scrubSecrets } from "../lib/scrubber.js"
 import {
   type WorkingMemory,
   createWorkingMemory,
@@ -78,7 +78,7 @@ export async function postTool(
   } else if (toolName === "glob" || toolName === "grep") {
     const pattern = (input.args.pattern as string) || ""
     if (pattern) {
-      entity = pattern.slice(0, 80)
+      entity = scrubSecrets(pattern).slice(0, 80)
       entityType = "search"
     }
   }

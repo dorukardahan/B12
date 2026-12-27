@@ -106,3 +106,20 @@ test("messageRetrieval logs a search with the whole id of its session, and not a
 
   expect(logged.map((data) => data.session_id)).toEqual(["ses_0123456789abcdef"])
 })
+
+test("messageRetrieval keeps a pasted password out of the search and its log", async () => {
+  const seen: unknown[] = []
+  const db = {
+    search: (options: unknown) => { seen.push(options); return [{ id: 1, display: "[fact] first", score: 0.9 }] },
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: (_dir: string, data: unknown) => { seen.push(data) },
+  }
+
+  const prompt = "x".repeat(178) + " auth password: ZebraZebra77ZebraZebra88 fails"
+  await messageRetrieval(prompt, "demo", db as any, { health: async () => ({ alive: false }), semanticSearch: async () => [], rerank: async () => [] }, "ses_1")
+
+  expect(seen).toHaveLength(2)
+  expect(JSON.stringify(seen)).not.toMatch(/ze/i)
+  expect((seen[1] as any).keywords).toEndWith(",auth,password,fails")
+})

@@ -4,6 +4,7 @@ import { homedir } from "os"
 import { isBusy, sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractStatements } from "../lib/statements.js"
 import { logError } from "../lib/python.js"
+import { scrubSecrets } from "../lib/scrubber.js"
 
 const CHAR_BUDGET = 8000
 
@@ -57,7 +58,7 @@ export async function preCompact(
 
   for (const msg of messages) {
     if (msg.role === "user") {
-      const text = msg.content.trim()
+      const text = scrubSecrets(msg.content.trim())
       if (text) userMessages.push(text.slice(0, 300))
     } else if (msg.role === "assistant") {
       const text = msg.content.trim()

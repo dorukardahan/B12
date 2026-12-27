@@ -81,3 +81,18 @@ test("sessionStart leaves the list out when there is none, and logs only a failu
   expect(lines[0]).toContain("OpenCode start list")
   expect(lines[0]).toContain("no such table")
 })
+
+test("sessionStart leaves no piece of a password where a text is cut", async () => {
+  const { base, db } = makeStore()
+  const secret = "password: ZebraZebra77ZebraZebra88"
+  mkdirSync(join(base, "memory-summaries"))
+  mkdirSync(join(base, "memory-staging"))
+  writeFileSync(join(base, "user-profile.md"), `Mine: ${secret}`)
+  writeFileSync(join(base, "memory-summaries", "demo-latest.md"), "x".repeat(1480) + " " + secret)
+  writeFileSync(join(base, "memory-staging", "feedback.jsonl"), JSON.stringify({ rating: "-1", query: "y".repeat(60) + " " + secret, feedback: secret }) + "\n")
+
+  const context = await sessionStart("demo", "ses_1", db)
+
+  for (const part of ["Mine: ", "xxx", "yyy"]) expect(context).toContain(part)
+  expect(context).not.toContain("Ze")
+})

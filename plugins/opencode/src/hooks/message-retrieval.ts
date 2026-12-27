@@ -4,6 +4,7 @@ import { homedir } from "os"
 import { platform } from "process"
 import type { B12Database } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
+import { scrubSecrets } from "../lib/scrubber.js"
 
 const B12_BASE = process.env.B12_DATA_DIR || join(homedir(), ".B12")
 const B12_HOOK_DIR = process.env.B12_HOOK_DIR || join(B12_BASE, "hooks")
@@ -168,7 +169,8 @@ export async function messageRetrieval(
     return ""
   }
 
-  const keywords = extractKeywords(userMessage).slice(0, MAX_KEYWORDS)
+  userMessage = scrubSecrets(userMessage)   // for the search, the daemon and the log
+  const keywords = extractKeywords(userMessage.replace(/\[REDACTED:\w+\]/g, " ")).slice(0, MAX_KEYWORDS)
   if (keywords.length === 0) return ""
   const daemonTimeLeft = () => Math.max(0, startTime + DAEMON_BUDGET_MS - Date.now())
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
+import { logError } from "../src/lib/python"
 import { extractStatements } from "../src/lib/statements"
 
 const CHECKOUT = join(import.meta.dir, "../../..")
@@ -87,4 +88,10 @@ print(json.dumps([[{"content": t, "category": "decision", "score": 8}] for t in 
   expect((await contents(...many)).filter((list) => list.length === 0)).toHaveLength(200)
   expect(await contents(...many)).toEqual(many.map((text) => [text]))
   expect(runs().slice(4).map((texts) => texts.length)).toEqual([1000, 200])
+})
+
+test("logError keeps a password out of the log", () => {
+  logError("test", new Error("Unexpected text: password=ZebraZebra77ZebraZebra88"))
+
+  expect(readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8")).toContain("Unexpected text: password=[REDACTED:generic]")
 })

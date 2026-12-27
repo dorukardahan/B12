@@ -117,3 +117,16 @@ test("postTool records the files of a patch, and keeps every line of the usage l
   const log = readFileSync(join(d.stagingDir, "feedback.jsonl"), "utf-8").trim().split("\n").map((line) => JSON.parse(line).data.tool)
   expect(log).toEqual(["apply_patch", "bash"])
 })
+
+test("postTool leaves no piece of a pasted password in a search pattern", async () => {
+  const base = makeBase()
+  const d = deps(base)
+
+  await postTool({ tool: "grep", args: { pattern: "x".repeat(60) + " password=ZebraZebra77ZebraZebra88" } }, { args: {} }, d)
+
+  for (const name of ["working-memory.json", "feedback.jsonl"]) {
+    const text = readFileSync(join(d.stagingDir, name), "utf-8")
+    expect(text).toContain("xxx")
+    expect(text).not.toContain("Ze")
+  }
+})

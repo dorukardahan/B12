@@ -192,17 +192,43 @@ test("sessionEnd writes nothing about a forgotten session, and its rows name the
     "ses_0123456789abcdef", "demo", base, db as any,
   )
 
-  for (const known of ["ses_0123456789abcdef", "ses_01234567", "oc-ses_0123456789abcdef", "oc-ses_01234567"]) {
+  for (const known of ["ses_0123456789abcdef", "ses_01234567"]) {   // the whole id, or its first twelve characters
     writeFileSync(join(base, "forgotten-sessions"), `ses_another_one\n${known}\n`)
     await end()
   }
   expect(sessions).toEqual([])
   expect(existsSync(join(base, "memory-summaries"))).toBe(false)
 
-  writeFileSync(join(base, "forgotten-sessions"), "ses_another_one\n\nses_0123456\noc-ses_0123456\nses_\n")   // under twelve characters: no entry
+  writeFileSync(join(base, "forgotten-sessions"), "ses_another_one\n\nses_\nses_0123456\nses_012345678\nses_0123456789abcdef-2\n")   // no other beginning
   await end()
   expect(sessions).toEqual(["ses_0123456789abcdef"])
   for (const name of ["demo-latest.md", "demo-handoff.md", "global-latest.md"]) {
     expect(readFileSync(join(base, "memory-summaries", name), "utf-8")).toContain("| Session: ses_0123456789abcdef\n")
+  }
+})
+
+test("sessionEnd does not take a session for another one whose whole id is its beginning", async () => {
+  const base = makeBase()
+  let stores = 0
+  const db = { path: join(base, "store.db"), store: () => ({ id: ++stores }) }
+  writeFileSync(join(base, "forgotten-sessions"), "release-notes\n")
+
+  for (const id of ["release-notes", "release-notes-2"]) {
+    await sessionEnd([{ role: "assistant", content: "We decided to keep the parser in a worker thread because the main loop was blocked." }], id, "demo", base, db as any)
+    expect(stores).toBe(id === "release-notes" ? 0 : 1)
+  }
+})
+
+test("sessionEnd leaves no piece of a pasted password where a request is cut", async () => {
+  const base = makeBase()
+  const db = { path: join(base, "store.db"), store: () => ({ id: 1 }) }
+
+  await sessionEnd(
+    Array.from({ length: 8 }, (_, n) => ({ role: "user" as const, content: "x".repeat(300 - 16 - n * 3) + " password: ZebraZebra77ZebraZebra88" })),
+    "ses_0123456789abcdef", "demo", base, db as any,
+  )
+
+  for (const name of ["demo-latest.md", "demo-handoff.md", "global-latest.md"]) {
+    expect(readFileSync(join(base, "memory-summaries", name), "utf-8")).not.toContain("Ze")
   }
 })

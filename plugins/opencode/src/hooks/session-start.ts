@@ -4,6 +4,7 @@ import { homedir } from "os"
 import type { B12Database } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
 import { logError, runPython } from "../lib/python.js"
+import { scrubSecrets } from "../lib/scrubber.js"
 
 const CHAR_BUDGET = 6000
 
@@ -29,7 +30,7 @@ export async function sessionStart(
 
   const profilePath = join(B12_BASE, "user-profile.md")
   if (existsSync(profilePath)) {
-    const profile = readFileSync(profilePath, "utf-8").trim()
+    const profile = scrubSecrets(readFileSync(profilePath, "utf-8").trim())
     if (profile && totalChars + profile.length < CHAR_BUDGET) {
       sections.push(`## User Profile\n${profile}`)
       totalChars += profile.length
@@ -41,7 +42,7 @@ export async function sessionStart(
     ? join(summaryDir, `${project}-latest.md`)
     : null
   if (summaryFile && existsSync(summaryFile)) {
-    const summary = readFileSync(summaryFile, "utf-8").trim()
+    const summary = scrubSecrets(readFileSync(summaryFile, "utf-8").trim())
     const clipped = summary.slice(0, 1500)
     const section = `## Last Session Summary\n${clipped}`
     if (clipped && totalChars + section.length < CHAR_BUDGET) {
@@ -84,7 +85,7 @@ export async function sessionStart(
         .slice(0, 3)
       if (lowRated.length > 0) {
         const text = lowRated
-          .map((e) => `- ${String(e.query || "").slice(0, 80)}: ${String(e.feedback || "low quality")}`)
+          .map((e) => `- ${scrubSecrets(String(e.query || "")).slice(0, 80)}: ${scrubSecrets(String(e.feedback || "low quality"))}`)
           .join("\n")
         if (totalChars + text.length < CHAR_BUDGET) {
           sections.push(`## Recent Feedback (Low Quality)\n${text}`)
