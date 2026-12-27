@@ -1,17 +1,9 @@
 #!/bin/bash
 # B12 Memory System - SessionStart Hook (v6 — Compact Context Rebuild)
-# Loads: setup context + compressed instructions + user profile (lazy)
-#        + session summary + cross-project hints + memory pre-fetch
-# Fires on: startup, resume, compact
+# Loads: setup context + memory policy + user profile (lazy) + last session + topics shared with other projects
+#        + what was stored on purpose for the project (scripts/start_memories.py)
+# Fires on: startup, resume, compact. After a compaction the same text comes with the notes of the session.
 #
-# v6 changes (2026-02-26):
-# - Behavioral instructions + memory pre-fetch now injected on BOTH startup AND compact
-# - Extracted BEHAVIORAL_INSTR as shared variable (DRY between paths)
-# - Compact path rebuilt to match startup path structure with progressive trimming
-# - Fixes: after context compression, LLM retains full B12 knowledge
-# v5 changes (2026-02-08):
-# - FTS5 + tag-based memory pre-fetch (project-relevant + universal)
-# - Direct SQLite queries (no embedding model needed)
 # v4 changes:
 # - Setup detection (personal vs work)
 # - Scope-aware tagging/search instructions
@@ -21,6 +13,12 @@
 # - Dual-layer deconfliction rule (MEMORY.md vs MCP memory)
 
 set -o pipefail 2>/dev/null || true
+
+# Bash counts bytes without a UTF-8 locale, and a program that was not started from a terminal has none.
+case "${LC_ALL:-${LC_CTYPE:-$LANG}}" in
+  *[Uu][Tt][Ff]*8*) ;;
+  *) unset LC_ALL; [ "$(uname -s)" = Darwin ] && LC_CTYPE=en_US.UTF-8 || LC_CTYPE=C.UTF-8 ;;
+esac
 
 # ── Orphan hook cleanup ──────────────────────────────────────
 # Kill memory hook processes that hang from previous sessions (PPID=1). A hook that works in the background
@@ -262,20 +260,9 @@ SUMMARY_DIR="$B12_BASE/memory-summaries"
 # ── Project hierarchy detection ──────────────────────────────────
 # Walk up to find project root (directory with .git, package.json, etc.)
 # This ensures /B12/benchmarks/locomo still finds proj:B12 memories
-PARENT_PROJECT=""
-_dir="$CWD"
-while [ "$_dir" != "/" ] && [ "$_dir" != "$HOME" ]; do
-  _parent=$(dirname "$_dir")
-  _pname=$(basename "$_parent" 2>/dev/null)
-  if [ -d "$_dir/.git" ] || [ -f "$_dir/package.json" ] || [ -f "$_dir/Cargo.toml" ] || [ -f "$_dir/go.mod" ] || [ -f "$_dir/pyproject.toml" ]; then
-    _root_name=$(basename "$_dir" 2>/dev/null)
-    if [ "$_root_name" != "$PROJECT_NAME" ]; then
-      PARENT_PROJECT="$_root_name"
-    fi
-    break
-  fi
-  _dir="$_parent"
-done
+# shellcheck source=./_b12_common.sh disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh" 2>/dev/null || true
+PARENT_PROJECT=$(b12_parent_project "$CWD")
 
 # Derive project memory directory (same path format as Claude Code uses)
 PROJECT_HASH=$(echo "$CWD" | sed 's|/|-|g')
@@ -365,8 +352,6 @@ fi
 # ═══════════════════════════════════════════════════════════════
 # DATABASE PATH — needed by guardrails, pre-fetch, and compat checks
 # ═══════════════════════════════════════════════════════════════
-# shellcheck source=./_b12_common.sh disable=SC1091
-. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh" 2>/dev/null || true
 if command -v b12_resolve_db_path >/dev/null 2>&1; then
   DB_PATH="$(b12_resolve_db_path)"
 else
@@ -419,88 +404,27 @@ if [ -n "$_WORK_PAT" ]; then
 fi
 
 # ═══════════════════════════════════════════════════════════════
-# MEMORY PRE-FETCH — FTS5 + tag-based relevant memory loading
+# MEMORY PRE-FETCH — what was stored on purpose for this project
 # ═══════════════════════════════════════════════════════════════
 MEMORY_PREFETCH=""
-
 if [ -f "$DB_PATH" ]; then
-  # Sanitize project name for SQL (alphanumeric + dash/underscore only)
-  SAFE_PROJECT=$(echo "$PROJECT_NAME" | sed 's/[^a-zA-Z0-9_-]//g')
-
-  # Parent project tag (for subdirectory awareness)
-  SAFE_PARENT=""
-  if [ -n "$PARENT_PROJECT" ]; then
-    SAFE_PARENT=$(echo "$PARENT_PROJECT" | sed 's/[^a-zA-Z0-9_-]//g')
-  fi
-
-  # Project-relevant memories (tag match OR FTS5 keyword match, exclude session summaries + superseded)
-  # Searches both current dir name AND parent project name
-  if [ -n "$SAFE_PROJECT" ] && [ ${#SAFE_PROJECT} -gt 1 ]; then
-    # Build tag/FTS conditions — include parent project if different
-    TAG_COND="m.tags LIKE '%proj:${SAFE_PROJECT}%'"
-    FTS_COND="memory_fts MATCH '\"${SAFE_PROJECT}\"'"
-    if [ -n "$SAFE_PARENT" ] && [ ${#SAFE_PARENT} -gt 1 ]; then
-      TAG_COND="${TAG_COND} OR m.tags LIKE '%proj:${SAFE_PARENT}%'"
-      FTS_COND="memory_fts MATCH '\"${SAFE_PROJECT}\" OR \"${SAFE_PARENT}\"'"
-    fi
-
-    PROJ_MEMS=$(sqlite3 "$DB_PATH" "
-      SELECT '[' || COALESCE(m.memory_type, 'general') || '] ' || substr(m.content, 1, 200)
-      FROM memories m
-      WHERE m.deleted_at IS NULL
-        AND (m.valid_until IS NULL OR m.valid_until > datetime('now'))
-        AND (m.memory_type IS NULL OR m.memory_type != 'session_summary')
-        AND m.tags NOT LIKE '%session-summary%'
-        AND (
-          ${TAG_COND}
-          OR m.id IN (
-            SELECT rowid FROM memory_fts
-            WHERE ${FTS_COND}
-          )
-        )
-      ORDER BY max(min(CASE WHEN json_valid(m.metadata) AND json_type(m.metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(m.metadata, '$.importance_score') >= 1.0 THEN json_extract(m.metadata, '$.importance_score') / 2.0 ELSE json_extract(m.metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0) * COALESCE(m.strength, 1.0) DESC
-      LIMIT 3
-    " 2>/dev/null)
-
-    if [ -n "$PROJ_MEMS" ]; then
-      PREFETCH_LABEL="${SAFE_PROJECT}"
-      [ -n "$SAFE_PARENT" ] && PREFETCH_LABEL="${SAFE_PARENT}/${SAFE_PROJECT}"
-      MEMORY_PREFETCH="Project memories (${PREFETCH_LABEL}):\n${PROJ_MEMS}"
-    fi
-  fi
-
-  # Universal knowledge (cross-project patterns, CLI tricks, lessons)
-  UNIVERSAL_MEMS=$(sqlite3 "$DB_PATH" "
-    SELECT '[' || COALESCE(memory_type, 'general') || '] ' || substr(content, 1, 200)
-    FROM memories
-    WHERE tags LIKE '%user:universal%'
-      AND deleted_at IS NULL
-      AND (valid_until IS NULL OR valid_until > datetime('now'))
-    ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0) * COALESCE(strength, 1.0) DESC
-    LIMIT 2
-  " 2>/dev/null)
-
-  if [ -n "$UNIVERSAL_MEMS" ]; then
-    if [ -n "$MEMORY_PREFETCH" ]; then
-      MEMORY_PREFETCH="${MEMORY_PREFETCH}\nUniversal knowledge:\n${UNIVERSAL_MEMS}"
-    else
-      MEMORY_PREFETCH="Universal knowledge:\n${UNIVERSAL_MEMS}"
-    fi
-  fi
+  mkdir -p "$B12_BASE/memory-logs"
+  MEMORY_PREFETCH=$(PYTHONUTF8=1 python3 "$B12_SCRIPTS/start_memories.py" "$DB_PATH" "$PROJECT_NAME" "$PARENT_PROJECT" 2>>"$B12_BASE/memory-logs/memory-errors.log")
 fi
 
 # ═══════════════════════════════════════════════════════════════
-# JSON ESCAPE — single python3 call for all strings
+# THE ANSWER — --arg and not jq -R, which breaks a letter at every 4096th byte of a long line
 # ═══════════════════════════════════════════════════════════════
-escape_json() {
-  jq -Rs '.' 2>/dev/null | sed 's/^"//;s/"$//'
-}
-
+_answer() { jq -n --arg text "$1" '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $text}}'; }
 
 # ═══════════════════════════════════════════════════════════════
 # SHARED VARIABLES — used by both startup and compact paths
 # ═══════════════════════════════════════════════════════════════
-_NL=$'\n'   # the text is built with \n; printf '%b' would also run a \c or \t in a path or a memory
+_NL=$'\n'   # nothing expands a \n later: in a path or a memory it is text
+
+# A part of the text between its two markers
+_section() { printf '\n\n--- %s ---\n%s\n--- END %s ---' "$1" "$3" "$2"; }
+
 PARENT_INFO=""
 [ -n "$PARENT_PROJECT" ] && PARENT_INFO=" (parent: ${PARENT_PROJECT})"
 
@@ -510,6 +434,14 @@ if [ -n "$PARENT_PROJECT" ]; then
   STORE_TAG="proj:${PARENT_PROJECT}"
   SEARCH_HINT="tags=[\"proj:${PARENT_PROJECT}\"] (parent project), or proj:${PROJECT_NAME} for this directory."
 fi
+
+# The most valuable parts come first. What does not fit into the limit any more is left out as a whole.
+MAX_CONTEXT_CHARS=6000
+_add_what_fits() {
+  local part; part=$(_section "$@")
+  [ -n "$3" ] && [ $((${#CONTEXT} + ${#part})) -le "$MAX_CONTEXT_CHARS" ] && CONTEXT="${CONTEXT}${part}"
+}
+[ -n "$CROSS_PROJECT_HINT" ] && CROSS_PROJECT_HINT="${CROSS_PROJECT_HINT}${_NL}To look one of these up, search without the tag filter."
 
 # Behavioral instructions: the policy of config/memory-policy.md, word for word (tests/test_memory_policy.py),
 # and the tags of this project. Everything else stands in skills/b12-memory/SKILL.md.
@@ -521,7 +453,7 @@ B12 hooks inject this startup context and capture the session summary. Use the M
 - Store without being asked when something is settled that a later session will need and that no rule file, memory note or repository holds: a decision, a correction, a lasting fact. One entry for each, in full sentences, with the reason and the date. Update or forget a memory when it turns out to be wrong, or when the user asks.
 - Do not call `memory_session_context` at startup. Do not manually store a session summary at the end. Hooks own the session lifecycle.
 EOF
-BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}\n\nWhen you store: metadata {tags:[\"${STORE_TAG}\", \"user:${SETUP_CONTEXT}\"], project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}. When you search: ${SEARCH_HINT} With fewer than three results, drop the tag filter. After a search that helped, show ( 💊 B12 🧠 : found N memories about [topic] ✅ ), after storing ( 💊 B12 🧠 : saved to memory ✅ ). Scope types, importance and dates: /b12-memory skill."
+BEHAVIORAL_INSTR="${BEHAVIORAL_INSTR}${_NL}${_NL}When you store: metadata {tags:[\"${STORE_TAG}\", \"user:${SETUP_CONTEXT}\"], project:\"${PARENT_PROJECT:-${PROJECT_NAME}}\", setup:\"${SETUP_CONTEXT}\", scope:\"<type>\"}. When you search: ${SEARCH_HINT} With fewer than three results, drop the tag filter. After a search that helped, show ( 💊 B12 🧠 : found N memories about [topic] ✅ ), after storing ( 💊 B12 🧠 : saved to memory ✅ ). Scope types, importance and dates: /b12-memory skill."
 
 if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   # ═══════════════════════════════════════════════════════════
@@ -530,27 +462,23 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
   CONTEXT="MEMORY SYSTEM ACTIVE (b12-memory v1.0). Setup: ${SETUP_CONTEXT}. Project: ${PROJECT_NAME}${PARENT_INFO} (${CWD})."
 
   # --- Behavioral instructions (shared variable, injected on startup + compact) ---
-  CONTEXT="${CONTEXT}\n\n${BEHAVIORAL_INSTR}"
+  CONTEXT="${CONTEXT}${_NL}${_NL}${BEHAVIORAL_INSTR}"
 
   # Add user profile (if recent)
   if [ -n "$USER_PROFILE" ]; then
-    CONTEXT="${CONTEXT}\n\n--- USER PROFILE ---\n${USER_PROFILE}\n--- END PROFILE ---"
+    CONTEXT="${CONTEXT}$(_section "USER PROFILE" "PROFILE" "$USER_PROFILE")"
   fi
 
   # Add last session / sprint handoff (Tier 0 — never trimmed)
   if [ -n "$LAST_SESSION" ]; then
-    if [ "$LAST_SESSION_SOURCE" = "handoff" ]; then
-      CONTEXT="${CONTEXT}\n\n--- LAST SESSION ---\n${LAST_SESSION}\n--- END LAST SESSION ---"
-    elif [ "$LAST_SESSION_SOURCE" = "global" ]; then
-      CONTEXT="${CONTEXT}\n\n--- LAST SESSION (from different project) ---\n${LAST_SESSION}\n--- END LAST SESSION ---"
-    else
-      CONTEXT="${CONTEXT}\n\n--- LAST SESSION ---\n${LAST_SESSION}\n--- END LAST SESSION ---"
-    fi
+    _title="LAST SESSION"
+    [ "$LAST_SESSION_SOURCE" = "global" ] && _title="LAST SESSION (from different project)"
+    CONTEXT="${CONTEXT}$(_section "$_title" "LAST SESSION" "$LAST_SESSION")"
   fi
 
   # Add content guardrails (Tier 0 — never trimmed, v12 F9)
   if [ -n "$CONTENT_GUARDRAILS" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CONTENT GUARDRAILS ---\n${CONTENT_GUARDRAILS}\n--- END GUARDRAILS ---"
+    CONTEXT="${CONTEXT}$(_section "CONTENT GUARDRAILS" "GUARDRAILS" "$CONTENT_GUARDRAILS")"
   fi
 
   # Health line: up to three open issues from the last snapshot, or a writer that
@@ -568,27 +496,17 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
     [ -n "$_hs_issues" ] && HEALTH_WARN="[B12 HEALTH]${_hs_when} ${_hs_issues} (details: ${_HEALTH_CMD})"
   fi
   if [ -n "$HEALTH_WARN" ]; then
-    CONTEXT="${CONTEXT}\n${HEALTH_WARN}"
+    CONTEXT="${CONTEXT}${_NL}${HEALTH_WARN}"
   fi
 
   # Add compat warning (v12 F8)
   if [ -n "$COMPAT_WARN" ]; then
-    CONTEXT="${CONTEXT}\n[B12 COMPAT] Claude Code ${HOST_VER}: ${COMPAT_WARN}"
+    CONTEXT="${CONTEXT}${_NL}[B12 COMPAT] Claude Code ${HOST_VER}: ${COMPAT_WARN}"
   fi
 
   # Add routing warning (v12 F10)
   if [ -n "$ROUTING_WARN" ]; then
-    CONTEXT="${CONTEXT}\n${ROUTING_WARN}"
-  fi
-
-  # Add cross-project hints
-  if [ -n "$CROSS_PROJECT_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
-  fi
-
-  # Add feedback alerts (if any)
-  if [ -n "$FEEDBACK_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- MEMORY USAGE FEEDBACK ---\n${FEEDBACK_HINT}\n--- END FEEDBACK ---"
+    CONTEXT="${CONTEXT}${_NL}${ROUTING_WARN}"
   fi
 
   # Cursor MDC globs Auto-Attached + PageRank file-rank (Plan §B3) —
@@ -604,9 +522,6 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
         | sort -u | head -10 | tr '\n' ' ')
     fi
     CURSOR_HINT=$("$VENV_PYTHON" "$B12_SCRIPTS/cursor_mdc.py" --lines "$CWD" $_ACTIVE_FILES 2>/dev/null)
-  fi
-  if [ -n "$CURSOR_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- CURSOR RULES (auto-attached) ---\n${CURSOR_HINT}\n--- END CURSOR RULES ---"
   fi
 
   PAGERANK_HINT=""
@@ -668,14 +583,6 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
       fi
     fi
   fi
-  if [ -n "$PAGERANK_HINT" ]; then
-    CONTEXT="${CONTEXT}\n\n--- LIKELY-NEXT FILES (pagerank) ---\n${PAGERANK_HINT}\n--- END LIKELY-NEXT ---"
-  fi
-
-  # Add pre-fetched memories (project-relevant + universal)
-  if [ -n "$MEMORY_PREFETCH" ]; then
-    CONTEXT="${CONTEXT}\n\n--- MEMORY PRE-FETCH ---\n${MEMORY_PREFETCH}\n--- END PRE-FETCH ---"
-  fi
 
   # Teammate context (Plan §B2) — only fires when THIS session is a
   # participant in an agent-team. Resolution order (Codex review PR #44
@@ -727,60 +634,19 @@ if [ "$SOURCE" = "startup" ] || [ "$SOURCE" = "resume" ]; then
         else "" end
       ' "$MATCHED_TEAM" 2>/dev/null)
       if [ -n "$TEAMMATE_LINES" ]; then
-        CONTEXT="${CONTEXT}\n\n--- TEAMMATES ---\n${TEAMMATE_LINES}\n--- END TEAMMATES ---"
+        CONTEXT="${CONTEXT}$(_section "TEAMMATES" "TEAMMATES" "$TEAMMATE_LINES")"
       fi
     fi
   fi
 
-  # ── Context hard cap — progressive trimming ──────────────────
-  # Fixed instructions (~2120 chars) are always kept.
-  # Variable sections trimmed in priority order (least valuable first).
-  # Expand literal \n once, then measure/trim in consistent units.
-  CONTEXT="${CONTEXT//\\n/$_NL}"
-  MAX_CONTEXT_CHARS=6000
-  _ctx_len=${#CONTEXT}
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 1: Remove memory pre-fetch
-    CONTEXT=$(echo "$CONTEXT" | sed '/^--- MEMORY PRE-FETCH ---$/,/^--- END PRE-FETCH ---$/d')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 1b: Remove pagerank likely-next files (B3 — additive, easy
-    # to drop because Cursor handles its own context separately)
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- LIKELY-NEXT FILES (pagerank) ---/,/--- END LIKELY-NEXT ---/d')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 1c: Remove cursor rules (B3 — duplicated by Cursor's own
-    # rules pipeline when running inside Cursor)
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- CURSOR RULES (auto-attached) ---/,/--- END CURSOR RULES ---/d')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 2: Remove cross-project hints
-    CONTEXT=$(echo "$CONTEXT" | sed '/^--- CROSS-PROJECT ---$/,/^--- END CROSS-PROJECT ---$/d')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 3: Remove feedback digest
-    CONTEXT=$(echo "$CONTEXT" | sed '/--- MEMORY USAGE FEEDBACK ---/,/--- END FEEDBACK ---/d')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 4: Truncate to hard cap (last resort — keeps fixed instructions intact)
-    CONTEXT=$(echo "$CONTEXT" | head -c "$MAX_CONTEXT_CHARS")
-  fi
+  _add_what_fits "MEMORY USAGE FEEDBACK" "FEEDBACK" "$FEEDBACK_HINT"
+  _add_what_fits "CROSS-PROJECT" "CROSS-PROJECT" "$CROSS_PROJECT_HINT"
+  _add_what_fits "CURSOR RULES (auto-attached)" "CURSOR RULES" "$CURSOR_HINT"
+  _add_what_fits "LIKELY-NEXT FILES (pagerank)" "LIKELY-NEXT" "$PAGERANK_HINT"
+  _add_what_fits "MEMORY PRE-FETCH" "PRE-FETCH" "$MEMORY_PREFETCH"
+  CONTEXT="${CONTEXT:0:$MAX_CONTEXT_CHARS}"
 
-  ESCAPED_CONTEXT=$(echo "$CONTEXT" | escape_json)
-
-  cat <<CONTEXT_EOF
-{
-  "hookSpecificOutput": {
-    "hookEventName": "SessionStart",
-    "additionalContext": "${ESCAPED_CONTEXT}"
-  }
-}
-CONTEXT_EOF
+  _answer "$CONTEXT"
 
 elif [ "$SOURCE" = "compact" ]; then
   # ═══════════════════════════════════════════════════════════
@@ -811,9 +677,9 @@ elif [ "$SOURCE" = "compact" ]; then
       WM_SEARCH=$(jq -r '.search_patterns // [] | .[0:5] | join(", ")' "$WM_FILE" 2>/dev/null)
       if [ -n "$WM_MODIFIED" ] || [ -n "$WM_ACTIVE" ]; then
         WORKING_MEM="WORKING MEMORY (conversation momentum):"
-        [ -n "$WM_MODIFIED" ] && WORKING_MEM="${WORKING_MEM}\n  Modified: ${WM_MODIFIED}"
-        [ -n "$WM_ACTIVE" ] && WORKING_MEM="${WORKING_MEM}\n  Active: ${WM_ACTIVE}"
-        [ -n "$WM_SEARCH" ] && WORKING_MEM="${WORKING_MEM}\n  Searched: ${WM_SEARCH}"
+        [ -n "$WM_MODIFIED" ] && WORKING_MEM="${WORKING_MEM}${_NL}  Modified: ${WM_MODIFIED}"
+        [ -n "$WM_ACTIVE" ] && WORKING_MEM="${WORKING_MEM}${_NL}  Active: ${WM_ACTIVE}"
+        [ -n "$WM_SEARCH" ] && WORKING_MEM="${WORKING_MEM}${_NL}  Searched: ${WM_SEARCH}"
       fi
     fi
   fi
@@ -822,13 +688,10 @@ elif [ "$SOURCE" = "compact" ]; then
   CONTEXT="MEMORY SYSTEM: Context compacted. Setup: ${SETUP_CONTEXT}. Project: ${PROJECT_NAME}${PARENT_INFO} (${CWD})."
 
   # Full behavioral instructions — critical for proper B12 tool usage after compaction
-  CONTEXT="${CONTEXT}\n\n${BEHAVIORAL_INSTR}"
-
-  CONTEXT="${CONTEXT//\\n/$_NL}"   # before the notes come in, where a \n is text
+  CONTEXT="${CONTEXT}${_NL}${_NL}${BEHAVIORAL_INSTR}"
 
   # Pre-compaction summary (what the LLM was working on): the whole lines that fit beside the instructions
   # and the working memory. The latest and most important ones stand first.
-  MAX_CONTEXT_CHARS=6000
   if [ -n "$STAGED_CONTEXT" ]; then
     _room=$((MAX_CONTEXT_CHARS - ${#CONTEXT} - ${#WORKING_MEM} - 120))
     _kept=""
@@ -841,50 +704,12 @@ elif [ "$SOURCE" = "compact" ]; then
   fi
 
   # Working memory (file context from the session)
-  _rest=""
-  if [ -n "$WORKING_MEM" ]; then
-    _rest="\n\n${WORKING_MEM}"
-  fi
+  [ -n "$WORKING_MEM" ] && CONTEXT="${CONTEXT}${_NL}${_NL}${WORKING_MEM}"
+  _add_what_fits "MEMORY PRE-FETCH" "PRE-FETCH" "$MEMORY_PREFETCH"
+  _add_what_fits "CROSS-PROJECT" "CROSS-PROJECT" "$CROSS_PROJECT_HINT"
+  CONTEXT="${CONTEXT:0:$MAX_CONTEXT_CHARS}"
 
-  # Memory pre-fetch (project-relevant + universal knowledge)
-  if [ -n "$MEMORY_PREFETCH" ]; then
-    _rest="${_rest}\n\n--- MEMORY PRE-FETCH ---\n${MEMORY_PREFETCH}\n--- END PRE-FETCH ---"
-  fi
-
-  # Cross-project hints (if available)
-  if [ -n "$CROSS_PROJECT_HINT" ]; then
-    _rest="${_rest}\n\n--- CROSS-PROJECT ---\n${CROSS_PROJECT_HINT}\nTo look one of these up, search without the tag filter.\n--- END CROSS-PROJECT ---"
-  fi
-
-  # ── Context hard cap — progressive trimming (compact path) ──
-  # Priority: behavioral instructions > staged summary > working memory > pre-fetch > cross-project
-  CONTEXT="${CONTEXT}${_rest//\\n/$_NL}"
-  _ctx_len=${#CONTEXT}
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 1: Remove cross-project hints
-    CONTEXT=$(echo "$CONTEXT" | sed '/^--- CROSS-PROJECT ---$/,/^--- END CROSS-PROJECT ---$/d')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 2: Remove memory pre-fetch
-    CONTEXT=$(echo "$CONTEXT" | sed '/^--- MEMORY PRE-FETCH ---$/,/^--- END PRE-FETCH ---$/d')
-    _ctx_len=${#CONTEXT}
-  fi
-  if [ "$_ctx_len" -gt "$MAX_CONTEXT_CHARS" ]; then
-    # Tier 3: Hard truncate
-    CONTEXT=$(echo "$CONTEXT" | head -c "$MAX_CONTEXT_CHARS")
-  fi
-
-  ESCAPED_CONTEXT=$(echo "$CONTEXT" | escape_json)
-
-  cat <<CONTEXT_EOF
-{
-  "hookSpecificOutput": {
-    "hookEventName": "SessionStart",
-    "additionalContext": "${ESCAPED_CONTEXT}\n\nContinue where you left off."
-  }
-}
-CONTEXT_EOF
+  _answer "${CONTEXT}${_NL}${_NL}Continue where you left off."
 fi
 
 exit 0
