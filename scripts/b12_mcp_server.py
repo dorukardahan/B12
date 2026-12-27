@@ -701,7 +701,7 @@ def _flush_session_tracker(db: sqlite3.Connection | None, tracker: dict | None =
     tracker = tracker or _current_session_tracker()
     if not db or tracker["tool_calls"] < 3 or tracker.get("forgotten"):
         _reset_session_tracker(tracker)
-        return  # Too few calls — not a real session
+        return  # Too few calls for a real session, or one that memory_forget was told to forget
 
     try:
         parts = []
@@ -2008,7 +2008,7 @@ async def memory_delete(
 # ── Tool: memory_forget ─────────────────────────────────────────
 
 def _still_private(content_hash: str) -> str:
-    return (f"Not stored: memory_forget made this memory private, and it stays hidden. "
+    return (f"This memory stays hidden, because memory_forget made it private. "
             f"memory_forget('{content_hash}', mode='restore') brings it back.")
 
 
@@ -2027,15 +2027,16 @@ def _change_forgotten_sessions(add: str = "", remove: str = "") -> bool:
 def _drop_notes_of(session: str) -> None:
     """The next session of the project would start with the files that the hooks wrote when this one ended."""
     notes = Path(os.environ.get("B12_DATA_DIR") or Path.home() / ".B12") / "memory-summaries"
+    names_it = re.compile(rf"\bSession(?:\*\*)?: {re.escape(session[:12])}").search
     for file in [*notes.glob("*-latest.md"), *notes.glob("*-history.md")]:
         text = file.read_text(encoding="utf-8", errors="replace")
-        if session[:12] not in text:
+        if not names_it(text):
             continue
         if file.name.endswith("-latest.md"):   # the other two are of the same moment, and do not name the session
             for part in ("latest", "handoff", "exec"):
                 file.with_name(file.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
         else:
-            others = [part.strip() for part in text.split("<!-- SESSION_BREAK -->") if session[:12] not in part]
+            others = [part.strip() for part in text.split("<!-- SESSION_BREAK -->") if not names_it(part)]
             file.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
 
 
@@ -2064,7 +2065,8 @@ async def memory_forget(
       reason: free text for the audit row
     """
     _require_db()
-    _current_session_tracker()["tool_calls"] += 1
+    tracker = _current_session_tracker()
+    tracker["tool_calls"] += 1
 
     # What each mode acts on. A row names its session by the whole id or by the first twelve characters.
     session = ("CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.session_id'), "
@@ -2073,7 +2075,7 @@ async def memory_forget(
                   "OR instr(',' || tags || ',', ',session:' || :target || ',') > 0)")
     chosen = {
         "privatize": f"content_hash = :target AND {IS_PRIVATE} IS NOT 1",
-        "forget_session": f"{of_session} AND {IS_PRIVATE} IS NOT 1",
+        "forget_session": f"deleted_at IS NULL AND {of_session}",
         "restore": f"{IS_PRIVATE} AND (instr(content_hash, :target) = 1 OR {of_session})",
         "hard_delete": "content_hash = :target",
     }
@@ -2083,6 +2085,8 @@ async def memory_forget(
     if not re.fullmatch(r"[\w.:-]{12,}", target):
         return "Nothing done: give the whole content_hash of a memory, or at least 12 characters of the id of a session."
     now_ts, now_iso = _now()
+    if mode == "forget_session":
+        tracker["forgotten"] = True   # for _flush_session_tracker: its log of searches names no session
 
     def _forget_op(db):
         found = db.execute(f"SELECT id, content_hash, tags FROM memories WHERE {chosen[mode]}", {"target": target}).fetchall()
@@ -2108,7 +2112,6 @@ async def memory_forget(
                     (now_ts, now_ts, now_iso, ",".join([*tags, "private"]), row["id"]))
         if mode == "forget_session":
             _drop_notes_of(target)
-            _current_session_tracker()["forgotten"] = True
 
         audit = f"[forget-audit] mode={mode} target={target[:16]} affected={len(found)} reason={(reason or '').strip()[:120]}"
         db.execute(

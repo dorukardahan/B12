@@ -6,6 +6,7 @@ session forgotten while it ran was written down again when it ended.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import sqlite3
@@ -72,6 +73,9 @@ def test_a_private_memory_is_seen_nowhere(store):
     assert tyre in found and KEY not in found and KEY not in store.call("memory_session_context", "demo")
     assert store.live() == [tyre]
     assert digest in answer and "restore" in answer
+    export_import.export_memories(str(store.path), str(store.path.with_name("all.b12")))
+    exported = gzip.decompress(store.path.with_name("all.b12").read_bytes()).decode()
+    assert tyre in exported and KEY not in exported
 
 
 WAYS_BACK = {
@@ -130,6 +134,7 @@ def _session_rows(store):
     store.add("The pot was painted blue.", source_session=SESSION[:12])
     store.call("memory_store", "The paint is in the shed.", {"tags": ["proj:demo", f"session:{SESSION}"]})
     store.add("The roof is new.", source_session="another-session"[:12])
+    store.call("memory_delete", store.add("The pot was painted red.", source_session=SESSION[:12]))   # wrong, and deleted
 
 
 @pytest.mark.parametrize("name", [SESSION, SESSION[:12]], ids=["whole id", "as the summary shows it"])
@@ -137,7 +142,7 @@ def test_a_forgotten_session(name, store):
     _session_rows(store)
     line = f"- **Session**: {SESSION[:12]}"
     for file, text in {"demo-latest.md": line, "demo-handoff.md": "**Asked last**: paint the pot", "demo-exec.md": "The pot.", "global-latest.md": line,
-                       "shop-latest.md": "- **Session**: another-sess", "shop-handoff.md": "**Asked last**: the roof",
+                       "shop-latest.md": f"- **Session**: another-sess\nIt went on with the work of {SESSION}.", "shop-handoff.md": "**Asked last**: the roof",
                        "demo-history.md": f"# First\n- **Session**: another-sess\n\n<!-- SESSION_BREAK -->\n\n# Second\n{line}"}.items():
         (store.notes / file).write_text(text)
     everything = store.live()
@@ -148,7 +153,7 @@ def test_a_forgotten_session(name, store):
     assert (store.notes / "demo-history.md").read_text() == "# First\n- **Session**: another-sess"
     assert store.forgotten.read_text().split() == [name]   # the hooks read this
     store.call("memory_forget", name, mode="restore")
-    assert store.live() == everything and store.forgotten.read_text() == ""
+    assert store.live() == everything and store.forgotten.read_text() == ""   # what was deleted before stays deleted
 
 
 def test_a_session_can_be_forgotten_before_anything_is_stored(store):
@@ -157,6 +162,22 @@ def test_a_session_can_be_forgotten_before_anything_is_stored(store):
     store.call("memory_forget", "another-session", mode="forget_session")
     store.call("memory_forget", SESSION, mode="restore")
     assert store.forgotten.read_text().split() == ["another-session"]
+
+
+@pytest.mark.parametrize("forget", [False, True])
+def test_the_log_of_searches_goes_too(forget, store):
+    """The server writes down what a connection searched for when it ends. In the daemon each connection has a log of its own."""
+    async def connection():
+        server._session_tracker_var.set(log := server._new_session_tracker())
+        for _ in range(3):
+            await server.memory_search(query="blue pot")
+        if forget:
+            await server.memory_forget(SESSION, mode="forget_session")
+        return log
+    log = asyncio.run(connection())
+    with store.opened() as db:
+        server._flush_session_tracker(db, log)
+    assert bool([text for text in store.live() if "blue pot" in text]) is not forget
 
 
 @pytest.mark.parametrize("name", ["", "short", "%" * 12, "../../etc/passwd"])
