@@ -678,33 +678,6 @@ def leading_sentences(text, max_len=300):
     return out if len(out.split()) > 3 else ''
 
 
-def _extract(pattern, text, min_words=4):
-    """Statements for the lightweight platform hooks; none from a recited session summary."""
-    if not text or summary_filter(text):
-        return []
-    return [s for s, _, _ in extract_statements(clip(text, 8000), [(pattern, '', 0)], min_words=min_words)]
-
-
-def extract_decisions(text):
-    """Decision-shaped statements (EN + TR) — `decided`, `chose`, `karar verdik`…"""
-    return _extract(DECISION_RE, text)
-
-
-def extract_gotchas(text):
-    """Error/fix/gotcha statements (EN + TR) — `fixed`, `root cause`, `düzelttik`…"""
-    return _extract(ERROR_RE, text)
-
-
-def extract_learnings(text):
-    """Learnings/insights (EN + TR) — `TIL`, `turns out`, `meğer`, `öğrendik`…"""
-    return _extract(LEARNING_RE, text)
-
-
-def extract_preferences(text):
-    """User preferences (EN + TR) — `user prefers`, `always use`, `kullanıcı tercih`…"""
-    return _extract(PREFERENCE_RE, text, min_words=3)
-
-
 # ── Layer 1: [Label] prefix auto-classification ─────────────
 _PREFIX_RE = re.compile(r'^\[([^\]]{2,30})\]')
 

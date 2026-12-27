@@ -10,5 +10,7 @@ startup_timeout_sec = 20
 tool_timeout_sec = 180
 tool_timeouts = { memory_consolidate = 300, memory_refine = 120 }
 
-# Recommended: Also enable the b12-memory skill
-# Place .grok/skills/b12-memory/SKILL.md in your project or ~/.grok/skills/
+# ./install.sh --grok also copies the plugin with the hooks to ~/.grok/plugins/b12/ and the skill to
+# ~/.grok/skills/b12-memory/. Grok loads the plugin only when it is named here:
+# [plugins]
+# enabled = ["b12"]

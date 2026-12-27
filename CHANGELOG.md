@@ -5,6 +5,12 @@ All notable changes to B12 are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- The Grok plugin did not load: the installer copied it but did not switch it on, so nothing of a session was stored, and nothing said so. Now a session in Grok leaves the same notes and memories as one in Claude Code when it ends, and before a compaction. **Run `./install.sh --grok` once and start Grok again.**
+- The memory policy for Grok goes into `~/.grok/AGENTS.md`. The installer wrote it into the `AGENTS.md` of the checkout, where Grok reads it only in that folder.
+- Where Grok runs the hooks of Claude Code, which is its default, each Grok session replaced the notes of the project by empty ones when it ended. The hook reads the transcript of Grok now.
+- A session in which nobody said anything leaves the notes of the one before alone. It replaced them by empty ones, or stored the summary of the other session again under its own id.
+- A session that was resumed stands once in the history of its project.
+- The health check says so when the Grok plugin is missing or not switched on.
 - The README said that a CI job measures the LoCoMo table anew each month. It never did, and the table does not show how good the search of a later release is, because the benchmark has its own copy of the search. Both are written there now.
 - `benchmarks/locomo/run_full_matrix.sh` without the data set wrote an empty result over the saved one and reported success. Now it stops with an error, and a new run gets a file with its own version in the name.
 

@@ -29,6 +29,12 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // ""')
 TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // ""')
 CLEANUP_TRANSCRIPT=$(echo "$INPUT" | jq -r '.cleanup_transcript // false')
 
+# Grok ends the session of a subagent like any other. Its work is told in the session that started it.
+if [ -n "$(echo "$INPUT" | jq -r '.subagentType // ""')" ]; then
+  echo '{}'
+  exit 0
+fi
+
 # Central data directory — override with B12_DATA_DIR env var for custom setups
 B12_BASE="${B12_DATA_DIR:-$HOME/.B12}"
 
@@ -123,6 +129,7 @@ _idle_skip="false"
 _idle_seconds=0
 case "$REASON" in
   clear|logout|prompt_input_exit) : ;;
+  shutdown) : ;;   # the only reason Grok gives, also for /quit
   *)
     if [ "$B12_IDLE_TIMEOUT_SECONDS" -gt 0 ] && [ -f "$TRANSCRIPT_PATH" ]; then
       _now=$(date +%s)
@@ -160,6 +167,7 @@ if [ "$_idle_skip" = "true" ]; then
 fi
 
 # Extract structured session summary from transcript
+NOTES_WRITTEN=false
 if [ -f "$TRANSCRIPT_PATH" ]; then
   python3 - "$TRANSCRIPT_PATH" "$PROJECT_NAME" "$SESSION_ID" "$SUMMARY_DIR" "$CWD" "$SETUP_CONTEXT" << 'PYEOF'
 import sys, json, os, re, signal
@@ -176,7 +184,7 @@ from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
                              INFRA_RE, CONTENT_RE, session_forgotten,
                              summary_filter, clip, extract_statements)
-from session_note import closing_question, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
+from session_note import closing_question, entries, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
 
 transcript_path = sys.argv[1]
 project_name = sys.argv[2]
@@ -219,13 +227,8 @@ host_version = ''
 
 try:
     with open(transcript_path, 'r', errors='replace') as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
+        for obj in entries(f):
             try:
-                obj = json.loads(line)
-
                 # Extract host version from early transcript entries (v12 — F8)
                 if not host_version and 'version' in obj:
                     host_version = str(obj['version'])
@@ -283,11 +286,16 @@ try:
                         elif tool_name in ('mcp__B12__memory_search', 'mcp__memory__memory_search', 'mcp__memory__retrieve_memory'):
                             memory_searches += 1
 
-            except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+            except (KeyError, TypeError, AttributeError):
                 continue
 except Exception as e:
     import traceback
     sys.stderr.write(f"SessionEnd transcript parse error: {e}\n{traceback.format_exc()}\n")
+
+# Nobody said anything, or the host has a form of transcript that is not known here.
+# The notes of the session before are worth more than empty ones.
+if not user_messages and not assistant_messages:
+    raise SystemExit(3)
 
 # ═══════════════════════════════════════════════════════════════
 # v4 SCORING FILTER — quality gate for extracted items
@@ -603,7 +611,7 @@ handoff_text = scrub(handoff_text)
 # WRITE OUTPUT FILES
 # ═══════════════════════════════════════════════════════════════
 if session_forgotten(session_id):   # while the transcript was read
-    raise SystemExit
+    raise SystemExit(3)
 
 # Full project-specific summary
 summary_file = os.path.join(summary_dir, f"{project_name}-latest.md")
@@ -652,13 +660,14 @@ if "<!-- SESSION_BREAK -->" in existing:
 else:
     sessions = existing.split("---")
 sessions = [s.strip() for s in sessions if s.strip()]
-sessions = sessions[-4:]
+sessions = [s for s in sessions if f"- **Session**: {session_id}\n" not in s][-4:]   # it may have ended before, and gone on
 sessions.append(summary_text)
 
 with open(history_file, 'w') as f:
     f.write(separator.join(sessions))
 
 PYEOF
+  [ $? -eq 0 ] && NOTES_WRITTEN=true
 fi
 
 # ═══════════════════════════════════════════════════════════════
@@ -670,7 +679,8 @@ fi
 SUMMARY_FILE="$SUMMARY_DIR/${PROJECT_NAME}-latest.md"
 VENV_PYTHON="$HOME/.local/b12-venv/bin/python3"
 
-if [ -f "$SUMMARY_FILE" ] && [ -x "$VENV_PYTHON" ]; then
+# Without notes of this session, the file still holds those of another one.
+if $NOTES_WRITTEN && [ -f "$SUMMARY_FILE" ] && [ -x "$VENV_PYTHON" ]; then
   # Clean up any orphaned embed scripts from previous sessions
   find "$LOG_DIR" -name "embed-*.py" -mmin +30 -delete 2>/dev/null
 

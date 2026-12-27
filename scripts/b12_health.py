@@ -861,6 +861,26 @@ def _opencode_plugin_loadable(opencode_dir: Path) -> tuple[bool, str]:
     return True, f"{js_path.name} {size} bytes"
 
 
+def _grok_plugin_loadable(grok_dir: Path, raw: str) -> tuple[bool, str]:
+    """Grok finds a plugin in ~/.grok/plugins, but loads it only when [plugins].enabled names it."""
+    hooks_file = grok_dir / "plugins" / "b12" / "hooks" / "hooks.json"
+    if not hooks_file.is_file():
+        return False, "B12 plugin missing, nothing is captured; run ./install.sh --grok"
+    launcher = _SCRIPT_DIR / "run_detached.py"
+    if "run_detached.py" not in hooks_file.read_text(encoding="utf-8") or not launcher.is_file():
+        return False, "B12 plugin is of another version than the hooks; run ./install.sh --grok"
+    if tomllib is None:   # cannot tell
+        return True, f"plugin installed: {hooks_file.parent.parent}"
+    try:
+        plugins = tomllib.loads(raw).get("plugins", {})
+        on, off = ([str(name).rsplit("/", 1)[-1] for name in plugins.get(key, [])] for key in ("enabled", "disabled"))
+    except (tomllib.TOMLDecodeError, AttributeError, TypeError) as e:
+        return False, f"config.toml unreadable: {e}"
+    if "b12" in off or "b12" not in on:
+        return False, "B12 plugin is not switched on ([plugins] enabled), nothing is captured; run ./install.sh --grok"
+    return True, f"plugin installed: {hooks_file.parent.parent}"
+
+
 def _antigravity_plugin_loadable() -> tuple[bool, str]:
     """Verify the staged Antigravity plugin is installed, not just its MCP entry."""
     stage_dir = _HOME / ".B12" / "antigravity-plugin" / "b12"
@@ -1013,6 +1033,14 @@ def check_mcp_hosts() -> CheckResult:
                 any_fail = True
                 last_error = detail
             elif not loadable:
+                last_error = detail
+        elif name == "grok":
+            loadable, detail = _probe_registered_server_config(name, cfg, raw)
+            if loadable:
+                loadable, detail = _grok_plugin_loadable(cfg_path.parent, raw)
+            plugin_loadable = "yes" if loadable else "no"
+            if registered == "yes" and not loadable:
+                any_fail = True
                 last_error = detail
         else:
             loadable, detail = _probe_registered_server_config(name, cfg, raw)

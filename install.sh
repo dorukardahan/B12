@@ -3566,47 +3566,86 @@ PYEOF
 }
 
 # ─────────────────────────────────────────────
-# Grok: Deploy plugin and skills to ~/.grok/
+# Grok: Deploy the plugin with the hooks to ~/.grok/plugins/ and switch it on
 # ─────────────────────────────────────────────
 deploy_grok_plugin() {
   local PLUGIN_SRC="$SCRIPT_DIR/.grok/plugins-available/b12"
   local PLUGIN_DEST="$HOME/.grok/plugins/b12"
-  local SERVER_SCRIPT="$SCRIPT_DEST/b12_mcp_server.py"
-  local DATA_DIR="${B12_DATA_DIR:-$HOME/.B12}"
 
-  if [ ! -d "$PLUGIN_SRC" ]; then
-    warn "Grok plugin source not found at $PLUGIN_SRC (expected in plugins-available/)"
+  if [ ! -f "$PLUGIN_SRC/hooks/hooks.json" ]; then
+    warn "Grok plugin source not found at $PLUGIN_SRC"
     return 1
   fi
 
   b12_is_link "$PLUGIN_DEST" && return 0
-  rm -rf "$PLUGIN_DEST" 2>/dev/null || true
+  rm -rf "$PLUGIN_DEST"
   mkdir -p "$PLUGIN_DEST"
-  cp -r "$PLUGIN_SRC"/* "$PLUGIN_DEST"/ 2>/dev/null || true
+  cp -R "$PLUGIN_SRC/." "$PLUGIN_DEST/"
+  info "B12 Grok plugin deployed to $PLUGIN_DEST"
+  enable_grok_plugin
+}
 
-  # Substitute path markers in copied .mcp.json so the deployed plugin
-  # points at the user's actual B12 install (not the source-repo author).
-  if [ -f "$PLUGIN_DEST/.mcp.json" ]; then
-    sed -i.bak \
-      -e "s|__SCRIPT_PATH__|$SERVER_SCRIPT|g" \
-      -e "s|__B12_DATA_DIR__|$DATA_DIR|g" \
-      "$PLUGIN_DEST/.mcp.json"
-    rm -f "$PLUGIN_DEST/.mcp.json.bak"
-  fi
+# Grok loads nothing from a plugin that [plugins].enabled does not name. `grok plugin enable`
+# knows only what `grok plugin install` installed, so the name is written here.
+# Exit codes of the script: 0 on, 3 switched off by the user, everything else: not done.
+enable_grok_plugin() {
+  local CONFIG_TOML="$HOME/.grok/config.toml" result=0
+  b12_is_link "$CONFIG_TOML" && return 0
+  "$VENV_PYTHON" - "$CONFIG_TOML" "${1:-}" << 'PYEOF' || result=$?
+import os, re, sys, tomllib
 
-  # Substitute the plugin-root marker in hooks.json so the lifecycle hook
-  # commands resolve to absolute paths in the deployed location — Grok does not
-  # set ${CLAUDE_PLUGIN_ROOT}. The hook scripts then resolve the shared B12 core
-  # via $B12_HOOK_DIR (default ~/.B12/hooks), independent of plugin layout.
-  if [ -f "$PLUGIN_DEST/hooks/hooks.json" ]; then
-    sed -i.bak \
-      -e "s|__B12_PLUGIN_ROOT__|$PLUGIN_DEST|g" \
-      "$PLUGIN_DEST/hooks/hooks.json"
-    rm -f "$PLUGIN_DEST/hooks/hooks.json.bak"
-  fi
+path, only_look = sys.argv[1], sys.argv[2] == 'look'
+with open(path, encoding='utf-8', newline='') as f:
+    text = f.read()
 
-  info "B12 Grok plugin deployed to $PLUGIN_DEST (from plugins-available/)"
-  return 0
+def names(key):
+    """The names under a key of [plugins]. An entry can also be an id: "user/a1b2c3d4/b12"."""
+    listed = config.get('plugins', {}).get(key, [])
+    return listed, any(str(each).rsplit('/', 1)[-1] == 'b12' for each in listed)
+
+try:
+    config = tomllib.loads(text)
+except tomllib.TOMLDecodeError as error:
+    sys.exit(f'{path}: {error}')
+enabled, is_on = names('enabled')
+if names('disabled')[1]:
+    sys.exit(3)
+if is_on or only_look:
+    sys.exit(0 if is_on else 1)
+
+lines = text.splitlines(keepends=True)
+table = next((n for n, line in enumerate(lines) if re.match(r'\s*\[\s*plugins\s*\]\s*(#.*)?$', line)), None)
+if table is None:
+    lines += ['' if not text or text.endswith('\n') else '\n', '\n' if text else '', '[plugins]\n', 'enabled = ["b12"]\n']
+else:
+    end = next((n for n in range(table + 1, len(lines)) if re.match(r'\s*\[', lines[n])), len(lines))
+    key = next((n for n in range(table + 1, end) if re.match(r'\s*enabled\s*=\s*\[', lines[n])), None)
+    if key is None:
+        lines[table] = lines[table].rstrip('\r\n') + '\n'
+        lines.insert(table + 1, 'enabled = ["b12"]\n')
+    else:
+        lines[key] = re.sub(r'=\s*\[', lambda m: m[0] + ('"b12", ' if enabled else '"b12"'), lines[key], count=1)
+new = ''.join(lines)
+
+config.setdefault('plugins', {})['enabled'] = ['b12', *enabled]
+try:
+    done = tomllib.loads(new) == config
+except tomllib.TOMLDecodeError:
+    done = False
+if not done:   # a form of the file that is not known here
+    sys.exit(1)
+fd = os.open(path + '.b12-new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+    f.write(new)
+os.chmod(path + '.b12-new', os.stat(path).st_mode & 0o777)
+os.replace(path + '.b12-new', path)
+PYEOF
+  case $result in
+    0) info "B12 Grok plugin is switched on in $CONFIG_TOML" ;;
+    3) warn "The B12 plugin is switched off in $CONFIG_TOML ([plugins] disabled), so Grok captures nothing. Remove it there, or press Space on b12 under /plugins in Grok." ;;
+    *) warn "The B12 plugin is not switched on in $CONFIG_TOML, so Grok captures nothing. Add \"b12\" to enabled under [plugins], or press Space on b12 under /plugins in Grok." ;;
+  esac
+  return $result
 }
 
 # ─────────────────────────────────────────────
@@ -3630,36 +3669,11 @@ install_grok_skill() {
 }
 
 # ─────────────────────────────────────────────
-# Grok: Inject B12 instructions into AGENTS.md (project level)
+# Grok: Write the memory policy into ~/.grok/AGENTS.md, which every session reads
 # ─────────────────────────────────────────────
 inject_grok_agents() {
-  local TARGET="$SCRIPT_DIR/AGENTS.md"
-  b12_is_link "$TARGET" && return 0
-  local TEMPLATE="$SCRIPT_DIR/config/grok-instructions-template.md"
-
-  if [ ! -f "$TARGET" ]; then
-    warn "AGENTS.md not found at $TARGET — skipping Grok instructions injection"
-    return 0
-  fi
-
-  if [ ! -f "$TEMPLATE" ]; then
-    warn "Grok instructions template not found at $TEMPLATE"
-    return 1
-  fi
-
-  # Avoid duplicate injection
-  if grep -q 'B12-MEMORY-START' "$TARGET" 2>/dev/null; then
-    info "B12 instructions already present in AGENTS.md"
-    return 0
-  fi
-
-  {
-    echo ""
-    cat "$TEMPLATE"
-  } >> "$TARGET"
-
-  info "Added B12 Grok instructions to AGENTS.md"
-  return 0
+  mkdir -p "$HOME/.grok"
+  inject_b12_section "$HOME/.grok/AGENTS.md" "$SCRIPT_DIR/config/grok-instructions-template.md" "Grok"
 }
 
 # ─────────────────────────────────────────────
@@ -3681,10 +3695,17 @@ verify_grok() {
     errors=$((errors + 1))
   fi
 
-  if [ -d "$PLUGIN_DIR" ]; then
-    info "  ✓ B12 plugin directory exists at $PLUGIN_DIR"
+  if [ -f "$PLUGIN_DIR/hooks/hooks.json" ] && enable_grok_plugin look >/dev/null; then
+    info "  ✓ B12 plugin is installed at $PLUGIN_DIR and switched on"
   else
-    warn "  ✗ B12 plugin directory NOT found at $PLUGIN_DIR"
+    warn "  ✗ B12 plugin at $PLUGIN_DIR is missing, or not switched on in $CONFIG_TOML ([plugins] enabled)"
+    errors=$((errors + 1))
+  fi
+
+  if grep -q 'B12-MEMORY-START' "$HOME/.grok/AGENTS.md" 2>/dev/null; then
+    info "  ✓ B12 instructions present in $HOME/.grok/AGENTS.md"
+  else
+    warn "  ✗ B12 instructions NOT found in $HOME/.grok/AGENTS.md"
     errors=$((errors + 1))
   fi
 
@@ -3699,7 +3720,7 @@ verify_grok() {
   if [ $errors -eq 0 ]; then
     info "Grok CLI integration looks good. Run 'grok inspect' to verify."
   else
-    warn "Some Grok verification checks failed. You may need to run 'grok' and trust the plugin/hooks manually."
+    warn "Some Grok verification checks failed."
   fi
 
   return $errors
@@ -4151,8 +4172,8 @@ if $INSTALL_GROK; then
   install_grok_skill
   inject_grok_agents
   echo ""
-  info "Grok CLI: After restart, run 'grok inspect' to verify B12 plugin and skill are loaded."
-  info "         If plugin shows as 'disabled', open Grok and trust it via Ctrl+L → Plugins."
+  info "Grok CLI: 'grok inspect' shows the plugin b12 as enabled, the MCP server B12 and the skill b12-memory."
+  info "         Grok runs hooks only in a folder that you trust. It asks when you open one."
 fi
 
 # MCP daemon (v11.22.0+) — explicit opt-in via --daemon / --daemon-uninstall

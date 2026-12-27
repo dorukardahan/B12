@@ -14,6 +14,7 @@ import os
 import re
 import sys
 from collections import deque
+from datetime import datetime, timezone
 
 from shared_patterns import _CLOSERS, _HEADING_RE, _LIST_ITEM_RE, _NOT_PROSE_RE, _OPENERS, _is_whole, _sentences
 
@@ -100,6 +101,63 @@ def _without_summaries(entries: list) -> list:
     return kept
 
 
+_GROK_FILE_TOOLS = {'write': 'Write', 'search_replace': 'Edit', 'hashline_edit': 'Edit'}
+
+
+def _from_grok(update: dict) -> dict:
+    """The call of a tool in Grok's updates.jsonl in the form of Claude Code."""
+    marks = update.get('_meta')
+    marks = marks.get('x.ai/tool') if isinstance(marks, dict) else None
+    name = (marks.get('name') if isinstance(marks, dict) else None) or update.get('title')
+    given = update.get('rawInput') if isinstance(update.get('rawInput'), dict) else {}
+    if name == 'use_tool':   # a tool of an MCP server: "B12__memory_store"
+        name, given = f"mcp__{given.get('tool_name')}", given.get('tool_input')
+    return {'type': 'tool_use', 'name': _GROK_FILE_TOOLS.get(str(name), str(name)), 'input': given if isinstance(given, dict) else {}}
+
+
+def entries(lines):
+    """The entries of a transcript, those of Grok in the form of Claude Code. A damaged line costs only itself.
+
+    Grok (updates.jsonl) writes a reply in pieces. Lines about hooks, usage or a tool that is done can stand
+    between them, so a reply ends where somebody else speaks, a tool is called or the turn is over.
+    """
+    side, pieces, stamp = '', [], None
+
+    def message():
+        parts = pieces[:] if side == 'user' else [''.join(pieces)]
+        pieces.clear()
+        if any(part.strip() for part in parts):
+            yield {'type': side, 'timestamp': stamp, 'message': {'content': [{'type': 'text', 'text': part} for part in parts]}}
+
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        update = entry['params'].get('update') if isinstance(entry.get('params'), dict) else None
+        kind = update.get('sessionUpdate') if isinstance(update, dict) else None
+        if not kind:
+            yield entry
+            continue
+        speaker = {'user_message_chunk': 'user', 'agent_message_chunk': 'assistant'}.get(kind, '')
+        if speaker != side and (speaker or kind in ('agent_thought_chunk', 'tool_call', 'turn_completed')):
+            yield from message()
+            side = speaker
+        if speaker and not pieces:
+            try:
+                stamp = datetime.fromtimestamp(entry.get('timestamp'), timezone.utc).isoformat()
+            except (TypeError, ValueError, OverflowError, OSError):
+                stamp = None
+        if speaker:
+            text = update['content'].get('text') if isinstance(update.get('content'), dict) else None
+            pieces.append(text if isinstance(text, str) else '')
+        elif kind == 'tool_call':
+            yield {'type': 'assistant', 'message': {'content': [_from_grok(update)]}}
+    yield from message()
+
+
 def read_transcript(path: str, window: int = 3000):
     """The entries of a transcript in their order, as (entry, recent).
 
@@ -122,7 +180,7 @@ def read_transcript(path: str, window: int = 3000):
                 line = last.popleft()
                 if b'"tool_result"' not in line and (b'"user"' in line or b'"queued_command"' in line):
                     yield from ((entry, False) for entry in parsed(line))
-    yield from ((entry, True) for entry in _without_summaries([entry for line in last for entry in parsed(line)]))
+    yield from ((entry, True) for entry in _without_summaries(list(entries(last))))
 
 
 # What the host puts in front of the typed text, or writes in its place

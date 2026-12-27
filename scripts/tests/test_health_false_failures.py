@@ -5,8 +5,8 @@
 - The Antigravity probe parsed `agy plugin list` as JSON, but agy 1.5 prints
   text unless given --json, and its JSON is a list.
 
-And one that passed on a broken install: the OpenCode plugin whose package.json
-names a file that is not there.
+And two that passed on a broken install: the OpenCode plugin whose package.json
+names a file that is not there, and the Grok plugin that is not switched on.
 """
 from __future__ import annotations
 
@@ -125,3 +125,30 @@ def test_the_opencode_plugin_is_loadable_when_the_file_opencode_picks_is_there(p
     if package is not None:
         (folder / "package.json").write_text(package)
     assert H._opencode_plugin_loadable(tmp_path)[0] is loadable
+
+
+@pytest.mark.parametrize("config, hooks, says", [
+    ('[plugins]\nenabled = ["b12"]\n', "run_detached.py", ""),
+    ('[plugins]\nenabled = ["user/a1b2/b12"]\n', "run_detached.py", ""),
+    ('[plugins]\nenabled = ["x"]\n', "run_detached.py", "not switched on"),
+    ("", "run_detached.py", "not switched on"),
+    ('[plugins]\nenabled = ["b12"]\ndisabled = ["b12"]\n', "run_detached.py", "not switched on"),
+    ('[plugins]\nenabled = "all"\n', "run_detached.py", "not switched on"),
+    ('[plugins]\nenabled = ["b12"]\n', "b12-session-end.py", "another version"),
+    ('[plugins]\nenabled = ["b12"]\n', None, "plugin missing"),
+])
+def test_grok_captures_only_with_a_plugin_that_is_switched_on(config, hooks, says, home, monkeypatch):
+    """The installer once copied the plugin without switching it on, and everything looked fine."""
+    pytest.importorskip("tomllib")
+    scripts = home / ".B12" / "hooks" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in ("b12_mcp_server.py", "run_detached.py"):
+        (scripts / name).write_text("")
+    monkeypatch.setattr(H, "_SCRIPT_DIR", scripts)
+    grok = home / ".grok"
+    (grok / "plugins" / "b12" / "hooks").mkdir(parents=True)
+    if hooks:
+        (grok / "plugins" / "b12" / "hooks" / "hooks.json").write_text(f'{{"command": "python3 {hooks}"}}')
+    (grok / "config.toml").write_text(f'{config}[mcp_servers.B12]\ncommand = "{sys.executable}"\nargs = ["{scripts}/b12_mcp_server.py"]\n')
+    row = next(line for line in H.check_mcp_hosts().detail.splitlines() if line.startswith("grok"))
+    assert row.split()[1:3] == ["yes", "no" if says else "yes"] and says in row, row
