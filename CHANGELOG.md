@@ -8,6 +8,7 @@ All notable changes to B12 are documented in this file.
 - A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex shows the same list.
 
 ### Fixed
+- Codex does not wait any more for the log entry that a hook writes after a tool call. The hook kept an output open until the entry was written.
 - The start text no longer shows a memory twice.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
 - Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
