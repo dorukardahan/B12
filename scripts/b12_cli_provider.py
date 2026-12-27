@@ -39,7 +39,7 @@ Event-name canonicalization (CLI raw → B12 canonical):
   gemini-cli: same as Codex shape
   opencode-cli: same as Codex shape
   kimi-cli:   same as Codex shape
-  grok-cli:   SessionStart, UserPromptSubmit, Stop — same shape
+  grok-cli:   the names of claude-cli (Stop is the end of a turn, not of the session)
 
 Pattern mirrors AytuncYildizli/B12 PR 3 (8e3adaf, lifecycle hooks)
 canonicalization table, adapted to B12's actual event set.
@@ -110,7 +110,10 @@ _EVENT_MAP: dict[str, dict[str, str]] = {
     PROVIDER_GROK: {
         "SessionStart": "session_start",
         "UserPromptSubmit": "user_prompt",
-        "Stop": "session_end",
+        "PreToolUse": "pre_tool_use",
+        "PostToolUse": "post_tool_use",
+        "PreCompact": "pre_compact",
+        "SessionEnd": "session_end",
     },
 }
 

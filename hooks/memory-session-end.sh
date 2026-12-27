@@ -166,11 +166,14 @@ if [ "$_idle_skip" = "true" ]; then
   exit 0
 fi
 
+# The store gets its summary from a file of this run. The notes of the project are shared: sessions can end in
+# the same moment (after /new in Grok, or with several windows), and then they hold the text of another one.
+OWN_SUMMARY="$LOG_DIR/summary-$$-${SESSION_ID}.md"
+
 # Extract structured session summary from transcript
-NOTES_WRITTEN=false
 if [ -f "$TRANSCRIPT_PATH" ]; then
-  python3 - "$TRANSCRIPT_PATH" "$PROJECT_NAME" "$SESSION_ID" "$SUMMARY_DIR" "$CWD" "$SETUP_CONTEXT" << 'PYEOF'
-import sys, json, os, re, signal
+  python3 - "$TRANSCRIPT_PATH" "$PROJECT_NAME" "$SESSION_ID" "$SUMMARY_DIR" "$CWD" "$SETUP_CONTEXT" "$OWN_SUMMARY" << 'PYEOF'
+import fcntl, sys, json, os, re, signal
 from datetime import datetime, timezone
 
 # Transcript parse must complete within 25s (leaves 5s for embed launch)
@@ -182,7 +185,7 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
-                             INFRA_RE, CONTENT_RE, session_forgotten,
+                             INFRA_RE, CONTENT_RE, is_usable_session_id, session_forgotten,
                              summary_filter, clip, extract_statements)
 from session_note import closing_question, entries, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
 
@@ -192,6 +195,7 @@ session_id = sys.argv[3]
 summary_dir = sys.argv[4]
 cwd = sys.argv[5]
 setup_context = sys.argv[6]
+own_summary = sys.argv[7]
 
 # Guard against empty setup_context (causes "user:," in tags)
 if not setup_context or setup_context.strip() == '':
@@ -202,7 +206,7 @@ assistant_messages = []
 last_reply = ''
 waiting = 0   # messages of the user since the agent last said something
 tasks = {}   # the agent's own task list: id -> [subject, state, time of the last change]
-stamp = ''
+stamp = said_at = ''   # the time of the last entry, and of the last one in which somebody spoke
 tools_used = set()
 files_modified = set()
 memory_stores = 0
@@ -245,6 +249,7 @@ try:
                 if typed:
                     waiting += 1
                     user_messages.append(' '.join(typed.split())[:1000])
+                    said_at = obj.get('timestamp') or said_at
 
                 stamp = obj.get('timestamp') or stamp
                 result = obj.get('toolUseResult')
@@ -267,6 +272,7 @@ try:
                         scan_text = clip(text, 4000)
                         assistant_messages.append(scan_text)
                         last_reply, waiting = text, 0
+                        said_at = obj.get('timestamp') or said_at
 
                         # Layer 0: Skip session summary recitations (v12.2)
                         if summary_filter(scan_text):
@@ -280,7 +286,7 @@ try:
                         tools_used.add(tool_name)
                         inp = block.get('input', {})
                         if tool_name in ('Edit', 'Write') and 'file_path' in inp:
-                            files_modified.add(inp['file_path'])
+                            files_modified.add(os.path.normpath(os.path.join(cwd, inp['file_path'])))   # Grok may name it relative
                         if tool_name in ('mcp__B12__memory_store', 'mcp__memory__memory_store', 'mcp__memory__store_memory'):
                             memory_stores += 1
                         elif tool_name in ('mcp__B12__memory_search', 'mcp__memory__memory_search', 'mcp__memory__retrieve_memory'):
@@ -292,10 +298,10 @@ except Exception as e:
     import traceback
     sys.stderr.write(f"SessionEnd transcript parse error: {e}\n{traceback.format_exc()}\n")
 
-# Nobody said anything, or the host has a form of transcript that is not known here.
+# Nothing was said or done, or the host has a form of transcript that is not known here.
 # The notes of the session before are worth more than empty ones.
-if not user_messages and not assistant_messages:
-    raise SystemExit(3)
+if not (user_messages or assistant_messages or tools_used):
+    raise SystemExit
 
 # ═══════════════════════════════════════════════════════════════
 # v4 SCORING FILTER — quality gate for extracted items
@@ -416,9 +422,16 @@ content_items = latest(content_items, 'content')
 # ═══════════════════════════════════════════════════════════════
 
 now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+last_message = datetime.now(timezone.utc)
+try:   # not later than now, whatever the clock was that wrote it
+    last_message = min(last_message, datetime.fromisoformat(said_at.replace('Z', '+00:00')).astimezone(timezone.utc))
+except (ValueError, TypeError, AttributeError, OverflowError):   # the host writes no times
+    pass
+last_message = last_message.strftime('%Y-%m-%d %H:%M:%S UTC')
 lines = []
 lines.append(f"# Session Summary: {project_name}")
 lines.append(f"- **Date**: {now}")
+lines.append(f"- **Last message**: {last_message}")
 lines.append(f"- **Directory**: {cwd}")
 lines.append(f"- **Setup**: {setup_context}")
 lines.append(f"- **Session**: {session_id}")
@@ -611,31 +624,41 @@ handoff_text = scrub(handoff_text)
 # WRITE OUTPUT FILES
 # ═══════════════════════════════════════════════════════════════
 if session_forgotten(session_id):   # while the transcript was read
-    raise SystemExit(3)
+    raise SystemExit
 
-# Full project-specific summary
-summary_file = os.path.join(summary_dir, f"{project_name}-latest.md")
-with open(summary_file, 'w') as f:
-    f.write(summary_text)
+def write(folder, name, text):
+    with open(os.path.join(folder, name), 'w') as f:
+        f.write(text)
 
-# Global latest (most recent session, any project)
-global_file = os.path.join(summary_dir, "global-latest.md")
-with open(global_file, 'w') as f:
-    f.write(summary_text)
+# For the store, first of all: nothing that goes wrong with the shared notes may keep it from there.
+try:
+    write(*os.path.split(own_summary), summary_text)
+except OSError as e:
+    sys.stderr.write(f"SessionEnd: no summary for the memory store: {e}\n")
 
-# Executive summary (compact — for fast SessionStart loading)
-exec_file = os.path.join(summary_dir, f"{project_name}-exec.md")
-with open(exec_file, 'w') as f:
-    f.write(executive_summary)
+lock = open(os.path.join(summary_dir, '.notes.lock'), 'w')   # until this process ends
+fcntl.flock(lock, fcntl.LOCK_EX)
 
-global_exec_file = os.path.join(summary_dir, "global-exec.md")
-with open(global_exec_file, 'w') as f:
-    f.write(executive_summary)
+def is_the_latest(name):
+    """No note stands there of another conversation that went on longer. The last session to end is not always it."""
+    try:
+        with open(os.path.join(summary_dir, name), errors='replace') as f:
+            head = f.read(4000)
+    except OSError:
+        return True
+    other = re.search(r'^- \*\*Last message\*\*: (.+)$', head, re.MULTILINE)   # in the form of last_message
+    return not other or other[1] <= last_message or f"- **Session**: {session_id}\n" in head
 
-# Sprint handoff file (v12)
-handoff_file = os.path.join(summary_dir, f"{project_name}-handoff.md")
-with open(handoff_file, 'w') as f:
-    f.write(handoff_text)
+# Full project-specific summary, the compact one for fast SessionStart loading, and the Sprint handoff (v12)
+if is_the_latest(f"{project_name}-latest.md"):
+    write(summary_dir, f"{project_name}-latest.md", summary_text)
+    write(summary_dir, f"{project_name}-exec.md", executive_summary)
+    write(summary_dir, f"{project_name}-handoff.md", handoff_text)
+
+# The most recent session of any project
+if is_the_latest("global-latest.md"):
+    write(summary_dir, "global-latest.md", summary_text)
+    write(summary_dir, "global-exec.md", executive_summary)
 
 # Host version state file (v12 — F8)
 if host_version:
@@ -651,7 +674,7 @@ separator = "\n\n<!-- SESSION_BREAK -->\n\n"
 
 existing = ""
 if os.path.exists(history_file):
-    with open(history_file, 'r') as f:
+    with open(history_file, 'r', errors='replace') as f:
         existing = f.read()
 
 # Support both old (---) and new separators for backwards compat
@@ -660,14 +683,10 @@ if "<!-- SESSION_BREAK -->" in existing:
 else:
     sessions = existing.split("---")
 sessions = [s.strip() for s in sessions if s.strip()]
-sessions = [s for s in sessions if f"- **Session**: {session_id}\n" not in s][-4:]   # it may have ended before, and gone on
-sessions.append(summary_text)
-
-with open(history_file, 'w') as f:
-    f.write(separator.join(sessions))
-
+if is_usable_session_id(session_id):   # it may have ended before, and gone on
+    sessions = [s for s in sessions if f"- **Session**: {session_id}\n" not in s]
+write(summary_dir, f"{project_name}-history.md", separator.join([*sessions[-4:], summary_text]))
 PYEOF
-  [ $? -eq 0 ] && NOTES_WRITTEN=true
 fi
 
 # ═══════════════════════════════════════════════════════════════
@@ -676,17 +695,15 @@ fi
 # Only stores sessions with meaningful content (decisions/errors/learnings)
 # ═══════════════════════════════════════════════════════════════
 
-SUMMARY_FILE="$SUMMARY_DIR/${PROJECT_NAME}-latest.md"
 VENV_PYTHON="$HOME/.local/b12-venv/bin/python3"
 
-# Without notes of this session, the file still holds those of another one.
-if $NOTES_WRITTEN && [ -f "$SUMMARY_FILE" ] && [ -x "$VENV_PYTHON" ]; then
-  # Clean up any orphaned embed scripts from previous sessions
-  find "$LOG_DIR" -name "embed-*.py" -mmin +30 -delete 2>/dev/null
+if [ -s "$OWN_SUMMARY" ] && [ -x "$VENV_PYTHON" ]; then
+  # Clean up what earlier sessions left behind when their background work was cut off
+  find "$LOG_DIR" \( -name "embed-*.py" -o -name "summary-*.md" \) -mmin +30 -delete 2>/dev/null
 
   # Write embed script to LOG_DIR (not /tmp/ — system cleanup could race)
   # Avoids 9.4s blocking (import: 4.9s + model load: 4.5s + encode: 0.01s)
-  EMBED_SCRIPT="$LOG_DIR/embed-${SESSION_ID}.py"
+  EMBED_SCRIPT="$LOG_DIR/embed-$$-${SESSION_ID}.py"
   cat > "$EMBED_SCRIPT" << 'MEMPYEOF'
 import sys, os, json, hashlib, sqlite3, warnings, socket as _sock, base64
 warnings.filterwarnings('ignore')
@@ -1066,11 +1083,13 @@ except Exception as e:
 MEMPYEOF
   # Launch in background: subshell runs Python then cleans up temp file + daemon
   (
-    "$VENV_PYTHON" "$EMBED_SCRIPT" "$SUMMARY_FILE" "$PROJECT_NAME" "$SETUP_CONTEXT" "$SESSION_ID"
-    rm -f "$EMBED_SCRIPT"
+    "$VENV_PYTHON" "$EMBED_SCRIPT" "$OWN_SUMMARY" "$PROJECT_NAME" "$SETUP_CONTEXT" "$SESSION_ID"
+    rm -f "$EMBED_SCRIPT" "$OWN_SUMMARY"
     # Daemon stays alive for concurrent sessions — relies on IDLE_TIMEOUT (2h)
   ) > /dev/null 2>&1 &
   disown 2>/dev/null
+else
+  rm -f "$OWN_SUMMARY"
 fi
 
 # ── LLM extraction (background, opt-in) ─────────────────────────────

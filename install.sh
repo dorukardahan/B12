@@ -3504,65 +3504,12 @@ inject_grok_mcp_config() {
     info "Created $CONFIG_TOML"
   fi
 
-  # Use line-based TOML injection (no external toml module dependency)
-  python3 - "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" << 'PYEOF'
-import sys, os
-
-config_path = sys.argv[1]
-venv_python = sys.argv[2]
-server_script = sys.argv[3]
-
-with open(config_path, 'r') as f:
-    lines = f.readlines()
-
-# Remove any existing [mcp_servers.B12] section (and its subkeys)
-filtered = []
-in_b12_section = False
-for line in lines:
-    stripped = line.strip()
-    if stripped.startswith('[') and not stripped.startswith('[['):
-        table_name = stripped.split(']')[0].lstrip('[').strip()
-        if table_name == 'mcp_servers.B12' or table_name.startswith('mcp_servers.B12.'):
-            in_b12_section = True
-            continue
-        else:
-            in_b12_section = False
-    if in_b12_section:
-        continue
-    filtered.append(line)
-
-content = ''.join(filtered).rstrip() + '\n'
-
-b12_block = f'''
-[mcp_servers.B12]
-command = "{venv_python}"
-args = ["{server_script}"]
-enabled = true
-startup_timeout_sec = 20
-tool_timeout_sec = 180
-
-[mcp_servers.B12.env]
-B12_DATA_DIR = "{os.path.expanduser('~/.B12')}"
-MCP_EMBEDDING_MODEL = "BAAI/bge-m3"
-MCP_MAX_RESPONSE_CHARS = "40000"
-'''
-
-content += b12_block
-
-with open(config_path, 'w') as f:
-    f.write(content)
-
-print("Added B12 MCP server to ~/.grok/config.toml")
-PYEOF
-
-  if [ $? -eq 0 ]; then
+  if "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" register "$CONFIG_TOML" "$VENV_PYTHON" "$SERVER_SCRIPT" "$HOME/.B12"; then
     info "B12 MCP server registered in $CONFIG_TOML"
   else
-    warn "Failed to update $CONFIG_TOML"
+    warn "The B12 MCP server could not be written to $CONFIG_TOML. Set it by hand, as config/grok-config-template.toml shows."
     return 1
   fi
-
-  return 0
 }
 
 # ─────────────────────────────────────────────
@@ -3579,71 +3526,28 @@ deploy_grok_plugin() {
 
   b12_is_link "$PLUGIN_DEST" && return 0
   rm -rf "$PLUGIN_DEST"
-  mkdir -p "$PLUGIN_DEST"
-  cp -R "$PLUGIN_SRC/." "$PLUGIN_DEST/"
+  if ! { mkdir -p "$PLUGIN_DEST" && cp -R "$PLUGIN_SRC/." "$PLUGIN_DEST/"; }; then
+    warn "The B12 Grok plugin could not be written to $PLUGIN_DEST"
+    return 1
+  fi
   info "B12 Grok plugin deployed to $PLUGIN_DEST"
   enable_grok_plugin
 }
 
 # Grok loads nothing from a plugin that [plugins].enabled does not name. `grok plugin enable`
 # knows only what `grok plugin install` installed, so the name is written here.
-# Exit codes of the script: 0 on, 3 switched off by the user, everything else: not done.
 enable_grok_plugin() {
   local CONFIG_TOML="$HOME/.grok/config.toml" result=0
   b12_is_link "$CONFIG_TOML" && return 0
-  "$VENV_PYTHON" - "$CONFIG_TOML" "${1:-}" << 'PYEOF' || result=$?
-import os, re, sys, tomllib
-
-path, only_look = sys.argv[1], sys.argv[2] == 'look'
-with open(path, encoding='utf-8', newline='') as f:
-    text = f.read()
-
-def names(key):
-    """The names under a key of [plugins]. An entry can also be an id: "user/a1b2c3d4/b12"."""
-    listed = config.get('plugins', {}).get(key, [])
-    return listed, any(str(each).rsplit('/', 1)[-1] == 'b12' for each in listed)
-
-try:
-    config = tomllib.loads(text)
-except tomllib.TOMLDecodeError as error:
-    sys.exit(f'{path}: {error}')
-enabled, is_on = names('enabled')
-if names('disabled')[1]:
-    sys.exit(3)
-if is_on or only_look:
-    sys.exit(0 if is_on else 1)
-
-lines = text.splitlines(keepends=True)
-table = next((n for n, line in enumerate(lines) if re.match(r'\s*\[\s*plugins\s*\]\s*(#.*)?$', line)), None)
-if table is None:
-    lines += ['' if not text or text.endswith('\n') else '\n', '\n' if text else '', '[plugins]\n', 'enabled = ["b12"]\n']
-else:
-    end = next((n for n in range(table + 1, len(lines)) if re.match(r'\s*\[', lines[n])), len(lines))
-    key = next((n for n in range(table + 1, end) if re.match(r'\s*enabled\s*=\s*\[', lines[n])), None)
-    if key is None:
-        lines[table] = lines[table].rstrip('\r\n') + '\n'
-        lines.insert(table + 1, 'enabled = ["b12"]\n')
-    else:
-        lines[key] = re.sub(r'=\s*\[', lambda m: m[0] + ('"b12", ' if enabled else '"b12"'), lines[key], count=1)
-new = ''.join(lines)
-
-config.setdefault('plugins', {})['enabled'] = ['b12', *enabled]
-try:
-    done = tomllib.loads(new) == config
-except tomllib.TOMLDecodeError:
-    done = False
-if not done:   # a form of the file that is not known here
-    sys.exit(1)
-fd = os.open(path + '.b12-new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
-    f.write(new)
-os.chmod(path + '.b12-new', os.stat(path).st_mode & 0o777)
-os.replace(path + '.b12-new', path)
-PYEOF
+  if [ ! -x "$VENV_PYTHON" ]; then
+    result=1
+  else
+    "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" switch-on "$CONFIG_TOML" "$HOME/.grok/plugins/b12" || result=$?
+  fi
   case $result in
     0) info "B12 Grok plugin is switched on in $CONFIG_TOML" ;;
-    3) warn "The B12 plugin is switched off in $CONFIG_TOML ([plugins] disabled), so Grok captures nothing. Remove it there, or press Space on b12 under /plugins in Grok." ;;
-    *) warn "The B12 plugin is not switched on in $CONFIG_TOML, so Grok captures nothing. Add \"b12\" to enabled under [plugins], or press Space on b12 under /plugins in Grok." ;;
+    3) warn "The B12 plugin is switched off in $CONFIG_TOML ([plugins] disabled), so Grok captures nothing. Remove it there, or switch it on in Grok: /plugins, Enter on User, Space on b12." ;;
+    *) warn "The B12 plugin is not switched on in $CONFIG_TOML, so Grok captures nothing. Add \"b12\" to enabled under [plugins], or switch it on in Grok: /plugins, Enter on User, Space on b12." ;;
   esac
   return $result
 }
@@ -3688,14 +3592,15 @@ verify_grok() {
   echo ""
   info "Grok CLI Verification:"
 
-  if [ -f "$CONFIG_TOML" ] && grep -q '^\[mcp_servers\.B12\]' "$CONFIG_TOML" 2>/dev/null; then
+  if [ -x "$VENV_PYTHON" ] && "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" registered "$CONFIG_TOML" 2>/dev/null; then
     info "  ✓ B12 MCP server configured in $CONFIG_TOML"
   else
     warn "  ✗ B12 MCP server NOT found in $CONFIG_TOML"
     errors=$((errors + 1))
   fi
 
-  if [ -f "$PLUGIN_DIR/hooks/hooks.json" ] && enable_grok_plugin look >/dev/null; then
+  if [ -f "$PLUGIN_DIR/hooks/hooks.json" ] && [ -x "$VENV_PYTHON" ] &&
+     "$VENV_PYTHON" "$SCRIPT_DIR/scripts/grok_config.py" is-on "$CONFIG_TOML" "$PLUGIN_DIR" 2>/dev/null; then
     info "  ✓ B12 plugin is installed at $PLUGIN_DIR and switched on"
   else
     warn "  ✗ B12 plugin at $PLUGIN_DIR is missing, or not switched on in $CONFIG_TOML ([plugins] enabled)"
@@ -4172,8 +4077,8 @@ if $INSTALL_GROK; then
   install_grok_skill
   inject_grok_agents
   echo ""
-  info "Grok CLI: 'grok inspect' shows the plugin b12 as enabled, the MCP server B12 and the skill b12-memory."
-  info "         Grok runs hooks only in a folder that you trust. It asks when you open one."
+  info "Grok CLI: 'grok inspect' has to show the plugin b12 as enabled, the MCP server B12 and the skill b12-memory."
+  info "         In a terminal, Grok runs hooks only in a folder that you trust. It asks when you open one."
 fi
 
 # MCP daemon (v11.22.0+) — explicit opt-in via --daemon / --daemon-uninstall

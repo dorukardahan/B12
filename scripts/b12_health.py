@@ -742,9 +742,7 @@ def _detect_b12_opencode(cfg: dict, _raw: str) -> bool:
 
 
 def _detect_b12_toml(_cfg: dict, raw: str) -> bool:
-    # Codex / Grok use TOML; no stdlib parser in 3.10 fallback path, so
-    # use the same string match install.sh uses.
-    return "[mcp_servers.B12]" in raw or 'mcp_servers."B12"' in raw
+    return _b12_toml_entry(raw) is not None
 
 
 def _b12_json_entry(cfg: dict) -> dict | None:
@@ -763,11 +761,11 @@ def _b12_toml_entry(raw: str) -> dict | None:
             cfg = tomllib.loads(raw)
             section = cfg.get("mcp_servers") or cfg.get("mcpServers") or {}
             entry = section.get("B12") if isinstance(section, dict) else None
-            if isinstance(entry, dict):
-                return entry
+            return entry if isinstance(entry, dict) else None
         except Exception:
             pass
-    if not _detect_b12_toml({}, raw):
+    # Python before 3.11 has no parser, and a damaged file cannot be parsed.
+    if "[mcp_servers.B12]" not in raw and '[mcp_servers."B12"]' not in raw:
         return None
     entry: dict = {}
     in_b12 = False
@@ -783,6 +781,8 @@ def _b12_toml_entry(raw: str) -> dict | None:
         value = value.strip()
         if key == "command":
             entry["command"] = value.strip('"')
+        elif key == "enabled":
+            entry["enabled"] = value != "false"
         elif key == "args":
             try:
                 entry["args"] = json.loads(value)
@@ -795,6 +795,8 @@ def _probe_registered_server_config(name: str, cfg: dict, raw: str) -> tuple[boo
     entry = _b12_toml_entry(raw) if name in ("codex", "grok") else _b12_json_entry(cfg)
     if not entry:
         return False, "B12 config entry missing"
+    if entry.get("enabled") is False:
+        return False, "the B12 server is switched off in the config (enabled = false)"
     command = entry.get("command")
     args = entry.get("args", [])
     if isinstance(args, str):
@@ -869,14 +871,17 @@ def _grok_plugin_loadable(grok_dir: Path, raw: str) -> tuple[bool, str]:
     launcher = _SCRIPT_DIR / "run_detached.py"
     if "run_detached.py" not in hooks_file.read_text(encoding="utf-8") or not launcher.is_file():
         return False, "B12 plugin is of another version than the hooks; run ./install.sh --grok"
-    if tomllib is None:   # cannot tell
+    try:
+        from grok_config import loads, plugin_state
+    except ImportError:   # Python before 3.11, which has no parser for the config, cannot tell
         return True, f"plugin installed: {hooks_file.parent.parent}"
     try:
-        plugins = tomllib.loads(raw).get("plugins", {})
-        on, off = ([str(name).rsplit("/", 1)[-1] for name in plugins.get(key, [])] for key in ("enabled", "disabled"))
-    except (tomllib.TOMLDecodeError, AttributeError, TypeError) as e:
+        state = plugin_state(loads(raw), grok_dir / "plugins" / "b12")
+    except (ValueError, AttributeError, TypeError) as e:
         return False, f"config.toml unreadable: {e}"
-    if "b12" in off or "b12" not in on:
+    if state == "off":
+        return False, "B12 plugin is switched off ([plugins] disabled), nothing is captured; remove it there, or press Space on b12 under /plugins in Grok"
+    if state == "missing":
         return False, "B12 plugin is not switched on ([plugins] enabled), nothing is captured; run ./install.sh --grok"
     return True, f"plugin installed: {hooks_file.parent.parent}"
 
@@ -995,7 +1000,7 @@ def check_mcp_hosts() -> CheckResult:
 
         try:
             if name in ("codex", "grok"):
-                raw = cfg_path.read_text(encoding="utf-8")
+                raw = cfg_path.read_text(encoding="utf-8-sig")   # with or without a byte order mark
                 cfg = {}
                 is_registered = detect(cfg, raw)
             else:

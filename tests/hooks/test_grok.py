@@ -6,6 +6,8 @@ subagents. And where Grok ran the hooks of Claude Code, each session replaced th
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -36,8 +38,14 @@ def said(text, kind="agent_message_chunk"):
     return line(kind, content={"type": "text", "text": text})
 
 
-def typed(text):
-    return said(text, "user_message_chunk")
+def typed(text, number=None, **mark):
+    row = said(text, "user_message_chunk")
+    row["params"]["update"]["_meta"] = {"modelId": "m", **({} if number is None else {"promptIndex": number}), **mark}
+    return row
+
+
+def at(seconds, *rows):
+    return [{**row, "timestamp": seconds} for row in rows]
 
 
 def tool(name, given, title=None):
@@ -65,17 +73,75 @@ def _texts(rows):
 def test_the_transcript_is_read_like_one_of_claude_code():
     assert _texts(SESSION) == [
         ("user", ["Write the queue file, please."]), ("assistant", ["I write the file first."]),
-        ("assistant", [("Write", {"file_path": "/w/shop/queue.py", "content": "QUEUE = 1\n"})]),
-        ("assistant", [("mcp__B12__memory_store", {"content": "The queue lives in SQLite."})]),
+        ("assistant", [("Write", {"file_path": "/w/shop/queue.py"})]), ("assistant", [("mcp__B12__memory_store", {})]),
         ("assistant", ["The tests are green. We decided to keep the queue in SQLite, because one machine needs no broker."]),
         ("user", [WOKEN["params"]["update"]["content"]["text"]]),
         ("assistant", ["Nothing new.\n\nNot done yet:\n- the logs still have to be rotated\n\nShall I do the logs next?"])]
     assert [sn.typed_text(e) for e in sn.entries(map(json.dumps, SESSION)) if sn.typed_text(e)] == ["Write the queue file, please."]
 
 
+def _spoken(rows):
+    return [text for _, texts in _texts(rows) for text in texts if isinstance(text, str)]
+
+
+def _back(number):
+    return line("rewind_marker", "_x.ai/session/update", target_prompt_index=number, created_at="2026-12-27T11:35:13+00:00")
+
+
+BACK = _back(1)
+APPLE, BANANA = [typed("Paint the apple.", 0), said("The apple is red."), DONE], [typed("Paint the banana.", 1), said("We decided to keep the banana bent."), DONE]
+
+
+@pytest.mark.parametrize("rows, left", [
+    ([*APPLE, *BANANA, BACK], ["Paint the apple.", "The apple is red."]),
+    ([*APPLE, *BANANA, BACK, typed("Paint the cherry.", 1), said("The cherry is dark."), DONE], ["Paint the apple.", "The apple is red.", "Paint the cherry.", "The cherry is dark."]),
+    ([*APPLE, *BANANA, typed("Go on.", 2), said("Done."), DONE, BACK], ["Paint the apple.", "The apple is red."]),
+    ([*APPLE, *BANANA, typed("Go on.", 2), said("Done."), DONE, BACK, typed("Paint the cherry.", 1), said("First."), said("hm", "agent_thought_chunk"), said("Then."), DONE, typed("Stop.", 2), said("Yes."), DONE, _back(2)],
+     ["Paint the apple.", "The apple is red.", "Paint the cherry.", "First.", "Then."]),
+    ([*APPLE, typed("Paint the banana.", 1), said("We decided to"), BACK], ["Paint the apple.", "The apple is red."]),
+    ([*APPLE, *BANANA, _back(9)], ["Paint the apple.", "The apple is red.", "Paint the banana.", "We decided to keep the banana bent."]),
+], ids=["the last turn", "and then another one", "two turns", "and again", "in the middle of a reply", "to a turn that is not there"])
+def test_what_was_taken_back_with_rewind_was_never_said(rows, left):
+    assert _spoken(rows) == left
+
+
+def test_after_a_rewind_the_note_of_the_compaction_before_is_replaced(home, daemon, hook_env):  # noqa: F811
+    """The conversation ends earlier then than the note says, but it is the same one."""
+    rows = [*at(1_798_300_000, *APPLE), *at(1_798_300_600, *BANANA)]
+    _end(hook_env, home, rows)
+    assert "banana" in _notes(home)["shop-handoff.md"]
+    _end(hook_env, home, [*rows, BACK])
+    assert all("banana" not in text for text in _notes(home).values()) and "The apple is red." in _notes(home)["shop-handoff.md"]
+
+
+@pytest.mark.parametrize("reply, left", [
+    ("The banana is bent. We decided to wait for the ship, because it brings the p", "The banana is bent."), ("We decided to wait", None),
+    ('She said "stop." And th', 'She said "stop."'), ("It is done.", "It is done."), ("x" + "." * 200_000 + "y", None)])
+def test_a_reply_that_was_stopped_ends_with_a_whole_sentence(reply, left):
+    stopped = line("turn_completed", "_x.ai/session/update", stop_reason="cancelled")
+    assert _spoken([typed("Paint the banana.", 0), said(reply), stopped]) == ["Paint the banana.", *([left] if left else [])]
+
+
+def test_what_grok_writes_in_the_name_of_the_user_is_not_typed():
+    """The monitor tool reports each line that a command prints as a prompt. "!" runs a command."""
+    shell = typed(" echo hi")
+    shell["params"]["update"]["content"]["_meta"] = {"bash_command": " echo hi"}
+    rows = [*APPLE, typed('<monitor-event task_id="1">\n[ticks] 1\n</monitor-event>', 1, syntheticPrompt=True, hideFromScrollback=True), said("I saw it."), DONE, shell, *BANANA]
+    assert _spoken(rows) == ["Paint the apple.", "The apple is red.", "I saw it.", "Paint the banana.", "We decided to keep the banana bent."]
+
+
+def test_a_tool_that_was_refused_changed_nothing():
+    rows = [typed("Write it.", 0), tool("write", {"file_path": "/w/a.py"}), line("tool_call_update", toolCallId="call_1", status="failed"), said("It was refused."), DONE]
+    assert [b for e in sn.entries(map(json.dumps, rows)) for b in sn.reply_blocks(e)] == [{"type": "text", "text": "It was refused."}]
+
+
 def test_two_prompts_stay_two_when_the_first_was_stopped():
     rows = [typed("Move the backup."), DONE, typed("Stop, do not move it."), said("Nothing was moved."), DONE]
     assert [sn.typed_text(e) for e in sn.entries(map(json.dumps, rows)) if sn.typed_text(e)] == ["Move the backup.", "Stop, do not move it."]
+
+
+def test_two_prompts_sent_into_a_turn_stay_two():
+    assert [t for t in _texts([typed("Paint the apple.", 0), typed("And the banana.", 1), said("Both are done.")]) if t[0] == "user"] == [("user", ["Paint the apple."]), ("user", ["And the banana."])]
 
 
 def test_each_part_of_a_prompt_counts_for_itself():
@@ -100,6 +166,13 @@ def test_lines_of_the_other_tools_pass_as_they_are():
     assert list(sn.entries(map(json.dumps, rows))) == rows
 
 
+def test_the_optional_extraction_with_a_model_reads_it_too(tmp_path):
+    import transcript_adapter
+    (tmp_path / "updates.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [HOOK, *APPLE]))
+    info, messages = transcript_adapter.parse(str(tmp_path / "updates.jsonl"))
+    assert [(m.role, m.content) for m in messages] == [("user", "Paint the apple."), ("assistant", "The apple is red.")]
+
+
 # ── The end of a session ────────────────────────────────────
 
 def _end(hook_env, folder, rows, session="g-1", **event):
@@ -108,9 +181,14 @@ def _end(hook_env, folder, rows, session="g-1", **event):
     event = {"session_id": session, "cwd": "/w/shop", "reason": "shutdown", "transcript_path": str(path), **event}
     r = subprocess.run(["bash", str(ROOT / "hooks" / "memory-session-end.sh")], input=json.dumps(event), env=hook_env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and r.stdout.strip() in ("", "{}"), r
-    end = time.time() + 20
-    while time.time() < end and list((Path(hook_env["HOME"]) / ".B12" / "memory-logs").glob("embed-*.py")):
+    _wait(hook_env)
+
+
+def _wait(hook_env):
+    logs, end = Path(hook_env["HOME"]) / ".B12" / "memory-logs", time.time() + 20
+    while time.time() < end and [*logs.glob("embed-*"), *logs.glob("summary-*")]:
         time.sleep(0.05)
+    assert time.time() < end, "the work in the background did not end, or left its files"
 
 
 def _notes(home, kind="*"):
@@ -135,6 +213,100 @@ def test_a_session_that_goes_on_is_noted_once(home, daemon, hook_env):  # noqa: 
     assert history.count("- **Session**: g-1") == 1 and "every night" in history
     _end(hook_env, home, SESSION, session="g-2")
     assert _notes(home)["shop-history.md"].count("- **Session**: ") == 2
+
+
+def _start(hook_env, folder, session, rows):
+    path = folder / f"{session}.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    hook = subprocess.Popen(["bash", str(ROOT / "hooks" / "memory-session-end.sh")], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=hook_env, text=True)
+    hook.stdin.write(json.dumps({"session_id": session, "cwd": "/w/shop", "reason": "shutdown", "transcript_path": str(path)}))
+    hook.stdin.close()
+    return hook
+
+
+FRUIT = ("apple", "banana", "cherry", "date", "elderberry")
+
+
+def _about(fruit, seconds):
+    return at(seconds, typed(f"Tell me about the {fruit}.", 0), said(f"We decided to paint the {fruit}, because it looked pale."), DONE)
+
+
+def test_sessions_that_end_together_do_not_mix(home, daemon, hook_env):  # noqa: F811
+    """After /new in Grok all sessions of the terminal end in the same moment. The last conversation is the one to go on with."""
+    hooks = [_start(hook_env, home, f"g-{fruit}", _about(fruit, 1_798_300_000 + 60 * n)) for n, fruit in reversed(list(enumerate(FRUIT)))]
+    assert [hook.wait(timeout=60) for hook in hooks] == [0] * len(FRUIT)
+    _wait(hook_env)
+    for fruit in FRUIT:
+        assert _sessions(home, f"paint the {fruit}") == {f"g-{fruit}"}
+        assert _notes(home)["shop-history.md"].count(f"Tell me about the {fruit}.") == 1
+    for name in ("shop-handoff.md", "shop-latest.md", "shop-exec.md", "global-latest.md", "global-exec.md"):
+        assert "elderberry" in _notes(home)[name] and "apple" not in _notes(home)[name], name
+
+
+def test_one_session_at_a_time_writes_the_shared_notes(home, daemon, hook_env):  # noqa: F811
+    """Else the history loses one, and the text of two can stand in one file."""
+    notes = home / ".B12" / "memory-summaries"
+    notes.mkdir(parents=True, exist_ok=True)
+    with open(notes / ".notes.lock", "w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        hook, end = _start(hook_env, home, "g-apple", _about("apple", 1_798_300_000)), time.time() + 20
+        while time.time() < end and not list((home / ".B12" / "memory-logs").glob("summary-*")):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        assert not list(notes.glob("*.md")) and hook.poll() is None
+    assert hook.wait(timeout=30) == 0 and "apple" in _notes(home)["shop-history.md"]
+
+
+def test_the_note_is_that_of_the_last_conversation_and_not_of_the_last_to_end(home, daemon, hook_env):  # noqa: F811
+    """A window that was left open since the morning is closed last."""
+    _end(hook_env, home, _about("banana", 1_798_300_600), session="g-2")
+    _end(hook_env, home, _about("apple", 1_798_300_000), session="g-1")
+    assert "banana" in _notes(home)["shop-handoff.md"] and "banana" in _notes(home)["global-latest.md"]
+    assert _sessions(home, "paint the apple") == {"g-1"} and "apple" in _notes(home)["shop-history.md"]
+    _end(hook_env, home, [*_about("apple", 1_798_300_000), *at(1_798_300_900, typed("And the pear?", 1), said("The pear is green."), DONE)], session="g-1")
+    assert "And the pear?" in _notes(home)["shop-handoff.md"]
+
+
+def test_a_clock_that_ran_ahead_does_not_keep_the_next_notes_out(home, daemon, hook_env):  # noqa: F811
+    _end(hook_env, home, _about("apple", 4_000_000_000), session="g-1")
+    time.sleep(1.1)
+    _end(hook_env, home, _about("banana", int(time.time())), session="g-2")
+    assert "banana" in _notes(home)["shop-handoff.md"]
+
+
+def test_a_note_that_cannot_be_written_does_not_keep_the_summary_from_the_store(home, daemon, hook_env):  # noqa: F811
+    """And a history that is cut in the middle of a letter is mended."""
+    _end(hook_env, home, _about("apple", 1_798_300_000), session="g-1")
+    history = home / ".B12" / "memory-summaries" / "shop-history.md"
+    history.write_bytes(history.read_bytes() + b"\xc4")
+    _end(hook_env, home, _about("banana", 1_798_300_600), session="g-2")
+    assert _sessions(home, "paint the banana") == {"g-2"} and "banana" in history.read_text()
+    history.unlink()
+    history.mkdir()
+    _end(hook_env, home, _about("cherry", 1_798_301_200), session="g-3")
+    assert _sessions(home, "paint the cherry") == {"g-3"} and "cherry" in _notes(home, "handoff")["shop-handoff.md"]
+
+
+def test_open_work_and_changed_files_of_grok(home, daemon, hook_env):  # noqa: F811
+    plan = line("plan", entries=[{"content": "Paint the fence", "status": "completed"}, {"content": "Oil the garden gate", "status": "pending"}, {"content": "Order new hinges", "status": "in_progress"}])
+    _end(hook_env, home, [typed("Paint the fence.", 0), line("plan", entries=[{"content": "An older plan", "status": "pending"}]), tool("write", {"file_path": "one.py"}),
+                          tool("search_replace", {"file_path": "/w/shop/one.py"}), plan, said("The fence is painted."), DONE])
+    handoff, summary = _notes(home)["shop-handoff.md"], _notes(home)["shop-latest.md"]
+    assert "Oil the garden gate" in handoff and "Order new hinges" in handoff and "Paint the fence\n" not in handoff and "older plan" not in handoff
+    assert "Modified 1 files" in summary and summary.count("one.py") == 1
+
+
+def test_sessions_without_an_id_stay_apart_in_the_history(home, hook_env):  # noqa: F811
+    for n, fruit in enumerate(FRUIT[:3]):
+        _end(hook_env, home, _about(fruit, 1_798_300_000 + 60 * n), session_id=None)
+    assert [_notes(home)["shop-history.md"].count(f"about the {fruit}.") for fruit in FRUIT[:3]] == [1, 1, 1]
+
+
+def test_work_without_a_word_is_noted(home, daemon, hook_env):  # noqa: F811
+    """A slash command alone is no request, but what was done after it counts."""
+    rows = [{"type": "user", "message": {"content": "<command-name>/deploy</command-name>"}}, {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "/w/shop/a.py"}}]}}]
+    _end(hook_env, home, rows)
+    assert "/w/shop/a.py" in _notes(home)["shop-latest.md"]
 
 
 EMPTY = {
@@ -215,6 +387,19 @@ def test_only_these_two_events_and_nothing_else_in_the_plugin():
     assert sorted(str(p.relative_to(PLUGIN)) for p in PLUGIN.rglob("*") if p.is_file() and p.name != ".DS_Store") == ["README.md", "hooks/hooks.json"]
 
 
+def test_what_goes_wrong_in_the_background_stands_in_the_error_log(tmp_path):
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "hook.sh").write_text("echo 'the disk is full' >&2\n")
+    for _ in range(2):
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "run_detached.py"), "hook.sh"], input="{}", text=True, timeout=30, check=True,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "B12_HOOK_DIR": str(hooks), "B12_DATA_DIR": str(tmp_path / "data")})
+    log, end = tmp_path / "data" / "memory-logs" / "memory-errors.log", time.time() + 20
+    while time.time() < end and (not log.exists() or log.read_text().count("\n") < 2):
+        time.sleep(0.05)
+    assert log.read_text() == "the disk is full\n" * 2
+
+
 def test_a_hook_that_is_not_there_does_no_harm(tmp_path):
     r = subprocess.run([sys.executable, str(ROOT / "scripts" / "run_detached.py"), "gone.sh"], input="{}", capture_output=True, text=True, timeout=20,
                        env={"HOME": str(tmp_path), "PATH": ""})
@@ -238,16 +423,21 @@ CONFIGS = {
     "windows line ends": ('[plugins]\r\nenabled = ["x"]\r\n', '[plugins]\r\nenabled = ["b12", "x"]\r\n'),
 }
 LEFT = {
-    "is on": ('[plugins]\nenabled = ["x", "b12"]\n', "is switched on"), "is on by its id": ('[plugins]\nenabled = ["user/a1b2/b12"]\n', "is switched on"),
-    "switched off": ('[plugins]\nenabled = ["x"]\ndisabled = ["b12"]\n', "is switched off"), "both": ('[plugins]\nenabled = ["b12"]\ndisabled = ["user/a1b2/b12"]\n', "is switched off"),
+    "is on": ('[plugins]\nenabled = ["x", "b12"]\n', "is switched on"), "is on by its id": ('[plugins]\nenabled = ["ID"]\n', "is switched on"),
+    "switched off": ('[plugins]\nenabled = ["x"]\ndisabled = ["b12"]\n', "is switched off"), "both": ('[plugins]\nenabled = ["b12"]\ndisabled = ["ID"]\n', "is switched off"),
     "on one line": ('plugins = { enabled = ["x"] }\n', "is not switched on"), "not toml": ('[plugins\nenabled = 1\n', "is not switched on"), "no list": ('[plugins]\nenabled = "all"\n', "is not switched on"),
 }
+
+
+def _id(tmp_path):
+    """What Grok writes when the plugin is switched on or off under /plugins."""
+    return f"user/{hashlib.sha256(os.path.realpath(tmp_path / '.grok' / 'plugins' / 'b12').encode()).hexdigest()[:8]}/b12"
 
 
 def _config(tmp_path, text):
     path = tmp_path / ".grok" / "config.toml"
     path.parent.mkdir()
-    path.write_bytes(text.encode())
+    path.write_bytes(text.replace('"ID"', f'"{_id(tmp_path)}"').encode())
     path.chmod(0o600)
     return path
 
@@ -265,13 +455,99 @@ def test_the_plugin_is_switched_on(before, after, tmp_path):
 @pytest.mark.parametrize("text, says", LEFT.values(), ids=LEFT)
 def test_a_config_that_needs_no_change_or_cannot_take_it_stays(text, says, tmp_path):
     path = _config(tmp_path, text)
+    before = path.read_bytes()
     out = _run(tmp_path, "enable_grok_plugin")
-    assert path.read_text() == text and says in out and ("WARN" in out) == (says != "is switched on") and "Traceback" not in out, out
+    assert path.read_bytes() == before and says in out and ("WARN" in out) == (says != "is switched on") and "Traceback" not in out, out
 
 
-def test_looking_changes_nothing(tmp_path):
+@pytest.mark.parametrize("text, on", [
+    ('[plugins]\nenabled = ["b12"]\n', True), ('\ufeff[plugins]\nenabled = ["b12"]\n', True), ('[plugins]\nenabled = ["ID"]\n', True),
+    ('[plugins]\nenabled = ["project/9f8e7d6c/b12"]\n', False), ('[plugins]\nenabled = ["b12"]\ndisabled = ["project/9f8e7d6c/b12"]\n', True),
+    ('[plugins]\nenabled = ["b12"]\ndisabled = ["ID"]\n', False), ("", False), ("[plugins\n", False), ("plugins = 3\n", False), ('[plugins]\nenabled = 3\n', False)])
+def test_the_installer_says_that_the_plugin_is_on_only_when_grok_loads_it(text, on, tmp_path):
+    """Also behind a link, which the installer reads but does not write. Another plugin can have the same name."""
+    path = _config(tmp_path, text)
+    real = tmp_path / "shared.toml"
+    path.rename(real)
+    path.symlink_to(real)
+    hooks = tmp_path / ".grok" / "plugins" / "b12" / "hooks" / "hooks.json"
+    hooks.parent.mkdir(parents=True)
+    hooks.write_text("{}")
+    before = real.read_bytes()
+    out = _run(tmp_path, "verify_grok")
+    assert ("and switched on" in out) is on and ("missing, or not switched on" in out) is not on and "links left alone: 0" in out, out
+    assert real.read_bytes() == before and path.is_symlink()
+
+
+MINE = '[mcp_servers.B12]   # mine\n# why\ncommand = "/old"\nargs = [\n  "a",\n]\nx = [\n  ["b"],\n]\n\n[mcp_servers.B12.env]\nB12_DATA_DIR = "/old"\n'
+SERVERS = {   # config -> what has to stand in it afterwards, word for word
+    "empty": ("", ""), "no last line end": ("[cli]\na = 1", "[cli]\na = 1\n\n[mcp"), "a comment alone": ("# mine", "# mine\n\n[mcp"),
+    "in the middle": (f'[cli]\na = 1\n\n{MINE}\n# of ui\n[ui]\nb = 2\n', '[cli]\na = 1\n\n[mcp_servers.B12]\n'), "and what stands below": (f"{MINE}\n# of ui\n[ui]\nb = 2\n", '= "40000"\n\n# of ui\n[ui]\nb = 2\n'),
+    "hooks below": (f'{MINE}\n[[hooks.PreToolUse]]\nmatcher = "Bash"\nhooks = [{{ type = "command", command = "/w/guard.sh" }}]\n', '[[hooks.PreToolUse]]\nmatcher = "Bash"\n'),
+    "right below": (f"{MINE}[[marketplace.sources]]\nurl = 'x'\n[cli]\na = 1\n", "[[marketplace.sources]]\nurl = 'x'\n[cli]\na = 1\n"),
+    "a name in quotes": ('[mcp_servers."B12"]\ncommand = "/old"\n[ui]\nb = 2\n', "[ui]\nb = 2\n"), "a name with blanks": ('[ mcp_servers . B12 ]\ncommand = "/old"\n[ui]\nb = 2\n', "[ui]\nb = 2\n"),
+    "other servers": (f'[mcp_servers.a]\ncommand = "a"\n{MINE}[mcp_servers.c]\ncommand = "c"\n', '[mcp_servers.c]\ncommand = "c"\n'), "a server with a longer name": ('[mcp_servers.B12x]\ncommand = "a"\n', '[mcp_servers.B12x]\ncommand = "a"\n'),
+    "a byte order mark": ("\ufeff[cli]\na = 1\n", "\ufeff[cli]\na = 1\n"), "windows line ends": ("[cli]\r\na = 1\r\n", '[cli]\r\na = 1\r\n\r\n[mcp_servers.B12]\r\n'),
+    "a header in a list": ("[ui]\nx = [\n['mcp_servers.B12'],\n]\n", "x = [\n['mcp_servers.B12'],\n]\n"),
+}
+UNKNOWN = {
+    "on one line": '[mcp_servers]\nB12 = { command = "/old" }\n', "with dots": '[mcp_servers]\nB12.command = "/old"\n', "all on one line": 'mcp_servers = { a = { command = "a" } }\n[ui]\nb = 2\n',
+    "a header in a text": '[ui]\nnote = """\n[mcp_servers.B12]\nhello\n"""\n', "not toml": "[cli\na = 1\n", "a key twice": "[cli]\na = 1\na = 2\n", "servers are a word": 'mcp_servers = "all"\n',
+}
+
+
+@pytest.mark.parametrize("text, stays", SERVERS.values(), ids=SERVERS)
+def test_only_the_server_of_b12_changes_in_the_config(text, stays, tmp_path):
+    """The installer once took everything out that stood between its own block and the next [table], such as [[hooks.PreToolUse]]."""
+    path = _config(tmp_path, text)
+    out = _run(tmp_path, "inject_grok_mcp_config")
+    new = path.read_bytes().decode()
+    before, after = (tomllib.loads(t.removeprefix("\ufeff")) for t in (text, new))
+    server = after["mcp_servers"].pop("B12")
+    before.setdefault("mcp_servers", {}).pop("B12", None)
+    assert after == before and stays in new and "registered" in out and "WARN" not in out, new
+    assert server["command"] == sys.executable and server["args"] == [f"{ROOT}/scripts/b12_mcp_server.py"] and server["env"]["B12_DATA_DIR"] == f"{tmp_path}/.B12"
+    assert path.stat().st_mode & 0o777 == 0o600 and [p.name for p in path.parent.iterdir()] == ["config.toml"]
+    file = path.stat().st_ino
+    _run(tmp_path, "inject_grok_mcp_config")
+    assert path.read_bytes().decode() == new and path.stat().st_ino == file   # not even written again
+
+
+@pytest.mark.parametrize("text", UNKNOWN.values(), ids=UNKNOWN)
+def test_a_config_in_another_form_stays_and_the_installer_says_so(text, tmp_path):
+    path = _config(tmp_path, text)
+    out = _run(tmp_path, "inject_grok_mcp_config || echo not done")
+    assert path.read_text() == text and "WARN The B12 MCP server could not be written" in out and "not done" in out and "Traceback" not in out, out
+    assert ("at line" in out) == (text.startswith("[cli"))   # what is wrong with a file that cannot be read
+
+
+def test_a_home_with_quotes_in_its_name(tmp_path):
+    home_ = tmp_path / 'a "b" \\c\'s'
+    home_.mkdir()
+    path = _config(home_, "")
+    _run(home_, "inject_grok_mcp_config")
+    assert tomllib.loads(path.read_text())["mcp_servers"]["B12"]["env"]["B12_DATA_DIR"] == f"{home_}/.B12"
+
+
+def test_a_link_is_written_through_when_the_user_asks_for_it(tmp_path):
     path = _config(tmp_path, '[plugins]\nenabled = ["x"]\n')
-    assert "off" in _run(tmp_path, "enable_grok_plugin look >/dev/null && echo on || echo off") and path.read_text() == '[plugins]\nenabled = ["x"]\n'
+    real = tmp_path / "shared.toml"
+    path.rename(real)
+    path.symlink_to(real)
+    for call in ("inject_grok_mcp_config", "enable_grok_plugin"):
+        _run(tmp_path, call, B12_FOLLOW_LINKS="1")
+    config = tomllib.loads(real.read_text())
+    assert path.is_symlink() and config["plugins"]["enabled"] == ["b12", "x"] and "B12" in config["mcp_servers"]
+
+
+def test_a_plugin_that_cannot_be_written_is_not_called_installed(tmp_path):
+    _config(tmp_path, "")
+    folder = tmp_path / ".grok" / "plugins"
+    folder.mkdir()
+    folder.chmod(0o500)
+    out = _run(tmp_path, "deploy_grok_plugin || echo not done", first=_function("enable_grok_plugin"))
+    folder.chmod(0o700)
+    assert "WARN The B12 Grok plugin could not be written" in out and "not done" in out and "deployed" not in out and "switched on" not in out, out
 
 
 def test_the_installer_replaces_the_old_plugin_and_switches_it_on(tmp_path):

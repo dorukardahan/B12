@@ -104,31 +104,81 @@ def _without_summaries(entries: list) -> list:
 _GROK_FILE_TOOLS = {'write': 'Write', 'search_replace': 'Edit', 'hashline_edit': 'Edit'}
 
 
-def _from_grok(update: dict) -> dict:
-    """The call of a tool in Grok's updates.jsonl in the form of Claude Code."""
-    marks = update.get('_meta')
-    marks = marks.get('x.ai/tool') if isinstance(marks, dict) else None
-    name = (marks.get('name') if isinstance(marks, dict) else None) or update.get('title')
-    given = update.get('rawInput') if isinstance(update.get('rawInput'), dict) else {}
-    if name == 'use_tool':   # a tool of an MCP server: "B12__memory_store"
-        name, given = f"mcp__{given.get('tool_name')}", given.get('tool_input')
-    return {'type': 'tool_use', 'name': _GROK_FILE_TOOLS.get(str(name), str(name)), 'input': given if isinstance(given, dict) else {}}
+class _FromGrok:
+    """The lines of Grok's updates.jsonl in the form of Claude Code.
+
+    A reply comes in pieces. Lines about hooks, usage or a tool that is done can stand between them, so a reply ends
+    where somebody else speaks, a tool is called or the turn is over. The entries come at the end of the file:
+    /rewind takes turns back that stand in it already.
+    """
+
+    def __init__(self):
+        self.entries, self.calls = [], {}
+        self.prompt, self.begins = None, {}   # the number of a prompt -> where its entries begin
+        self.side, self.pieces, self.stamp = '', [], None
+
+    def message(self, stopped=False):
+        """What was said since the last one."""
+        parts = self.pieces if self.side == 'user' else [''.join(self.pieces)]
+        if stopped and self.side == 'assistant':   # in the middle of a sentence, which says nothing then
+            ends = [word.end() for word in re.finditer(r'\S+', parts[0]) if re.search(r'[.!?…]\W*\Z', word[0][-9:])]
+            parts = [parts[0][:ends[-1] if ends else 0]]
+        if any(part.strip() for part in parts):
+            self.entries.append({'type': self.side, 'timestamp': self.stamp,
+                                 'message': {'content': [{'type': 'text', 'text': part} for part in parts]}})
+        self.side, self.pieces = '', []
+
+    def add(self, update, seconds):
+        kind, mark = update['sessionUpdate'], update.get('_meta') or {}
+        side = {'user_message_chunk': 'user', 'agent_message_chunk': 'assistant'}.get(kind, '')
+        prompt = mark.get('promptIndex') if side == 'user' else None
+        if (side and side != self.side or prompt not in (None, self.prompt)
+                or kind in ('agent_thought_chunk', 'tool_call', 'turn_completed', 'rewind_marker')):
+            self.message(stopped=update.get('stop_reason') == 'cancelled')
+        if side:
+            self.side = side
+            if prompt is not None:
+                self.prompt = prompt
+                self.begins.setdefault(prompt, len(self.entries))
+            said = update['content']
+            # Grok writes prompts of its own ("a command has printed something"), and commands typed behind a "!"
+            if not mark.get('syntheticPrompt') and 'bash_command' not in (said.get('_meta') or {}):
+                if not self.pieces:
+                    self.stamp = datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+                self.pieces.append(said.get('text') or '')
+        elif kind == 'tool_call':
+            self.tool(update, mark.get('x.ai/tool') or {})
+        elif kind == 'tool_call_update' and update.get('status') == 'failed' and update.get('toolCallId') in self.calls:
+            self.calls[update['toolCallId']].clear()   # refused, or it did not work
+        elif kind == 'plan':
+            self.entries.append({'type': 'plan', 'timestamp': self.stamp, 'plan': update['entries']})
+        elif kind == 'rewind_marker':
+            taken_back = [n for n in self.begins if n >= update['target_prompt_index']]
+            if taken_back:
+                del self.entries[min(self.begins.pop(n) for n in taken_back):]
+            self.prompt = None
+
+    def tool(self, update, mark):
+        name, given = mark.get('name') or update['title'], update.get('rawInput') or {}
+        if name == 'use_tool':   # a tool of an MCP server: "B12__memory_store"
+            name, given = f"mcp__{given['tool_name']}", given.get('tool_input') or {}
+        path = given.get('file_path')
+        blocks = [{'type': 'tool_use', 'name': _GROK_FILE_TOOLS.get(name, name), 'input': {'file_path': path} if path else {}}]
+        self.calls[update.get('toolCallId')] = blocks
+        self.entries.append({'type': 'assistant', 'message': {'content': blocks}})
+
+    def result(self):
+        self.message()
+        plan = next((e for e in reversed(self.entries) if e['type'] == 'plan'), None)
+        for n, task in enumerate(plan['plan'] if plan else []):
+            yield {'type': 'user', 'timestamp': plan['timestamp'], 'toolUseResult': {'task': {
+                'id': str(n), 'subject': task.get('content'), 'status': task.get('status')}}}
+        yield from (e for e in self.entries if e['type'] != 'plan')
 
 
 def entries(lines):
-    """The entries of a transcript, those of Grok in the form of Claude Code. A damaged line costs only itself.
-
-    Grok (updates.jsonl) writes a reply in pieces. Lines about hooks, usage or a tool that is done can stand
-    between them, so a reply ends where somebody else speaks, a tool is called or the turn is over.
-    """
-    side, pieces, stamp = '', [], None
-
-    def message():
-        parts = pieces[:] if side == 'user' else [''.join(pieces)]
-        pieces.clear()
-        if any(part.strip() for part in parts):
-            yield {'type': side, 'timestamp': stamp, 'message': {'content': [{'type': 'text', 'text': part} for part in parts]}}
-
+    """The entries of a transcript, those of Grok in the form of Claude Code. A damaged line costs only itself."""
+    grok = _FromGrok()
     for line in lines:
         try:
             entry = json.loads(line)
@@ -137,25 +187,14 @@ def entries(lines):
         if not isinstance(entry, dict):
             continue
         update = entry['params'].get('update') if isinstance(entry.get('params'), dict) else None
-        kind = update.get('sessionUpdate') if isinstance(update, dict) else None
-        if not kind:
+        if not isinstance(update, dict) or 'sessionUpdate' not in update:
             yield entry
             continue
-        speaker = {'user_message_chunk': 'user', 'agent_message_chunk': 'assistant'}.get(kind, '')
-        if speaker != side and (speaker or kind in ('agent_thought_chunk', 'tool_call', 'turn_completed')):
-            yield from message()
-            side = speaker
-        if speaker and not pieces:
-            try:
-                stamp = datetime.fromtimestamp(entry.get('timestamp'), timezone.utc).isoformat()
-            except (TypeError, ValueError, OverflowError, OSError):
-                stamp = None
-        if speaker:
-            text = update['content'].get('text') if isinstance(update.get('content'), dict) else None
-            pieces.append(text if isinstance(text, str) else '')
-        elif kind == 'tool_call':
-            yield {'type': 'assistant', 'message': {'content': [_from_grok(update)]}}
-    yield from message()
+        try:
+            grok.add(update, entry.get('timestamp'))
+        except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError):
+            continue
+    yield from grok.result()
 
 
 def read_transcript(path: str, window: int = 3000):

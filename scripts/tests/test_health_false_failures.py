@@ -129,11 +129,13 @@ def test_the_opencode_plugin_is_loadable_when_the_file_opencode_picks_is_there(p
 
 @pytest.mark.parametrize("config, hooks, says", [
     ('[plugins]\nenabled = ["b12"]\n', "run_detached.py", ""),
-    ('[plugins]\nenabled = ["user/a1b2/b12"]\n', "run_detached.py", ""),
+    ('\ufeff[plugins]\nenabled = ["b12"]\n', "run_detached.py", ""),
+    ('[plugins]\nenabled = ["project/a1b2c3d4/b12"]\n', "run_detached.py", "not switched on"),
     ('[plugins]\nenabled = ["x"]\n', "run_detached.py", "not switched on"),
     ("", "run_detached.py", "not switched on"),
-    ('[plugins]\nenabled = ["b12"]\ndisabled = ["b12"]\n', "run_detached.py", "not switched on"),
+    ('[plugins]\nenabled = ["b12"]\ndisabled = ["b12"]\n', "run_detached.py", "switched off"),
     ('[plugins]\nenabled = "all"\n', "run_detached.py", "not switched on"),
+    ('[plugins]\nenabled = 3\n', "run_detached.py", "unreadable"),
     ('[plugins]\nenabled = ["b12"]\n', "b12-session-end.py", "another version"),
     ('[plugins]\nenabled = ["b12"]\n', None, "plugin missing"),
 ])
@@ -152,3 +154,21 @@ def test_grok_captures_only_with_a_plugin_that_is_switched_on(config, hooks, say
     (grok / "config.toml").write_text(f'{config}[mcp_servers.B12]\ncommand = "{sys.executable}"\nargs = ["{scripts}/b12_mcp_server.py"]\n')
     row = next(line for line in H.check_mcp_hosts().detail.splitlines() if line.startswith("grok"))
     assert row.split()[1:3] == ["yes", "no" if says else "yes"] and says in row, row
+
+
+@pytest.mark.parametrize("server, registered, says", [
+    ('[mcp_servers]\nB12 = {{ command = "{python}", args = ["{script}"] }}\n', "yes", ""),
+    ('\ufeff[mcp_servers]\nB12 = {{ command = "{python}", args = ["{script}"] }}\n', "yes", ""),
+    ('[mcp_servers.B12]\ncommand = "{python}"\nargs = ["{script}"]\nenabled = false\n', "yes", "switched off"),
+    ('[ui]\nnote = """\n[mcp_servers.B12]\n"""\n', "no", ""),
+])
+def test_the_server_is_judged_as_the_host_reads_it(server, registered, says, home, monkeypatch):
+    pytest.importorskip("tomllib")
+    scripts = home / ".B12" / "hooks" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "b12_mcp_server.py").write_text("")
+    monkeypatch.setattr(H, "_SCRIPT_DIR", scripts)
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text(server.format(python=sys.executable, script=scripts / "b12_mcp_server.py"))
+    row = next(line for line in H.check_mcp_hosts().detail.splitlines() if line.startswith("codex"))
+    assert row.split()[1] == registered and says in row and (row.split()[2] == "yes") == (registered == "yes" and not says), row

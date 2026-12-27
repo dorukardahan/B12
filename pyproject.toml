@@ -90,6 +90,7 @@ py-modules = [
     "export_import",
     "file_pagerank",
     "graph_enrich",
+    "grok_config",
     "hook_adapter",
     "memory_refine",
     "migrate_ebbinghaus",

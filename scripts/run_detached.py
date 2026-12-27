@@ -2,11 +2,21 @@
 """run_detached.py HOOK: starts a hook of B12 in a process session of its own and returns at once.
 
 For hosts that stop a hook early. Grok gives the hooks of a plugin 1.5 seconds at the end of a session;
-what runs in a session of its own goes on when Grok has quit.
+what runs in a session of its own goes on when Grok has quit. Nobody sees its errors then, so they go to
+memory-logs/memory-errors.log.
 """
 import os
 import subprocess
 import sys
+
+
+def error_log():
+    folder = os.path.join(os.environ.get('B12_DATA_DIR') or os.path.expanduser('~/.B12'), 'memory-logs')
+    try:
+        os.makedirs(folder, exist_ok=True)
+        return open(os.path.join(folder, 'memory-errors.log'), 'ab')
+    except OSError:
+        return subprocess.DEVNULL
 
 
 def main() -> int:
@@ -14,7 +24,7 @@ def main() -> int:
     event = sys.stdin.buffer.read()
     try:
         child = subprocess.Popen(['bash', hook], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                                 stderr=error_log(), start_new_session=True)
         child.stdin.write(event)
         child.stdin.close()
     except OSError as error:   # the hook ended without reading, or there is no bash

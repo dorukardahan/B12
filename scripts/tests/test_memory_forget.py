@@ -306,11 +306,11 @@ def test_every_kind_of_file_that_is_named_after_a_session_is_known():
     root = Path(server.__file__).resolve().parents[1]
     sources = [*(root / "hooks").glob("*.sh"), *(root / "scripts").glob("*.py"), *(root / "plugins" / "opencode" / "src").rglob("*.ts")]
     names = {name for path in sources for name in re.findall(
-        r"""([.\w-]+-)[$]?\{(?:SESSION_ID(?:12)?(?::0:12)?|SID|sid|sessionId|_sid12\(session_id\))\}([.\w]*)""", path.read_text(encoding="utf-8"))}
+        r"""([.\w-]+-(?:[$][$]-)?)[$]?\{(?:SESSION_ID(?:12)?(?::0:12)?|SID|sid|sessionId|_sid12\(session_id\))\}([.\w]*)""", path.read_text(encoding="utf-8"))}
     assert len(names) > 12
     for before, after in names:
         for session in (SESSION, "ses_1.b:c-2", f"my-{SESSION}"):
-            match = server._FILE_OF_A_SESSION.fullmatch(f"{before}{session}{after}")
+            match = server._FILE_OF_A_SESSION.fullmatch(f"{before.replace('$$', '4711')}{session}{after}")   # $$: the number of a process
             assert match and match[1] == session, before
 
 
