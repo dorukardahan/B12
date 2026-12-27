@@ -138,11 +138,12 @@ def test_the_same_text_comes_back_when_it_had_left_the_search(home, folder, stor
 
 def test_a_damaged_file_does_not_stop_the_others(home, folder, store):  # noqa: F811
     bad = _buffer(folder, BLUE, session="damaged-file", days=2)
-    bad.write_text('{"content": 5}\n{"content": "We keep it.", "at": "soon"}\n["x"]\n' + json.dumps({"content": "We keep the lamp \ud83d."}) + "\n")
+    odd = [{"at": "soon"}, {"at": float("inf")}, {"at": 1e18}, {"session_id": 5, "project": ["x"], "category": {"a": 1}}]
+    bad.write_text('{"content": 5}\n["x"]\n{"content": "We keep\n' + json.dumps({"content": "We keep the lamp \ud83d."}) + "\n" + "".join(json.dumps({"content": f"We keep lamp {n}.", **more}) + "\n" for n, more in enumerate(odd)))
     os.utime(bad, (time.time() - 2 * 86400,) * 2)
     _buffer(folder, RED, session="another-file", days=2)
     capture_buffer.store_old(str(folder))
-    assert sorted(r[0] for r in _rows(home)) == ["We decided to paint the fence red, because the blue paint is gone.", "We keep the lamp ?."] and not list(folder.glob(".buffer-*.jsonl"))
+    assert sorted(r[0] for r in _rows(home)) == ["We decided to paint the fence red, because the blue paint is gone.", *(f"We keep lamp {n}." for n in range(4)), "We keep the lamp ?."] and not list(folder.glob(".buffer-*.jsonl"))
 
 
 def test_new_memories_get_their_vectors(home, folder, monkeypatch):  # noqa: F811
@@ -216,3 +217,11 @@ def test_a_goal_reaches_the_store(home, daemon, folder, hooks_dir, hook_env):  #
     _run(hooks_dir, hook_env, "memory-session-end.sh", reason="clear")
     assert _until(lambda: len(_rows(home)) == 2)
     assert [r[0] for r in _rows(home)] == ["[goal-start] open the door before May", "[goal-end] Goal cleared via /goal clear: open the door before May\nand close it in June"]
+
+
+def test_the_file_of_a_team_stays_json(home, hooks_dir, hook_env):
+    """The start hook reads it with jq. A quote behind a password lost its backslash."""
+    task = 'Use password="hunter2x" for the door, then paint it.'
+    _run(hooks_dir, hook_env, "memory-team-create.sh", tool_name="TeamCreate", tool_input={"team_id": "t1", "members": [{"name": "painter", "task": task}]})
+    text = json.dumps(json.loads((home / ".B12/state/team-t1.json").read_text()))
+    assert "painter" in text and "then paint it" in text and "hunter2x" not in text

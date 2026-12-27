@@ -17,6 +17,8 @@ import time
 import tomllib
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -436,7 +438,7 @@ def test_the_last_decisions_of_a_session_are_stored(tmp_path, monkeypatch):
     with sqlite3.connect(db) as conn:
         conn.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, metadata TEXT, tags TEXT, content_hash TEXT UNIQUE, memory_type TEXT, created_at REAL,"
                      " updated_at REAL, created_at_iso TEXT, updated_at_iso TEXT, strength REAL, deleted_at REAL, valid_until TEXT)")
-        conn.execute("INSERT INTO memories (content, memory_type) VALUES (?, 'decision')", (f"[decision] {plans[7]}",))   # from the hook before a compaction
+        conn.execute("INSERT INTO memories (content, tags, memory_type) VALUES (?, 'proj:demo,checkpoint,decision', 'decision')", (f"[decision] {plans[7]}",))   # from the hook before a compaction
     monkeypatch.setenv("B12_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(cse, "get_db_path", lambda: str(db))
     monkeypatch.setattr(cse, "get_embedding", lambda text: None)
@@ -445,3 +447,16 @@ def test_the_last_decisions_of_a_session_are_stored(tmp_path, monkeypatch):
     summary, *stored = [row[0] for row in sqlite3.connect(db).execute("SELECT content FROM memories ORDER BY memory_type = 'session_summary' DESC, id")]
     numbers = [line.split("plan ")[1].split()[0] for line in summary.split("\n") if line.startswith("- We decided")]
     assert numbers == ["4", "5", "6", "8", "7"] and stored == [f"[decision] {plans[7]}", plans[5], plans[6]]
+
+
+@pytest.mark.parametrize("tags, known", [
+    ("proj:demo,checkpoint", True), ("proj:other,checkpoint", False),   # hooks do not write the branch
+    ("proj:demo,git:main,repo:someone/demo", True), ("proj:copy,repo:someone/demo,git:main", True),
+    ("proj:demo,git:main2,repo:someone/demo", False), ("proj:demo,git:main,repo:someone/demo2", False),
+])
+def test_a_decision_of_another_repository_or_branch_is_not_the_same(tags, known, tmp_path):
+    """memory_search with the tag of the second repository did not find it."""
+    with sqlite3.connect(tmp_path / "db") as db:
+        db.execute("CREATE TABLE memories (content TEXT, tags TEXT, deleted_at REAL, valid_until TEXT)")
+        db.execute("INSERT INTO memories (content, tags) VALUES ('[decision] We keep the old gate.', ?)", (tags,))
+    assert cse._is_known(str(tmp_path / "db"), "We keep the old gate.", "demo", "git:main,repo:someone/demo") is known

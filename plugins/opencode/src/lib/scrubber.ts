@@ -36,30 +36,37 @@ const IS = String.raw`[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80
 // The same for the two older rules, without a YAML alias.
 const IS_LONG = String.raw`[\s\x60*'\"]{0,40}`;
 const ALIAS = String.raw`[ \t]{1,9}\*[a-zıİ_][a-z0-9ıİ_]{0,60}${STOP}`;
-// get_token(1), os.environ["KEY_1"], Map<string,int>: a name and a pair of brackets, with nothing glued to its end.
-const ARGUMENT = String.raw`(?:\"[^\"\n]{0,80}\"|'[^'\n]{0,80}'|[^\s()'\"]|(?<=[,=+|:*/?&%<>\-])\s{1,30}|\s(?=[=+|*/?&%<>:\-]))`;
-const BRACKETS = String.raw`(?:\((?:${ARGUMENT}|\(${ARGUMENT}{0,80}\)){0,200}\)|\[(?:${ARGUMENT}|\(${ARGUMENT}{0,80}\)){0,200}\]|<(?:[a-z0-9ıİ_.,|?\[\] ]|<[a-z0-9ıİ_.,|?\[\] ]{0,60}>){0,60}>)`;
+// get_token(1), os.environ["KEY_1"], Map<string,int>: a name and a pair of brackets, with nothing glued to its end. Each
+// character can be read in one way only, or a line that does not fit in the end would take minutes: brackets come in pairs,
+// and of the two forms for a blank never both match.
+const ARGUMENT =
+  String.raw`(?:\"[^\"\n]{0,80}\"|'[^'\n]{0,80}'|[^\s()\[\]'\"]` +
+  String.raw`|(?<=[,=+|:*/?&%<>\-])\s{1,30}(?!\s)|(?<![,=+|:*/?&%<>\-\s])\s(?=[=+|*/?&%<>:\-]))`;
+const ARGUMENTS = String.raw`(?:${ARGUMENT}|\(${ARGUMENT}{0,80}\)|\[${ARGUMENT}{0,80}\]){0,200}`;
+const BRACKETS = String.raw`(?:\(${ARGUMENTS}\)|\[${ARGUMENTS}\]|<(?:[a-z0-9ıİ_.,|?\[\] ]|<[a-z0-9ıİ_.,|?\[\] ]{0,60}>){0,60}>)`;
 const NAME = String.raw`[a-zıİ_]{1,40}(?:[0-9]{1,3}[a-zıİ_]{1,40}){0,2}[0-9]{0,3}`;
 const CALL = String.raw`${NAME}(?:\.${NAME}){0,5}${BRACKETS}(?:\.${NAME}|${BRACKETS}){0,5}${STOP}`;
 // self.get_token(x), hash_password(x): the longer rules skip a call only when its name has more than one part.
 const PARTS = String.raw`_{0,2}[a-zıİ]{2,30}[0-9]{0,3}(?:[._]{1,2}[a-zıİ]{1,30}(?:[0-9]{1,3}[a-zıİ]{1,30})?[0-9]{0,3}){1,6}`;
 const LONG_CALL = String.raw`${PARTS}(?:${BRACKETS}(?:\.${NAME}|${BRACKETS}){0,5}${STOP}|[(\[]\s{0,3}(?:[\r\n]|$))`;
 // <your password>, ${NAME}, {{ name }}, {name}, f"{name}", $(command), %(name)s, and what was hidden already.
-const IN_BRACES = String.raw`(?:\"[^\"\n]{0,80}\"|'[^'\n]{0,80}'|[^\s{}'\"]|(?<=[,=+|:?{])\s{1,30}|\s(?=[|=+?:}]))`;
+const IN_BRACES = String.raw`(?:\"[^\"\n]{0,80}\"|'[^'\n]{0,80}'|[^\s{}'\"]|(?<=[,=+|:?{])\s{1,30}(?!\s)|(?<![,=+|:?{\s])\s(?=[|=+?:}]))`;
 const PLACEHOLDER =
   String.raw`\[REDACTED:|r?fr?['\"][^\n'\"]{0,80}\{[a-zıİ_]|<[^<>\n\x60'\"]{1,80}>${STOP}|</[a-zıİ]|\$\(\s?[a-z0-9ıİ_./\-]{1,60}[\s)]|\$\{{1,2}\s?[a-zıİ_]|%\([a-zıİ_][a-z0-9ıİ_]{0,60}\)s` +
   String.raw`|[$#%@]?\{(?:${IN_BRACES}|\{${IN_BRACES}{0,60}\}){0,60}\}${STOP}`;
 const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[t_ ][0-9]{2}:?[0-9]{2}(?::?[0-9]{2})?(?:\.[0-9]{1,9})?(?:z|[+\-][0-9]{2}:?[0-9]{2})?)?${STOP}|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:z|am|pm)?${STOP}`;
-const UNIT = String.raw`(?:[kmgbtxshd%]|[kmg]i?b|ms|sec|min|px)?`;
+const UNIT = String.raw`(?:[kmgbtxshd%$€£₺]|[kmg]i?b|ms|sec|min|px)?`;
+// 128k, 12/12, $2.50/1M, 15$/MTok, 230ms(p50)
 const COUNT =
-  String.raw`[~+\-]?[0-9][0-9.,_]{0,20}${UNIT}(?:[/:\-][0-9][0-9.,_]{0,20}${UNIT}){0,3}${STOP}` +
+  String.raw`[~+\-]?[$€£₺]?[0-9][0-9.,_]{0,20}${UNIT}(?:[/:+\-][$€£₺]?[0-9][0-9.,_]{0,20}${UNIT}){0,3}(?:/[a-zıİ]{1,6}[0-9]{0,3}|\([a-z0-9ıİ]{1,6}\))?${STOP}` +
   String.raw`|v?[0-9]{1,4}(?:\.[0-9x]{1,4}){1,3}(?:[.+\-]?[a-zıİ]{1,6}[.\-]?[0-9]{0,3})?${STOP}`;
 const HOST = String.raw`(?:[a-zıİ]{1,25}[0-9]{0,3}(?:-[a-z0-9ıİ]{1,15}){0,4}\.){1,5}(?:com|org|net|io|dev|ai|app|co|cloud|edu|gov|local|internal|test|example|tr|de|uk)`;
 const ADDRESS = String.raw`[a-zıİ][a-z0-9ıİ+.\-]{1,20}://|(?:[a-z0-9ıİ._+\-]{1,64}@)?${HOST}(?::[0-9]{1,5})?(?:/[^\s\x60'\"]{0,200})?${STOP}|localhost[:/]`;
-const FOLDERS = String.raw`\.?[a-zıİ]{1,30}[0-9]{0,4}(?:[._\-/]{1,2}[a-zıİ]{1,30}[0-9]{0,4}|[._\-/][0-9]{1,4}){0,12}`;
+const FOLDERS = String.raw`\.?[a-zıİ]{1,30}[0-9]{0,5}(?:[._\-/]{1,2}[a-zıİ]{1,30}[0-9]{0,5}|[._\-/][0-9]{1,5}){0,12}`;
 const PATH =
   String.raw`[a-zıİ]:[\\/]|/(?:etc|home|users|usr|var|run|tmp|opt|srv|mnt|app|data|dev|private|library|volumes|root|workspace|keys|secrets|config|api)/` +
   String.raw`|(?:~|\.{1,2})/${FOLDERS}/?(?::[0-9]{1,6})?${STOP}` +
+  String.raw`|id_(?:rsa|dsa|ecdsa|ed25519)(?:_[a-z0-9ıİ_]{1,30})?${STOP}` +
   String.raw`|/?${FOLDERS}\.(?:json|ya?ml|toml|ini|conf|cfg|env|pem|key|crt|pub|p12|txt|md|csv|log|html?|py|sh|js|ts|tsx|go|rs|rb|java)(?::[0-9]{1,6})?${STOP}`;
 const ELSEWHERE = String.raw`(?:process|import\.meta)\.env\b|os\.environ\b`;
 // some-word-2, src/auth/v2, settings.key_1: words with a short number. As short as this no key can be told from them.
@@ -83,7 +90,8 @@ const A_PASSWORD =
   String.raw`(?=(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET}))` +
   String.raw`(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
 // In a sentence no colon tells where the password begins, so it has to look like one: with a symbol (Kedi2024!x), with
-// digits between letters (a7bc9d), as a word and a longer number (kedi2024), or as letters and digits at the end.
+// digits between letters (a7bc9d), as a word and a longer number (kedi2024), as eight or more letters and digits, as three
+// groups of six (what a password manager suggests), or as letters and digits at the end.
 const LETTER = String.raw`[a-zçğıİöşü]`;
 const TERM =
   String.raw`(?:1password|[0-9]{1,4}[a-zçğıİöşü]{4,20}|(?:sha|aes|rsa|md|base|utf|rfc|iso|hmac|pbkdf|argon|blake|hs|rs|es|ps|x|ed|curve|secp|p|cp|windows|office|oauth|web|html|css|http|ipv` +
@@ -93,10 +101,15 @@ const LIKE_A_PASSWORD =
   String.raw`(?!${PLACEHOLDER}|${TERM}|${ADDRESS}|${PATH}|/|\$[a-zıİ_][a-z0-9ıİ_]{0,60}${STOP}|%[0-9]|[a-zıİ]{1,10}#[0-9]{1,6}${STOP})` +
   String.raw`(?=${SENTENCE_CHAR}{0,60}?${LETTER})(?=${SENTENCE_CHAR}{0,60}?[0-9])` +
   String.raw`(?=${SENTENCE_CHAR}{0,60}?(?:[!@#$%^&+~]|[*?](?=[a-z0-9ıİ])|[a-zıİ][0-9]{1,20}[a-zıİ]{1,20}[0-9])|${LETTER}{2,30}[0-9]{3}` +
-  String.raw`|(?:${LETTER}|[0-9]){6,60}(?:[\x60\"]|'(?!${LETTER})|[.,;!?)*]{0,3}(?:[\r\n]|$)|[.,;]\s))` +
+  String.raw`|(?:${LETTER}|[0-9]){8,60}${STOP}|(?:${LETTER}|[0-9]){6}(?:-(?:${LETTER}|[0-9]){6}){2}${STOP}|(?:${LETTER}|[0-9]){6,60}(?:[\x60\"]|'(?!${LETTER})|[.,;!?)*]{0,3}(?:[\r\n]|$)|[.,;]\s))` +
   String.raw`(${SENTENCE_CHAR}{6,})`;
-// A word of a seed phrase, unless it is one that only a sentence has.
-const WORD = String.raw`(?!(?:the|and|are|for|with|not|has|but|from|your|which)(?![a-zıİ]))[a-zıİ]{3,8}(?![a-z0-9ıİ]|['\"]\s{0,2}:)`;
+// A word of a seed phrase, unless it is one that only a sentence has: none of these is in the word list of the wallets.
+const WORD =
+  String.raw`(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|were|been|its|his|her|their|them|these|those|than|after|could|should|would` +
+  String.raw`|some|most|many|each|every|everyone|without|within|through|unless|while|who|why|how|does|did|out|down|take|taken|made|makes|store|stored|paste` +
+  String.raw`|nobody|user|users|uses|using|words|wallet|names)(?![a-zıİ]))[a-zıİ]{3,8}(?![a-z0-9ıİ]|['\"]\s{0,2}:)`;
+// What stands before a word in a list: "1. ", "- "
+const POINT = String.raw`(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?`;
 
 // Order matters (most specific first), mirroring b12_pii_scrubber._PATTERNS. All
 // regexes are global (`g`) so every occurrence is redacted; `i` mirrors the Python
@@ -175,8 +188,8 @@ const PATTERNS: SecretPattern[] = [
     // curl -u name:password
     label: "curl_user",
     re: new RegExp(
-      String.raw`(\b[Cc]url\b(?:(?![Cc]url|&&|\|\s)(?:[^\n\\]|\\\n?)){0,400}?\s(?:-[A-Za-z]{0,5}u|--user)[\s=]{0,3}['\"]?[^\s:'\"]{1,80}:)` +
-        String.raw`(?!\$[A-Za-z_({]|<[^<>\n]{1,80}>|\[REDACTED:)(${CHAR}+)`,
+      String.raw`(\b[Cc]url\b(?:(?![Cc]url|(?:&&|[|;])\s)(?:[^\n\\]|\\\n?)){0,400}?\s(?:-[A-Za-z]{0,5}u|--user)[\s=]{0,3}\\{0,3}['\"]?(?![0-9]{1,6}:[0-9]{1,6}${STOP})[^\s:'\"\\]{0,80}:)` +
+        String.raw`(?!\$[A-Za-z_({]|<[^<>\n]{1,80}>|\[REDACTED:)(${KEY_CHAR}+)`,
       "g",
     ),
   },
@@ -203,9 +216,9 @@ const PATTERNS: SecretPattern[] = [
     // A seed phrase: 12 to 24 words, also numbered or in a list.
     label: "seed_phrase",
     re: new RegExp(
-      String.raw`((?:(?:seed|recovery)[_\- ]?phrase|mnemonic(?:[_\- ]?phrase)?|kurtarma[_\- ]kel[iıİ]meler[iıİ][a-zıİ]{0,4}|g[iıİ]zl[iıİ][_\- ]kel[iıİ]meler[a-zıİ]{0,5})` +
-        String.raw`(?:[ \t]?\([^()\n]{1,20}\))?[\x60*'\"]{0,9}\s{0,9}(?:[=:]|is[\s:])[\s\x60*'\"\[]{0,20})` +
-        String.raw`((?:[0-9]{1,2}[.):]?\s{0,3})?${WORD}(?:(?:[\s,;]{1,6}|${QUOTE},\s{0,6}${QUOTE})(?:[0-9]{1,2}[.):]?\s{0,3})?${WORD}){11,23})`,
+      String.raw`((?:(?:seed|recovery|secret)[_\- ]?(?:phrase|words)|mnemonic(?:[_\- ]?phrase)?|kurtarma[_\- ](?:kel[iıİ]meler[iıİ]|[iıİ]fades[iıİ])[a-zıİ]{0,4}|g[iıİ]zl[iıİ][_\- ]kel[iıİ]meler[a-zıİ]{0,5})` +
+        String.raw`(?:[ \t]?\([^()\n]{1,20}\))?[\x60*'\"\\]{0,9}\s{0,9}(?:[=:]|is[\s:])(?:[ \t]?[|>][+\-]?)?[\s\x60*'\"\[\\]{0,20})` +
+        String.raw`(${POINT}${WORD}(?:(?:[\s,;]{1,6}|\\?${QUOTE},\s{0,6}\\?${QUOTE})${POINT}${WORD}){11,23})`,
       "gi",
     ),
   },
@@ -230,7 +243,8 @@ const PATTERNS: SecretPattern[] = [
     // DB_PASS and pwd.
     label: "generic",
     re: new RegExp(
-      String.raw`((?:[_\-]pass|(?<!old)pwd)${IS})(?!${NO_PASSWORD}|${DATE}|(?![0-9]{1,20}${STOP})(?:${COUNT})|[~.]{0,2}/|[a-zıİ]:\\|\$[a-zıİ_][a-z0-9ıİ_]{0,60}(?:/|${STOP}))${A_PASSWORD}`,
+      String.raw`((?:(?<!render)(?<!multi)(?<!single)(?<!first)(?<!second)(?<!last)(?<!next)(?<!high)(?<!low)(?<!band)(?<!all)(?<!does)(?<!did)(?<!must)(?<!boarding)[_\-]pass` +
+        String.raw`|(?<!old)pwd(?!${IS}(?:[a-z0-9ıİ_.\-]{1,30}/){1,8}[a-z0-9ıİ_.\-]{0,30}${STOP}))${IS})(?!${NO_PASSWORD}|${DATE}|(?![0-9]{1,20}${STOP})(?:${COUNT})|[~.]{0,2}/|[a-zıİ]:\\|\$[a-zıİ_][a-z0-9ıİ_]{0,60}(?:/|${STOP}))${A_PASSWORD}`,
       "gi",
     ),
   },

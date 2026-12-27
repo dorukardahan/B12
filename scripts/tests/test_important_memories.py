@@ -56,16 +56,16 @@ def test_the_nightly_job_keeps_the_marked_one_of_two_copies(marks, kept, store):
         assert db.execute("SELECT content FROM memories WHERE deleted_at IS NULL").fetchall() == [(f"{PLAIN} {kept}",)]
 
 
-@pytest.mark.parametrize("query", ["Where do we keep old bills?", "invoices"])
-@pytest.mark.parametrize("stemmed", [False, True])
-def test_an_old_important_memory_is_found(query, stemmed, store, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("daemon, how", [(True, {}), (True, {"mode": "semantic"}), (False, {}), (False, {"stemmed": True}), (False, {"mode": "exact"})])
+def test_an_old_important_memory_is_found(daemon, how, store, monkeypatch):  # noqa: F811
     """It was the best match by meaning and stood behind everything that was newer."""
     store.add("The archive with the invoices lies in the bank.", importance_score=1.5)
-    store.add("The archive with the letters lies in the attic.")
-    with store.opened() as db:
-        db.execute("UPDATE memories SET created_at = created_at - 250 * 86400, last_accessed_at = NULL, strength = 0.3")
+    store.add("The archive with the other invoices lies in the attic.")
     for n in range(20):
-        store.add(f"The gate was painted again on day {n}, and it is dry.")
-    monkeypatch.setattr(b12_server, "daemon_request", lambda op, *_, **__: {"ok": True, "results": [{"id": i, "score": 0.75 if i < 3 else 0.45} for i in range(1, 23)]} if op == "semantic_search" else None)
-    answer = store.call("memory_search", query=query, stemmed=stemmed)
-    assert "Found 10 memories" in answer and "invoices" in answer and "letters" not in answer
+        store.add(f"The gate was painted again on day {n}, and no invoices came.")
+    with store.opened() as db:
+        db.execute("UPDATE memories SET created_at = created_at - CASE WHEN content LIKE '%archive%' THEN 250 ELSE 30 END * 86400, last_accessed_at = NULL")
+    hits = {"ok": True, "results": [{"id": i, "score": 0.75 if i == 1 else 0.45} for i in range(1, 23)]}
+    monkeypatch.setattr(b12_server, "daemon_request", lambda op, *_, **__: hits if daemon and op == "semantic_search" else None)
+    answer = store.call("memory_search", query="invoices", **how)
+    assert "Found 10 memories" in answer and "in the bank" in answer and "in the attic" not in answer

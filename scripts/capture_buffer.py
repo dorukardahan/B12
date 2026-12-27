@@ -59,7 +59,7 @@ def _waiting(buffer):
                 except ValueError:
                     continue
                 # Hooks of older versions left the raw output of failed commands and the first lines of an edited CLAUDE.md.
-                if isinstance(item, dict) and isinstance(item.get("content"), str) and isinstance(item.get("at", 0), (int, float)) and not str(item.get("source")).startswith(("tool_failure", "file_changed:")):
+                if isinstance(item, dict) and isinstance(item.get("content"), str) and not str(item.get("source")).startswith(("tool_failure", "file_changed:")):
                     items.append(item)
     return items
 
@@ -75,9 +75,13 @@ def _insert(items, project, session_id):
             if not statement_is_known(db, text):
                 fresh.setdefault(without_label(text).lower(), {**item, "content": text})
         for item in fresh.values():
-            text, category, session = item["content"], item.get("category") or "general", item.get("session_id") or session_id
-            folder, at = item.get("project") or project, item.get("at") or time.time()
-            iso = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
+            text, category, session, folder = item["content"], *(str(item.get(key) or other) for key, other in (("category", "general"), ("session_id", session_id), ("project", project)))
+            try:
+                at = float(item.get("at") or time.time())
+                iso = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
+            except (TypeError, ValueError, OverflowError, OSError):   # a line that something else has damaged
+                at = time.time()
+                iso = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
             metadata = validate_metadata({
                 "type": category, "source": "checkpoint", "session_id": session, "source_session": session[:12],
                 "whole": bool(item.get("whole")),   # a sentence, not a raw excerpt (see prompt_recall.py)

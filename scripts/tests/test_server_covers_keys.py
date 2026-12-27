@@ -19,8 +19,8 @@ def _everything(store):  # noqa: F811
 @pytest.mark.parametrize("metadata", [
     {"tags": ["proj:demo", KEY]}, {"tags": f"proj:demo, {KEY}"}, {"note": f"use {KEY}"}, {"notes": [f"use {KEY}"]}, {"login": {"keys": [{"first": KEY}]}},
     # A password looks like any other word, the name of its field tells
-    {"password": "a1B2-Tr0ub4dor&3"}, {"env": {"DB_PASSWORD": "a1B2-Tr0ub4dor&3"}}, {"api_key": "a1B2c3D4e5F6g7H8"}, {KEY: "the old one"},
-], ids=["list of tags", "tags as text", "text", "list", "nested", "password", "nested password", "api key", "as a name"])
+    {"password": "a1B2-Tr0ub4dor&3"}, {"env": {"DB_PASSWORD": "a1B2-Tr0ub4dor&3"}}, {"passwords": {"prod": ["a1B2-Tr0ub4dor&3"]}}, {"api_key": "a1B2c3D4e5F6g7H8"}, {KEY: "the old one"},
+], ids=["list of tags", "tags as text", "text", "list", "nested", "password", "nested password", "list of passwords", "api key", "as a name"])
 def test_metadata(metadata, store):  # noqa: F811
     store.call("memory_store", TEXT, {"type": "decision", **metadata})
     stored = _everything(store)

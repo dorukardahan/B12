@@ -60,8 +60,9 @@ itself is trusted, but acknowledges three realistic risks:
    the MCP server (text, tags, metadata, reasons), all hooks, the write-time
    merge path, and Codex session-end. The files and logs that the hooks keep
    under `~/.B12` get the same treatment. It knows shapes, not meanings: a
-   password or key of letters only looks like any other word and stays, and
-   so does a kind of key that is not in this list and has no name before it.
+   password or key of letters only looks like any other word and stays. So
+   do a kind of key that is not in this list and has no name before it, and
+   a short password without a symbol in the middle of a sentence.
    The scrubber can be disabled with
    `B12_DISABLE_PII_SCRUB=1` (not recommended).
 2. **Supply-chain attack on Python deps.** B12 honors the

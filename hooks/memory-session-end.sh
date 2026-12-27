@@ -841,9 +841,15 @@ def encode_texts(texts):
     return [emb.astype(np.float32).tobytes() for emb in embeddings]
 
 def store():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        store_with(conn)
+    finally:
+        conn.close()   # a try that failed in the middle would keep its lock, and nobody could store anything any more
+
+def store_with(conn):
     """Can be repeated: each step finds what an earlier try has stored. No step asks the model while it holds the store."""
     import sqlite_vec
-    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
     conn.enable_load_extension(True)
@@ -884,14 +890,17 @@ def store():
         "scope": "project",
         "type": "session-summary",
         "session_id": session_id,
+        "ended_at": now.timestamp(),
         "importance_score": importance,
         "extraction_method": "regex_v2"
     })
 
     from write_time_merge import merge_or_insert, upsert_session_summary
     # An end of this session that came later may have been faster, or this is what an earlier one has left. It keeps the store's newer summary.
-    if not conn.execute("SELECT 1 FROM memories WHERE memory_type = 'session_summary' AND updated_at > ? AND deleted_at IS NULL"
-                        " AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.session_id') END = ?", (now.timestamp(), session_id)).fetchone():
+    conn.execute("BEGIN IMMEDIATE")   # nobody comes in between the question and the answer
+    # One that was deleted since counts too. Older versions did not write when the session ended.
+    if not conn.execute("SELECT 1 FROM memories WHERE memory_type = 'session_summary' AND json_valid(metadata) AND json_extract(metadata, '$.session_id') = ?"
+                        " AND COALESCE(json_extract(metadata, '$.ended_at'), updated_at) > ?", (session_id, now.timestamp())).fetchone():
         row_id = upsert_session_summary(
             conn,
             session_id=session_id,
@@ -1071,7 +1080,6 @@ def store():
     # Keep retention audit-only in this lifecycle path.
 
     conn.commit()
-    conn.close()
 
 # Several sessions can end together, or another program holds the store: about five minutes of tries, each of which waits
 # ten seconds by itself. When the file is gone, a later end of this session has stored a newer summary.
@@ -1085,7 +1093,8 @@ while os.path.exists(summary_file) and not session_forgotten(session_id):
         if session_forgotten(session_id):   # meanwhile, and so the store refused it
             break
         tries -= 1
-        if not (tries and isinstance(e, sqlite3.OperationalError) and 'locked' in str(e)):
+        # An IntegrityError: another end of the session has stored the same sentence between a question and its answer.
+        if not (tries and (isinstance(e, sqlite3.IntegrityError) or isinstance(e, sqlite3.OperationalError) and 'locked' in str(e))):
             import traceback
             log_dir = os.path.join(os.environ.get('B12_DATA_DIR', os.path.expanduser('~/.B12')), 'memory-logs')
             os.makedirs(log_dir, exist_ok=True)

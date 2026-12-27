@@ -234,13 +234,14 @@ def without_label(text: str) -> str:
     return _LABEL_RE.sub("", text.strip())
 
 
-def statement_is_known(db, text: str) -> bool:
+def statement_is_known(db, text: str, fits=lambda tags: True) -> bool:
     """True when the store has this statement, under whatever label: several hooks pick up the same sentence. One that was
-    deleted or made private does not come back either; one that has left the search by its age may be stored again."""
-    return db.execute(
-        "SELECT 1 FROM memories WHERE (deleted_at IS NOT NULL OR valid_until IS NULL OR valid_until > datetime('now'))"
+    deleted or made private does not come back either; one that has left the search by its age may be stored again.
+    `fits` can ask for certain tags."""
+    return any(fits((tags or "").split(",")) for tags, in db.execute(
+        "SELECT tags FROM memories WHERE (deleted_at IS NOT NULL OR valid_until IS NULL OR valid_until > datetime('now'))"
         " AND lower(CASE WHEN content LIKE '[%] %' THEN ltrim(substr(content, instr(content, '] ') + 2)) ELSE content END) = lower(?)",
-        (without_label(text),)).fetchone() is not None
+        (without_label(text),)))
 
 
 def escape_like(value: str) -> str:

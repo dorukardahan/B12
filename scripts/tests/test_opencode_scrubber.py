@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -51,13 +52,14 @@ WITH_A_QUOTE = ["zebra'zebra7", 'z7"zebra', "zebra`7'z\"z"]
 SECRETS = [(form.format(name, value), value) for names, values in ((NAMES, VALUES), (LONGER_NAMES, WITH_A_DIGIT), (PASSWORDS, SHORT), (PASS_NAMES, ["hunter2", "Zebra!Zebra"]), (KEY_NAMES, DJANGO + AZURE + SHORT_KEYS),
                                                                   ([*PASSWORDS, "DB_PASS", *KEY_NAMES], BRACKETS), (["password", "DB_PASS", "client_secret"], WITH_A_QUOTE)) for form in FORMS for name in names for value in values]
 IN_A_SENTENCE = ["The password is {}", "password is now {}", "The password of the staging server is {}", "The passphrase for host.example.org is `{}`", "kullanıcı adı admin, şifresi {}", "ŞİFRE {}", "Sunucunun parolası '{}'", "parola {}",
-                 "curl -u admin:{} https://example.org", "curl -s https://example.org \\\n  --user 'admin:{}'"]
-SECRETS += [(form.format(value), value) for form in IN_A_SENTENCE for value in ["Zebra2026!x", "zebra7zebra7", "Zebra#7(zebra", "zebra2026"]]
+                 "The password of the server is {} for now", "Sunucunun şifresi {} olarak ayarlandı",
+                 "curl -u admin:{} https://example.org", "curl -s https://example.org \\\n  --user 'admin:{}'", 'curl "https://example.org/?a=1&&b=2" -u :{}', '{{"cmd":"curl -u \\"admin:{}\\" https://example.org"}}']
+SECRETS += [(form.format(value), value) for form in IN_A_SENTENCE for value in ["Zebra2026!x", "zebra7zebra7", "Zebra#7(zebra", "zebra2026", "zeBr7aZe", "zebraz-Zebra7-zebraz"]]
 HEX_NAMES = ["özel anahtarı: {}", "Özel Anahtar = {}", "ÖZEL ANAHTARIM: {}", "ozel anahtari {}", "özel anahtarınız: `{}`", "private key: {}", "Private key is {}", '"privateKey": "{}"']
 SECRETS += [(form.format(value), value) for form in HEX_NAMES for value in ["0x" + "0a" * 32, "Bc" * 32]]
 SEED = "zebra tiger maple ocean river candle basket window garden silver rocket anchor".split()
-PHRASES = [" ".join(SEED), " ".join(SEED * 2), ", ".join(SEED), "\n".join(f"{n}. {word}" for n, word in enumerate(SEED, 1)), '", "'.join(SEED)]
-SECRETS += [(form.format(phrase), phrase) for form in ["seed phrase: {}", "The recovery phrase is {}", 'MNEMONIC="{}"', '{{"mnemonic": ["{}"]}}', "Kurtarma kelimeleri: {}", "GİZLİ KELİMELER: {}"] for phrase in PHRASES]
+PHRASES = [" ".join(SEED), " ".join(SEED * 2), ", ".join(SEED), "\n".join(f"{n}. {word}" for n, word in enumerate(SEED, 1)), "- " + "\n- ".join(SEED), '", "'.join(SEED), '\\", \\"'.join(SEED)]
+SECRETS += [(form.format(phrase), phrase) for form in ["seed phrase: {}", "The recovery phrase is {}", "Secret phrase:\n{}", "seed_phrase: >\n  {}", "Kurtarma ifadesi: {}", 'MNEMONIC="{}"', '{{"mnemonic": ["{}"]}}', "Kurtarma kelimeleri: {}", "GİZLİ KELİMELER: {}"] for phrase in PHRASES]
 PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
          "password: required", "password: required!", "password=$DB_PASSWORD", "password=$DB_PASSWORD;", "password: !vault |", "password: &default_pw", "export PGPASSWORD=$PGPASS psql", "password: !secret db_password", "password: *default_pw", "Reset password: http://localhost:3000/reset?step=2",
          "token_expires_at: 2026-12-27T10:00:00Z", "API_KEY_ENV=OPENAI_API_KEY_V2", "secret_name: prod-db-credentials-v2", "token_model: some-model-4-5-20251101",
@@ -66,7 +68,9 @@ PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/a
          "input_tokens: 123456789012", "total_token_count=123456789012", "token: 128k", "tokens=32768", "secret: ~/.config/app/key1", "api_key_path=/etc/app/keys/key2026.pem", "TOKEN_FILE=/run/secrets/token2026", "`secret-key-dir`: `keys/2026/of-the-app`", "private_key_url: docs/keys2026/index.html", "SECRET_KEY = os.environ['KEY_1']",
          "https://host:8080/a@b", "http://host/a:b@c", "12:34:56 is no token", "xai-grok-build-of-december-with-a-long-name", "npm_config_minimum_release_age_of_the_project",
          "sk-learn and scikit-learn", "sg.team.name", "SG.team.name", "whsec_test", "Basic authentication", "basic HTML5", "Authorization: Basic authentication", "Authorization: Basic BASE64_VALUE", "Basic Introduction to JavaScript2", "Basic Documentation/GuideForBeginners2", "docker run -u 1000:1000", "curl -u admin:$ADMIN_PASS https://example.org", "https://hooks.slack.com/services/...",
-         "PASS: 1628", "pass: 12/12", "first-pass: 120/128", "second_pass: 12.5ms", "--- PASS: TestZebra2 (0.01s)", "PWD=/home/me/app2", "OLDPWD=/home/me/app2", "OLDPWD=zebra-2-zebra", "pwd=$(pwd)", "PWD=$HOME/app2",
+         "Input token: $2.50/1M, output token: $10.00/1M", "output token: $15/MTok", "cached token: 0.30$/1M", "first_token: 230ms(p50)", "max token: 128K+16K", "SSH private key: ~/.ssh/id_ed25519", "private key: id_ed25519", "curl localhost:8080/health; docker run -u 1000:1000 app",
+         "curl it, then docker run -u 1000:1000 app", "render_pass: GBuffer2", "multi-pass: encoder2 then decoder2", "all_pass=sum(x1)/len(x1)", "pwd=src/app1", "recovery phrase: users must write down their words before they can continue using this wallet",
+         "seed phrase: store only offline, never paste into chat, never take photos, always verify twice", "PASS: 1628", "pass: 12/12", "first-pass: 120/128", "second_pass: 12.5ms", "--- PASS: TestZebra2 (0.01s)", "PWD=/home/me/app2", "OLDPWD=/home/me/app2", "OLDPWD=zebra-2-zebra", "pwd=$(pwd)", "PWD=$HOME/app2",
          "The password is 12 characters long", "The password is required", "password is at least 8 characters", "The password is in 1Password", "The password is base64 encoded", "password is SHA256 hashed", "The password is SHA256.", "password is a 12-character string", "The password is 16characters.", "The password is get_token(1)", "password is $DB_PASSWORD_2", "The password is <your-password-1>",
          "şifresi 3 kez yanlış girildi", "şifresi 90 günde bir değişir", "şifre 2FA ile korunuyor", "Şifresi 1Password'de duruyor", "şifre user1@example.org adresine gitti", "Şifre /etc/app2/conf3 dosyasında", "dosyayı deşifre zebra2026! etti",
          "seed phrase: twelve words", "The seed phrase is a list of words that are made by the wallet and that nobody else may see at any time", "mnemonic: words that help people learn the names and dates which matter most", "The private key: see docs",
@@ -100,6 +104,24 @@ def test_the_rules_need_no_time_for_a_long_text_without_blanks():
         scrub("db_password=" + text * (100_000 // len(text)))
         scrub(text * (100_000 // len(text)))
     assert time.monotonic() - start < 30
+
+
+def test_no_short_text_keeps_the_rules_busy():
+    """A line of code with a few signs and blanks in an open bracket took minutes, because each of them could be read in two ways."""
+    def stop(*_):
+        raise AssertionError("still busy")
+    made, before = random.Random(1), signal.signal(signal.SIGALRM, stop)
+    parts = ["a", "x_y", "0.5", "-", ",", "=", "|", ":", "*", "?", "&", "<", ">", ";", ".", " ", " ", " ", "\n", "(", ")", "[", "]", "{", "}", "()", "[1]", "{a}", "${", "'", '"', "'a'", "\\", "zebra "]
+    signal.alarm(30)
+    try:
+        for text in ("token = values(" + "?, " * 40 + "?)::text", "token = tensor([" + "-0.1234, " * 60 + "-1])", "token = parse(" + "&arg, " * 40 + ")->next", "token = a" + "[x]" * 150 + "!x"):
+            scrub(text)
+        for _ in range(4000):
+            scrub(made.choice(["token = ", "password: ", "DB_PASS=", "secret=f(", "token={", "pwd=a.b([", "The password is ", "curl -u a:", "seed phrase: "])
+                  + "".join(made.choice(parts) for _ in range(made.randrange(1, 7))) * made.choice([8, 60, 150]) + made.choice(["", ")", "]", "}", "!x"]))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def test_a_url_keeps_what_follows_the_key():

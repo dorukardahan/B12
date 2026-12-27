@@ -299,12 +299,17 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
         conn.close()
 
 
-def _is_known(db_path, text):
-    """Another hook, or an earlier end of this session, may have stored the sentence. The hash of a memory from Codex holds
-    the branch as well, so it does not tell."""
+def _is_known(db_path, text, project_name, git_tags):
+    """Another hook, or an earlier end of this session, may have stored the sentence with a label, so the hash does not tell.
+    What was decided in another repository or on another branch is a memory of its own, as in store_memory."""
+    mine = {tag for tag in git_tags.split(",") if tag}
+
+    def fits(tags):
+        theirs = {tag for tag in tags if tag.startswith(("git:", "repo:"))}
+        return theirs == mine if theirs else f"proj:{project_name}" in tags
     db = sqlite3.connect(db_path, timeout=10)
     try:
-        return statement_is_known(db, text)
+        return statement_is_known(db, text, fits)
     except sqlite3.Error:
         return False   # store_memory will say what is wrong
     finally:
@@ -620,7 +625,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
         ("preference", preferences, 0.7),
     ]:
         for item in _latest(items, 3):
-            if _is_known(db_path, item):
+            if _is_known(db_path, item, project_name, git_tags):
                 continue
             micro_tags = f"proj:{project_name},user:codex,{category},platform:codex{tag_suffix}"
             micro_meta = json.dumps({

@@ -29,11 +29,12 @@ def _decision(session, thing):
 
 @pytest.fixture
 def end(home, daemon, hooks_dir, hook_env, tmp_path):  # noqa: F811
-    """Ends sessions, with waits that are fifty times shorter."""
+    """Ends sessions, with waits that are at least ten times shorter."""
     hooks = shutil.copytree(hooks_dir, tmp_path / "hooks")
     hook = hooks / "memory-session-end.sh"
     text = hook.read_text()
-    for long, short in (("sqlite3.connect(DB_PATH, timeout=10)", "sqlite3.connect(DB_PATH, timeout=0.2)"), ("busy_timeout=10000", "busy_timeout=200"), ("time.sleep(5)", "time.sleep(0.1)")):
+    for long, short in (("sqlite3.connect(DB_PATH, timeout=10)", "sqlite3.connect(DB_PATH, timeout=1)"), ("busy_timeout=10000", "busy_timeout=1000"), ("time.sleep(5)", "time.sleep(0.1)"), ("tries = 20", "tries = 100")):
+        assert long in text
         text = text.replace(long, short)
     hook.write_text(text)
 
@@ -50,7 +51,7 @@ def end(home, daemon, hooks_dir, hook_env, tmp_path):  # noqa: F811
             running[-1].stdin.write(json.dumps({"session_id": session, "cwd": "/w/demo", "reason": "clear", "transcript_path": str(path)}).encode())
             running[-1].stdin.close()
         assert [p.wait(timeout=60) for p in running] == [0] * len(running)
-        until = time.time() + 30
+        until = time.time() + 60
         while wait and time.time() < until and [*logs.glob("embed-*"), *logs.glob("summary-*")]:
             time.sleep(0.05)
         return [*logs.glob("embed-*"), *logs.glob("summary-*")]
@@ -106,6 +107,18 @@ def test_a_store_that_is_busy_for_long(end, home):  # noqa: F811
     assert end() == [] and _kept(home) == {"session-1-that-ends": ["summary", *(_decision("session-1-that-ends", thing) for thing in THINGS)]}
 
 
+def test_a_failed_try_gives_the_store_back(end, home):  # noqa: F811
+    """It kept its lock while it tried again, so nobody could store anything for minutes, not even itself."""
+    with closing(sqlite3.connect(next(home.rglob("sqlite_vec.db")), timeout=4, isolation_level=None)) as db:
+        db.execute("CREATE TRIGGER no BEFORE INSERT ON memories WHEN NEW.content LIKE '%fence%' AND NEW.memory_type != 'session_summary' BEGIN SELECT RAISE(ABORT, 'not now'); END")
+        end("session-1-that-ends", wait=False)
+        time.sleep(1.5)
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DROP TRIGGER no")
+        db.execute("COMMIT")
+    assert end() == [] and sorted(_kept(home)["session-1-that-ends"]) == sorted(["summary", *(_decision("session-1-that-ends", thing) for thing in THINGS)])
+
+
 def test_a_summary_that_was_left_is_stored_later(end, home):  # noqa: F811
     """The computer was switched off, or the store was busy for minutes. It was deleted half an hour later."""
     left, damaged = home / ".B12/memory-logs/summary-7-session-0-was-cut-off.md", home / ".B12/memory-logs/summary-8-unknown.md"
@@ -125,7 +138,9 @@ def test_the_last_end_of_a_session_counts(end, home):  # noqa: F811
     old.write_text("# Session Summary: demo\n- **Session**: session-1-that-ends\n\nAn old summary of it. " + "It is long. " * 20)
     os.utime(old, (time.time() - 7200,) * 2)
     assert end("session-1-that-ends") == [] and "An old summary" not in _rows(home, "memory_type = 'session_summary'")[0][0]
-    # and not when it is found only at the end of another one
+    # and not when it is found only at the end of another one, also when the newer one was deleted since
+    with closing(sqlite3.connect(next(home.rglob("sqlite_vec.db")))) as db, db:
+        db.execute("UPDATE memories SET deleted_at = unixepoch() WHERE memory_type = 'session_summary'")
     old.write_text("# Session Summary: demo\n- **Session**: session-1-that-ends\n\nAn old summary of it. " + "It is long. " * 20)
     os.utime(old, (time.time() - 7200,) * 2)
     assert end("session-2-that-ends", things=()) == [] and "An old summary" not in str(_rows(home))
@@ -133,15 +148,15 @@ def test_the_last_end_of_a_session_counts(end, home):  # noqa: F811
 
 def test_a_session_that_ends_again_while_its_first_end_still_waits(end, home):  # noqa: F811
     """The first one deleted the newer summary, and the store kept the old one."""
-    session = "session-1-that-ends"
+    sessions = [f"session-{n}-that-ends" for n in range(5)]
     with closing(sqlite3.connect(next(home.rglob("sqlite_vec.db")), isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
         for things in (THINGS[:1], THINGS[:3]):
-            end(session, things=things, wait=False)
-            time.sleep(0.6)
+            end(*sessions, things=things, wait=False)
+            time.sleep(0.8)
     assert end() == []
-    (summary, *_), = _rows(home, "memory_type = 'session_summary'")
-    assert _decision(session, "shed") in summary and sorted(_kept(home)[session]) == sorted(["summary", *(_decision(session, thing) for thing in THINGS[:3])])
+    assert {s: sorted(kept) for s, kept in _kept(home).items()} == {s: sorted(["summary", *(_decision(s, thing) for thing in THINGS[:3])]) for s in sessions}
+    assert sum("shed" in row[0] for row in _rows(home, "memory_type = 'session_summary'")) == 5
 
 
 def test_a_sentence_that_fits_two_sections_is_one_memory(end, home):  # noqa: F811
@@ -157,6 +172,16 @@ def test_a_sentence_is_stored_once_whichever_hook_comes_first(end, home):  # noq
     end(session, things=THINGS[:3], said=fixed, hook="memory-precompact.sh")
     assert sorted(row[0] for row in _rows(home, "memory_type != 'session_summary'")) == sorted(
         ["[error_fix] The error in the door was caused by a broken hinge.", "[error_fix] The error in the fence was caused by a broken hinge.", "[Error Fix] The error in the shed was caused by a broken hinge."])
+
+
+def test_a_sentence_that_had_left_the_search_comes_back_and_stays(end, home):  # noqa: F811
+    """The next weekly job hid it again, because it did not count as used."""
+    end("session-1-that-ends", things=THINGS[:1])
+    with closing(sqlite3.connect(next(home.rglob("sqlite_vec.db")))) as db:
+        with db:
+            db.execute("UPDATE memories SET valid_until = '2026-01-01T03:00:00+00:00', last_accessed_at = 1 WHERE memory_type = 'decision'")
+        end("session-1-that-ends", things=THINGS[:1])
+        assert db.execute("SELECT valid_until, last_accessed_at > unixepoch() - 60 FROM memories WHERE memory_type = 'decision'").fetchall() == [(None, 1)]
 
 
 def test_progress_notes_expire_and_lists_of_tools_are_none(end, home):  # noqa: F811
