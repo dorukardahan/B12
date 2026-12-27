@@ -5,7 +5,7 @@ import { createHash } from "crypto";
 import { homedir } from "os";
 import { join } from "path";
 import { platform } from "process";
-import { readdirSync, existsSync, mkdirSync, readFileSync, appendFileSync } from "fs";
+import { readdirSync, existsSync, mkdirSync, appendFileSync } from "fs";
 
 export interface MemoryRow {
   id: number;
@@ -66,13 +66,6 @@ export interface SearchOptions {
   stemmed?: boolean;
   maxResponseChars?: number;
   boost?: boolean;
-}
-
-export interface SessionContextResult {
-  projectMemories: Array<{ content: string; memory_type: string }>;
-  universalMemories: Array<{ content: string; memory_type: string }>;
-  lastSessionSummary: string | null;
-  userProfile: string | null;
 }
 
 export function getDbPath(): string {
@@ -215,13 +208,14 @@ function formatMemory(row: MemoryRow, score?: number): string {
 
 export class B12Database {
   private db: Database.Database;
+  readonly path: string;
 
   constructor(dbPath?: string) {
-    const path = dbPath || getDbPath();
-    const dir = join(path, "..");
+    this.path = dbPath || getDbPath();
+    const dir = join(this.path, "..");
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
-    this.db = new Database(path, { timeout: 30000 });
+    this.db = new Database(this.path, { timeout: 30000 });
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 30000");
     this.db.pragma("wal_autocheckpoint = 100");
@@ -932,95 +926,6 @@ export class B12Database {
       }
     });
     tx(ids);
-  }
-
-  getSessionContext(projectName: string): SessionContextResult {
-    const nowTs = Math.floor(Date.now() / 1000);
-    const result: SessionContextResult = {
-      projectMemories: [],
-      universalMemories: [],
-      lastSessionSummary: null,
-      userProfile: null,
-    };
-
-    if (projectName) {
-      const projRows = this.db
-        .prepare(
-          `SELECT id, content, memory_type, tags, metadata, strength
-           FROM memories
-           WHERE deleted_at IS NULL
-             AND ${activeValidUntilPredicate("valid_until")}
-             AND ${tagPredicate("tags")}
-             AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-           ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                    * COALESCE(strength, 1.0) DESC
-           LIMIT 3`,
-        )
-        .all(tagParam(`proj:${projectName}`)) as Array<{
-        id: number;
-        content: string;
-        memory_type: string | null;
-      }>;
-
-      result.projectMemories = projRows.map((m) => ({
-        content: m.content.slice(0, 300),
-        memory_type: m.memory_type || "general",
-      }));
-
-      if (projRows.length > 0) {
-        const boostIds = projRows.map((m) => m.id);
-        this.boostStrength(boostIds);
-      }
-    }
-
-    const universalRows = this.db
-      .prepare(
-        `SELECT content, memory_type FROM memories
-         WHERE deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}
-           AND (tags NOT LIKE '%proj:%' OR tags IS NULL OR tags = '')
-           AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-         ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                  * COALESCE(strength, 1.0) DESC
-         LIMIT 2`,
-      )
-      .all() as Array<{ content: string; memory_type: string | null }>;
-
-    result.universalMemories = universalRows.map((m) => ({
-      content: m.content.slice(0, 300),
-      memory_type: m.memory_type || "general",
-    }));
-
-    if (projectName) {
-      const summaryRow = this.db
-        .prepare(
-          `SELECT content FROM memories
-             WHERE memory_type = 'session_summary'
-             AND deleted_at IS NULL
-             AND ${tagPredicate("tags")}
-           ORDER BY created_at DESC LIMIT 1`,
-        )
-        .get(tagParam(`proj:${projectName}`)) as { content: string } | undefined;
-
-      if (summaryRow) {
-        result.lastSessionSummary = summaryRow.content.slice(0, 800);
-      }
-    }
-
-    const profilePath = join(
-      process.env.B12_DATA_DIR || join(homedir(), ".B12"),
-      "user-profile.md",
-    );
-    if (existsSync(profilePath)) {
-      try {
-        const profile = readFileSync(profilePath, "utf-8").trim();
-        if (profile) result.userProfile = profile.slice(0, 500);
-      } catch {
-        // leave null
-      }
-    }
-
-    return result;
   }
 
   getContentGuardrails(): string[] {

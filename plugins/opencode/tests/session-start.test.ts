@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs"
+import { Database } from "bun:sqlite"
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { sessionStart } from "../src/hooks/session-start"
@@ -24,7 +25,7 @@ test("sessionStart includes a clipped long latest summary within budget", async 
   writeFileSync(join(summaries, "demo-latest.md"), "x".repeat(8000))
 
   const db = {
-    getSessionContext: () => ({ projectMemories: [], universalMemories: [] }),
+    path: join(base, "store.db"),
     getContentGuardrails: () => [],
   }
 
@@ -33,4 +34,52 @@ test("sessionStart includes a clipped long latest summary within budget", async 
   expect(context).toContain("## Last Session Summary")
   expect(context.length).toBeLessThanOrEqual(6000)
   expect(context).toContain("x".repeat(1200))
+})
+
+function makeStore(): { base: string; db: any } {
+  const base = mkdtempSync(join(tmpdir(), "b12-opencode-"))
+  tempDirs.push(base)
+  process.env.B12_DATA_DIR = base
+  process.env.B12_HOOK_DIR = base
+  mkdirSync(join(base, "scripts"))   // only this script: with embed_daemon.py beside it the test would start a daemon
+  symlinkSync(join(import.meta.dir, "../../../scripts/start_memories.py"), join(base, "scripts", "start_memories.py"))
+  const path = join(base, "store.db")
+  const store = new Database(path)
+  store.exec(`CREATE TABLE memories (content TEXT, tags TEXT, memory_type TEXT, metadata TEXT, created_at REAL, deleted_at REAL, valid_until TEXT);
+    INSERT INTO memories VALUES
+      ('The backup runs at night.', 'proj:demo', 'decision', '{}', 1000000000, NULL, NULL),
+      ('Önbellek artık sunucuda duruyor.', 'proj:demo,user:personal', 'learning', '{}', 1000100000, NULL, NULL),
+      ('I am checking the backup now.', 'proj:demo', 'decision', '{"source": "checkpoint"}', 1000200000, NULL, NULL),
+      ('The shop has a new logo.', 'proj:shop', 'decision', '{"importance_score": 2.0}', 1000300000, NULL, NULL),
+      ('Tabs are fine everywhere.', '', 'preference', '{"importance_score": 2.0}', 1000400000, NULL, NULL)`)
+  store.close()
+  return { base, db: { path, getContentGuardrails: () => ["Never name customers."] } }
+}
+
+const errorLog = (base: string) => readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8").split("\n")
+
+test("sessionStart shows the start list the other tools show", async () => {
+  const { base, db } = makeStore()
+
+  const context = await sessionStart("demo", base, db)
+
+  expect(context).toMatch(new RegExp(
+    "^## Project memories \\(demo\\), the newest first:\n" +
+    "- 2001-09-1\\d \\[learning\\] Önbellek artık sunucuda duruyor\\.\n" +
+    "- 2001-09-\\d\\d \\[decision\\] The backup runs at night\\.\n\n" +
+    "## Content Guardrails\nNever name customers\\.$"))
+})
+
+test.each([
+  ["Python fails", "demo", "missing.db", "no such table"],
+  ["the project has no memories", "empty", "store.db", "no memories"],
+])("sessionStart leaves the list out and logs one line when %s", async (_, project, file, reason) => {
+  const { base, db } = makeStore()
+
+  expect(await sessionStart(project, base, { ...db, path: join(base, file) })).toBe("## Content Guardrails\nNever name customers.")
+
+  const lines = errorLog(base)
+  expect(lines).toHaveLength(2)
+  expect(lines[0]).toContain("OpenCode start list")
+  expect(lines[0]).toContain(reason)
 })

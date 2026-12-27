@@ -106,7 +106,7 @@ import { createHash } from "crypto";
 import { homedir } from "os";
 import { join } from "path";
 import { platform } from "process";
-import { existsSync, mkdirSync, readFileSync, appendFileSync } from "fs";
+import { existsSync, mkdirSync, appendFileSync } from "fs";
 function getDbPath() {
   const home = homedir();
   if (platform === "darwin") {
@@ -218,12 +218,13 @@ function formatMemory(row, score) {
 
 class B12Database {
   db;
+  path;
   constructor(dbPath) {
-    const path = dbPath || getDbPath();
-    const dir = join(path, "..");
+    this.path = dbPath || getDbPath();
+    const dir = join(this.path, "..");
     if (!existsSync(dir))
       mkdirSync(dir, { recursive: true });
-    this.db = new Database(path, { timeout: 30000 });
+    this.db = new Database(this.path, { timeout: 30000 });
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 30000");
     this.db.pragma("wal_autocheckpoint = 100");
@@ -694,65 +695,6 @@ class B12Database {
     });
     tx(ids);
   }
-  getSessionContext(projectName) {
-    const nowTs2 = Math.floor(Date.now() / 1000);
-    const result = {
-      projectMemories: [],
-      universalMemories: [],
-      lastSessionSummary: null,
-      userProfile: null
-    };
-    if (projectName) {
-      const projRows = this.db.prepare(`SELECT id, content, memory_type, tags, metadata, strength
-           FROM memories
-           WHERE deleted_at IS NULL
-             AND ${activeValidUntilPredicate("valid_until")}
-             AND ${tagPredicate("tags")}
-             AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-           ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                    * COALESCE(strength, 1.0) DESC
-           LIMIT 3`).all(tagParam(`proj:${projectName}`));
-      result.projectMemories = projRows.map((m) => ({
-        content: m.content.slice(0, 300),
-        memory_type: m.memory_type || "general"
-      }));
-      if (projRows.length > 0) {
-        const boostIds = projRows.map((m) => m.id);
-        this.boostStrength(boostIds);
-      }
-    }
-    const universalRows = this.db.prepare(`SELECT content, memory_type FROM memories
-         WHERE deleted_at IS NULL
-           AND ${activeValidUntilPredicate("valid_until")}
-           AND (tags NOT LIKE '%proj:%' OR tags IS NULL OR tags = '')
-           AND (memory_type IS NULL OR memory_type NOT IN ('session_summary', 'progress'))
-         ORDER BY max(min(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.importance_score') IN ('integer','real') THEN (CASE WHEN json_extract(metadata, '$.importance_score') >= 1.0 THEN json_extract(metadata, '$.importance_score') / 2.0 ELSE json_extract(metadata, '$.importance_score') END) ELSE 0.50 END, 1.0), 0.0)
-                  * COALESCE(strength, 1.0) DESC
-         LIMIT 2`).all();
-    result.universalMemories = universalRows.map((m) => ({
-      content: m.content.slice(0, 300),
-      memory_type: m.memory_type || "general"
-    }));
-    if (projectName) {
-      const summaryRow = this.db.prepare(`SELECT content FROM memories
-             WHERE memory_type = 'session_summary'
-             AND deleted_at IS NULL
-             AND ${tagPredicate("tags")}
-           ORDER BY created_at DESC LIMIT 1`).get(tagParam(`proj:${projectName}`));
-      if (summaryRow) {
-        result.lastSessionSummary = summaryRow.content.slice(0, 800);
-      }
-    }
-    const profilePath = join(process.env.B12_DATA_DIR || join(homedir(), ".B12"), "user-profile.md");
-    if (existsSync(profilePath)) {
-      try {
-        const profile = readFileSync(profilePath, "utf-8").trim();
-        if (profile)
-          result.userProfile = profile.slice(0, 500);
-      } catch {}
-    }
-    return result;
-  }
   getContentGuardrails() {
     const rows = this.db.prepare(`SELECT content FROM memories
          WHERE deleted_at IS NULL
@@ -906,9 +848,9 @@ function isTrustedB12PermissionTool(input) {
 }
 
 // src/hooks/session-start.ts
-import { join as join3 } from "path";
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "fs";
-import { homedir as homedir3 } from "os";
+import { join as join4 } from "path";
+import { existsSync as existsSync4, readFileSync } from "fs";
+import { homedir as homedir4 } from "os";
 
 // src/lib/daemon.ts
 var exports_daemon = {};
@@ -1081,37 +1023,70 @@ async function startDaemonOnce(venvPython, scriptPath) {
   }
 }
 
+// src/lib/python.ts
+import { execFile } from "child_process";
+import { appendFileSync as appendFileSync2, existsSync as existsSync3, mkdirSync as mkdirSync3 } from "fs";
+import { join as join3 } from "path";
+import { homedir as homedir3 } from "os";
+function runPython(script, args, input, timeout) {
+  const hookDir = process.env.B12_HOOK_DIR || join3(homedir3(), ".B12", "hooks");
+  const venvPython = join3(homedir3(), ".local", "b12-venv", "bin", "python3");
+  const { PATH, HOME, B12_DISABLE_PII_SCRUB } = process.env;
+  return new Promise((resolve, reject) => {
+    const child = execFile(existsSync3(venvPython) ? venvPython : "python3", [join3(hookDir, "scripts", script), ...args], { timeout, maxBuffer: Infinity, env: { PATH, HOME, B12_DISABLE_PII_SCRUB, PYTHONUTF8: "1" } }, (err, stdout, stderr) => {
+      if (!err)
+        resolve(stdout);
+      else if (err.killed)
+        reject(new Error(`stopped after ${timeout} ms`));
+      else
+        reject(new Error(stderr.trim().split(`
+`).pop() || err.message));
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+function logError(what, err) {
+  try {
+    const dir = join3(process.env.B12_DATA_DIR || join3(homedir3(), ".B12"), "memory-logs");
+    mkdirSync3(dir, { recursive: true });
+    const reason = String(err).replace(/\s+/g, " ");
+    appendFileSync2(join3(dir, "memory-errors.log"), `[${new Date().toISOString()}] OpenCode ${what}: ${reason}
+`);
+  } catch {}
+}
+
 // src/hooks/session-start.ts
 var CHAR_BUDGET = 6000;
 function b12Base() {
-  return process.env.B12_DATA_DIR || join3(homedir3(), ".B12");
+  return process.env.B12_DATA_DIR || join4(homedir4(), ".B12");
 }
 function b12HookDir(base) {
-  return process.env.B12_HOOK_DIR || join3(base, "hooks");
+  return process.env.B12_HOOK_DIR || join4(base, "hooks");
 }
 async function sessionStart(project, cwd, db) {
   const B12_BASE2 = b12Base();
   const B12_HOOK_DIR = b12HookDir(B12_BASE2);
-  const venvPython = join3(homedir3(), ".local", "b12-venv", "bin", "python3");
-  const scriptPath = join3(B12_HOOK_DIR, "scripts", "embed_daemon.py");
-  if (existsSync3(venvPython) && existsSync3(scriptPath)) {
+  const venvPython = join4(homedir4(), ".local", "b12-venv", "bin", "python3");
+  const scriptPath = join4(B12_HOOK_DIR, "scripts", "embed_daemon.py");
+  if (existsSync4(venvPython) && existsSync4(scriptPath)) {
     await startDaemon(venvPython, scriptPath);
   }
   const sections = [];
   let totalChars = 0;
-  const profilePath = join3(B12_BASE2, "user-profile.md");
-  if (existsSync3(profilePath)) {
-    const profile = readFileSync2(profilePath, "utf-8").trim();
+  const profilePath = join4(B12_BASE2, "user-profile.md");
+  if (existsSync4(profilePath)) {
+    const profile = readFileSync(profilePath, "utf-8").trim();
     if (profile && totalChars + profile.length < CHAR_BUDGET) {
       sections.push(`## User Profile
 ${profile}`);
       totalChars += profile.length;
     }
   }
-  const summaryDir = join3(B12_BASE2, "memory-summaries");
-  const summaryFile = project ? join3(summaryDir, `${project}-latest.md`) : null;
-  if (summaryFile && existsSync3(summaryFile)) {
-    const summary = readFileSync2(summaryFile, "utf-8").trim();
+  const summaryDir = join4(B12_BASE2, "memory-summaries");
+  const summaryFile = project ? join4(summaryDir, `${project}-latest.md`) : null;
+  if (summaryFile && existsSync4(summaryFile)) {
+    const summary = readFileSync(summaryFile, "utf-8").trim();
     const clipped = summary.slice(0, 1500);
     const section = `## Last Session Summary
 ${clipped}`;
@@ -1120,24 +1095,17 @@ ${clipped}`;
       totalChars += section.length;
     }
   }
-  const context = db.getSessionContext(project);
-  if (context.projectMemories.length > 0) {
-    const lines = context.projectMemories.map((m) => `[${m.memory_type || "general"}] ${m.content}`).join(`
-`);
-    if (totalChars + lines.length < CHAR_BUDGET) {
-      sections.push(`## Project Memories (${project})
-${lines}`);
-      totalChars += lines.length;
+  try {
+    const memories = (await runPython("start_memories.py", [db.path, project], "", 5000)).trim();
+    if (!memories)
+      throw new Error("no memories of this project");
+    const section = `## ${memories}`;
+    if (totalChars + section.length < CHAR_BUDGET) {
+      sections.push(section);
+      totalChars += section.length;
     }
-  }
-  if (context.universalMemories.length > 0) {
-    const lines = context.universalMemories.map((m) => `[${m.memory_type || "general"}] ${m.content}`).join(`
-`);
-    if (totalChars + lines.length < CHAR_BUDGET) {
-      sections.push(`## Cross-Project Knowledge
-${lines}`);
-      totalChars += lines.length;
-    }
+  } catch (err) {
+    logError("start list", err);
   }
   const guardrails = db.getContentGuardrails();
   if (guardrails.length > 0) {
@@ -1149,11 +1117,11 @@ ${text}`);
       totalChars += text.length;
     }
   }
-  const feedbackDir = join3(B12_BASE2, "memory-staging");
-  const feedbackFile = join3(feedbackDir, "feedback.jsonl");
-  if (existsSync3(feedbackFile)) {
+  const feedbackDir = join4(B12_BASE2, "memory-staging");
+  const feedbackFile = join4(feedbackDir, "feedback.jsonl");
+  if (existsSync4(feedbackFile)) {
     try {
-      const lines = readFileSync2(feedbackFile, "utf-8").split(`
+      const lines = readFileSync(feedbackFile, "utf-8").split(`
 `).filter((l) => l.trim()).slice(-20);
       const lowRated = lines.map((l) => {
         try {
@@ -1183,11 +1151,11 @@ ${text}`);
 }
 
 // src/hooks/message-retrieval.ts
-import { join as join4 } from "path";
-import { homedir as homedir4 } from "os";
+import { join as join5 } from "path";
+import { homedir as homedir5 } from "os";
 import { platform as platform2 } from "process";
-var B12_BASE2 = process.env.B12_DATA_DIR || join4(homedir4(), ".B12");
-var B12_HOOK_DIR = process.env.B12_HOOK_DIR || join4(B12_BASE2, "hooks");
+var B12_BASE2 = process.env.B12_DATA_DIR || join5(homedir5(), ".B12");
+var B12_HOOK_DIR = process.env.B12_HOOK_DIR || join5(B12_BASE2, "hooks");
 var SEMANTIC_CANDIDATE_LIMIT = 25;
 var STOPWORDS_EN = new Set([
   "the",
@@ -1500,14 +1468,14 @@ var STOPWORDS_TR = new Set([
 ]);
 var ALL_STOPWORDS = new Set([...STOPWORDS_EN, ...STOPWORDS_TR]);
 function getDbPath2() {
-  const home = homedir4();
+  const home = homedir5();
   if (platform2 === "darwin") {
-    return join4(home, "Library", "Application Support", "mcp-memory", "sqlite_vec.db");
+    return join5(home, "Library", "Application Support", "mcp-memory", "sqlite_vec.db");
   }
   if (platform2 === "win32") {
-    return join4(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
+    return join5(home, "AppData", "Local", "mcp-memory", "sqlite_vec.db");
   }
-  return join4(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
+  return join5(home, ".local", "share", "mcp-memory", "sqlite_vec.db");
 }
 function extractKeywords(text) {
   const words = text.toLowerCase().replace(/[^\w\u00C0-\u024F\u1E00-\u1EFF]/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !ALL_STOPWORDS.has(w));
@@ -1617,7 +1585,7 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   }
   db.boostStrength(merged.map((m) => m.id));
   const latencyMs = Date.now() - startTime;
-  const stagingDir = join4(B12_BASE2, "memory-staging");
+  const stagingDir = join5(B12_BASE2, "memory-staging");
   try {
     db.logFeedback(stagingDir, {
       query: userMessage.slice(0, 200),
@@ -1638,9 +1606,9 @@ ${lines.join(`
 }
 
 // src/hooks/tag-enforce.ts
-import { join as join5 } from "path";
-import { homedir as homedir5 } from "os";
-var B12_BASE3 = process.env.B12_DATA_DIR || join5(homedir5(), ".B12");
+import { join as join6 } from "path";
+import { homedir as homedir6 } from "os";
+var B12_BASE3 = process.env.B12_DATA_DIR || join6(homedir6(), ".B12");
 function tagEnforce(input, output, project, setupContext) {
   if (input.tool !== "B12_memory_store" && input.tool !== "mcp__B12__memory_store")
     return;
@@ -1683,12 +1651,12 @@ function tagEnforce(input, output, project, setupContext) {
 }
 
 // src/hooks/post-tool.ts
-import { join as join7, basename as basename2, relative, isAbsolute } from "path";
-import { homedir as homedir6 } from "os";
+import { join as join8, basename as basename2, relative, isAbsolute } from "path";
+import { homedir as homedir7 } from "os";
 
 // src/lib/state.ts
-import { renameSync, existsSync as existsSync4, mkdirSync as mkdirSync3 } from "fs";
-import { join as join6, dirname } from "path";
+import { renameSync, existsSync as existsSync5, mkdirSync as mkdirSync4 } from "fs";
+import { join as join7, dirname } from "path";
 import { randomUUID } from "crypto";
 var MAX_ACTIVE_FILES = 20;
 var MAX_MODIFIED_FILES = 15;
@@ -1697,8 +1665,8 @@ var FEEDBACK_MAX_LINES = 5000;
 var FEEDBACK_TRIM_TO = 2500;
 async function atomicWrite(filePath, content) {
   const dir = dirname(filePath);
-  if (!existsSync4(dir)) {
-    mkdirSync3(dir, { recursive: true });
+  if (!existsSync5(dir)) {
+    mkdirSync4(dir, { recursive: true });
   }
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
   await Bun.write(tmpPath, content);
@@ -1745,8 +1713,8 @@ function addSearchPattern(memory, pattern) {
   };
 }
 async function loadWorkingMemory(stagingDir) {
-  const filePath = join6(stagingDir, "working-memory.json");
-  if (!existsSync4(filePath))
+  const filePath = join7(stagingDir, "working-memory.json");
+  if (!existsSync5(filePath))
     return null;
   try {
     const file = Bun.file(filePath);
@@ -1757,19 +1725,19 @@ async function loadWorkingMemory(stagingDir) {
   }
 }
 async function saveWorkingMemory(stagingDir, memory) {
-  const filePath = join6(stagingDir, "working-memory.json");
+  const filePath = join7(stagingDir, "working-memory.json");
   await atomicWriteJSON(filePath, memory);
 }
 async function appendFeedback(stagingDir, entry) {
-  const filePath = join6(stagingDir, "feedback.jsonl");
-  if (!existsSync4(stagingDir)) {
-    mkdirSync3(stagingDir, { recursive: true });
+  const filePath = join7(stagingDir, "feedback.jsonl");
+  if (!existsSync5(stagingDir)) {
+    mkdirSync4(stagingDir, { recursive: true });
   }
   const line = JSON.stringify(entry) + `
 `;
   const file = Bun.file(filePath);
   let existing = "";
-  if (existsSync4(filePath)) {
+  if (existsSync5(filePath)) {
     existing = await file.text();
   }
   const combined = existing + line;
@@ -1787,7 +1755,7 @@ async function appendFeedback(stagingDir, entry) {
 
 // src/hooks/post-tool.ts
 function getB12Base() {
-  return process.env.B12_DATA_DIR || join7(homedir6(), ".B12");
+  return process.env.B12_DATA_DIR || join8(homedir7(), ".B12");
 }
 function projectRelativePath(filePath, cwd) {
   if (!filePath)
@@ -1832,7 +1800,7 @@ async function postTool(input, output, deps) {
     } else if (entityType === "search") {
       result.workingMemory = addSearchPattern(result.workingMemory, entity);
     }
-    const stagingDir = deps.stagingDir || join7(getB12Base(), "memory-staging");
+    const stagingDir = deps.stagingDir || join8(getB12Base(), "memory-staging");
     await saveWorkingMemory(stagingDir, result.workingMemory);
   }
   if (toolName === "read" || toolName === "edit") {
@@ -1883,7 +1851,7 @@ ${surfaceText}`;
     }
   }
   try {
-    const stagingDir = deps.stagingDir || join7(getB12Base(), "memory-staging");
+    const stagingDir = deps.stagingDir || join8(getB12Base(), "memory-staging");
     await appendFeedback(stagingDir, {
       timestamp: Math.floor(Date.now() / 1000),
       session_id: sessionId,
@@ -1900,49 +1868,20 @@ import { mkdirSync as mkdirSync5, writeFileSync, readdirSync as readdirSync2, st
 import { homedir as homedir8 } from "os";
 
 // src/lib/statements.ts
-import { execFile } from "child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync5, mkdirSync as mkdirSync4 } from "fs";
-import { join as join8 } from "path";
-import { homedir as homedir7 } from "os";
-function runPython(input, timeout) {
-  const hookDir = process.env.B12_HOOK_DIR || join8(homedir7(), ".B12", "hooks");
-  const venvPython = join8(homedir7(), ".local", "b12-venv", "bin", "python3");
-  const { PATH, HOME, B12_DISABLE_PII_SCRUB } = process.env;
-  return new Promise((resolve, reject) => {
-    const child = execFile(existsSync5(venvPython) ? venvPython : "python3", [join8(hookDir, "scripts", "opencode_extract.py")], { timeout, maxBuffer: Infinity, env: { PATH, HOME, B12_DISABLE_PII_SCRUB } }, (err, stdout, stderr) => {
-      if (!err)
-        resolve(stdout);
-      else if (err.killed)
-        reject(new Error(`stopped after ${timeout} ms`));
-      else
-        reject(new Error(stderr.trim().split(`
-`).pop() || err.message));
-    });
-    child.stdin.on("error", () => {});
-    child.stdin.end(input);
-  });
-}
-function logError(err) {
-  try {
-    const dir = join8(process.env.B12_DATA_DIR || join8(homedir7(), ".B12"), "memory-logs");
-    mkdirSync4(dir, { recursive: true });
-    const reason = String(err).replace(/\s+/g, " ");
-    appendFileSync2(join8(dir, "memory-errors.log"), `[${new Date().toISOString()}] OpenCode extraction: ${reason}
-`);
-  } catch {}
-}
+var known = new Map;
 async function extractStatements(texts, timeout = 1e4) {
-  if (texts.length === 0)
-    return [];
-  try {
-    const lists = JSON.parse(await runPython(JSON.stringify({ texts }), timeout));
-    if (lists?.length !== texts.length)
-      throw new Error("unexpected output");
-    return lists;
-  } catch (err) {
-    logError(err);
-    return texts.map(() => []);
+  const fresh = [...new Set(texts)].filter((text) => !known.has(text));
+  if (fresh.length > 0) {
+    try {
+      const lists = JSON.parse(await runPython("opencode_extract.py", [], JSON.stringify({ texts: fresh }), timeout));
+      if (lists?.length !== fresh.length)
+        throw new Error("unexpected output");
+      fresh.forEach((text, i) => known.set(text, lists[i]));
+    } catch (err) {
+      logError("extraction", err);
+    }
   }
+  return texts.map((text) => known.get(text) ?? []);
 }
 
 // src/hooks/pre-compact.ts
@@ -1992,7 +1931,7 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
     const priority = Math.max(ext.score, PRIORITY_WEIGHTS[ext.category] ?? 2);
     scoredItems.push({ priority, category: ext.category, text: ext.content });
   }
-  scoredItems.sort((a, b) => b.priority - a.priority);
+  scoredItems.reverse().sort((a, b) => b.priority - a.priority);
   const seen = new Set;
   const uniqueItems = [];
   for (const item of scoredItems) {
@@ -2229,8 +2168,6 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   const workflows = [];
   const fileConventions = [];
   const corrections = [];
-  const infrastructure = [];
-  const contentItems = [];
   const extractedItems = [];
   const userRequests = [];
   const filesModified = [];
@@ -2253,15 +2190,15 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
     replies.push(text);
     filesModified.push(...extractModifiedFileTokens(text));
   }
-  const categoryMap = {
-    implicit_decision: "decision",
-    tool_pref: "preference"
+  const mapped = {
+    implicit_decision: { category: "decision", score: 8 },
+    tool_pref: { category: "preference", score: 9 }
   };
   for (const statements of await extractStatements(replies)) {
     for (const ext of statements) {
-      const category = categoryMap[ext.category] || ext.category;
-      extractedItems.push({ content: ext.content, category, score: ext.score });
-      switch (category) {
+      const item = { ...ext, ...mapped[ext.category] };
+      extractedItems.push(item);
+      switch (item.category) {
         case "decision":
           decisions.push(ext.content);
           break;
@@ -2285,12 +2222,6 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
           break;
         case "correction":
           corrections.push(ext.content);
-          break;
-        case "infrastructure":
-          infrastructure.push(ext.content);
-          break;
-        case "content":
-          contentItems.push(ext.content);
           break;
       }
     }
@@ -2369,32 +2300,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
 `, 2000)) : summary);
   const handoffFile = join10(summaryDir, `${project}-handoff.md`);
   atomicWrite2(handoffFile, summary);
-  const allItems = [
-    ...decisions.map((d) => ({ content: d, category: "decision", score: 8 })),
-    ...errors.map((e) => ({ content: e, category: "error", score: 8 })),
-    ...learnings.map((l) => ({ content: l, category: "learning", score: 7 })),
-    ...preferences.map((p) => ({ content: p, category: "preference", score: 9 })),
-    ...architecture.map((a) => ({ content: a, category: "architecture", score: 7 })),
-    ...workflows.map((w) => ({ content: w, category: "workflow", score: 6 })),
-    ...fileConventions.map((f) => ({ content: f, category: "file_convention", score: 6 })),
-    ...corrections.map((c) => ({ content: c, category: "correction", score: 8 })),
-    ...infrastructure.map((i) => ({ content: i, category: "infrastructure", score: 5 })),
-    ...contentItems.map((c) => ({ content: c, category: "content", score: 6 })),
-    ...extractedItems.filter((item) => ![
-      "decision",
-      "error",
-      "learning",
-      "preference",
-      "architecture",
-      "workflow",
-      "file_convention",
-      "correction",
-      "infrastructure",
-      "content"
-    ].includes(item.category))
-  ];
-  allItems.sort((a, b) => b.score - a.score);
-  const topItems = allItems.filter((item) => item.score >= 6).slice(0, 20);
+  const topItems = extractedItems.filter((item) => item.score >= 6).reverse().sort((a, b) => b.score - a.score).slice(0, 20);
   let embeddings = null;
   if (topItems.length > 0) {
     const texts = topItems.map((item) => `[${item.category}] ${item.content}`);

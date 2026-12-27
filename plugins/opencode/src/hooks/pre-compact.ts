@@ -68,7 +68,8 @@ export async function preCompact(
     scoredItems.push({ priority, category: ext.category, text: ext.content })
   }
 
-  scoredItems.sort((a, b) => b.priority - a.priority)
+  // The latest first among those of equal weight: the sort keeps their order.
+  scoredItems.reverse().sort((a, b) => b.priority - a.priority)
 
   const seen = new Set<string>()
   const uniqueItems: ScoredItem[] = []

@@ -31,7 +31,7 @@ def statements(text):
     if sp.summary_filter(text):
         return []
     return [{'content': content, 'category': category, 'score': score}
-            for content, category, score in sp.extract_statements(text, PATTERNS)]
+            for content, category, score in sp.extract_statements(text, PATTERNS, limit=None)]
 
 
 if __name__ == '__main__':

@@ -87,3 +87,20 @@ test("preCompact keeps a long statement whole, also when it stands late in the r
   expect(summary).toContain(`  [decision] ${sentence}\n`)
   expect(stored).toEqual([`[decision] ${sentence}`])
 })
+
+test("preCompact prefers the latest statements when not all of them fit", async () => {
+  const base = makeBase()
+  const stored: string[] = []
+  const db = { store: (entry: { content: string }) => ({ id: stored.push(entry.content) }), storeEmbedding: () => {} }
+  const decision = (n: number) => `For gate ${n} of the station we decided to print the departure times in two columns, because the ` +
+    "travellers read them from the stairs, and one long column does not leave enough room for the names of the stops in between."
+
+  const summary = await preCompact(
+    Array.from({ length: 50 }, (_, n) => ({ role: "assistant", content: decision(n + 1) })),
+    "session-latest", "demo", base, db as any,
+  )
+
+  expect(stored).toEqual([50, 49, 48, 47, 46].map((n) => `[decision] ${decision(n)}`))
+  expect(summary).toContain(`RECENT WORK:\n  [decision] ${decision(50)}\n  [decision] ${decision(49)}\n`)
+  expect(summary).not.toContain(decision(1))
+})

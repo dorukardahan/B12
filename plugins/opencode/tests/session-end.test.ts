@@ -75,6 +75,37 @@ test("sessionEnd marks statements as whole and cuts no line of the global summar
   expect(global).toEqual(project.slice(0, global.length))
 })
 
+test("sessionEnd stores the latest of more statements than it takes, and keeps the order of the summary", async () => {
+  const base = makeBase()
+  const stored: string[] = []
+  const db = { store: (entry: { content: string }) => ({ id: stored.push(entry.content) }), storeEmbedding: () => {} }
+  const decision = (n: number) => `We decided to give shelf ${n} of the store its own colour on the map.`
+
+  await sessionEnd(
+    [
+      { role: "assistant", content: "Always use the metric system for the sizes of the shelves." },
+      ...Array.from({ length: 23 }, (_, n) => ({ role: "assistant" as const, content: decision(n + 1) })),
+      { role: "assistant", content: "The map was empty because the error was caused by a missing index on the shelves table." },
+    ],
+    "sess-latest", "demo", base, db as any,
+  )
+
+  expect(stored).toHaveLength(20)
+  expect(stored[0]).toStartWith("[preference]")   // weighs more, although it is the oldest
+  expect(stored[1]).toStartWith("[error]")
+  expect(stored.slice(2)).toEqual(Array.from({ length: 18 }, (_, n) => `[decision] ${decision(23 - n)}`))
+  const summary = readFileSync(join(base, "memory-summaries", "demo-latest.md"), "utf-8")
+  expect(summary).toContain(`## Decisions Made\n- ${decision(1)}\n- ${decision(2)}\n`)
+})
+
+test("sessionEnd stores the latest statement of one reply that holds more than it takes", async () => {
+  const decisions = Array.from({ length: 24 }, (_, n) => `We decided to give room ${n + 1} of the museum its own colour on the plan.`)
+
+  const stored = await storedAfter(decisions.join("\n\n"))
+
+  expect(stored).toEqual(decisions.slice(4).reverse().map((d) => `[decision] ${d}`))
+})
+
 test("sessionEnd stores nothing when the extraction fails", async () => {
   const scripts = process.env.B12_HOOK_DIR
   process.env.B12_HOOK_DIR = "/nonexistent"

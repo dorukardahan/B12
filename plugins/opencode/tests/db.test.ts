@@ -663,21 +663,6 @@ describe("B12Database.getGraphNeighbors", () => {
   })
 })
 
-// ── B12Database.getSessionContext ───────────────────────────────────────────
-
-describe("B12Database.getSessionContext", () => {
-  test("returns project + universal memories and nulls when absent", () => {
-    ctx.db.store({ content: "proj fact", tags: "proj:demo", memory_type: "fact" })
-    ctx.db.store({ content: "universal fact", memory_type: "fact" })
-
-    const c = ctx.db.getSessionContext("demo")
-    expect(c.projectMemories.length).toBeGreaterThan(0)
-    expect(c.projectMemories[0].content).toContain("proj fact")
-    expect(c.universalMemories.length).toBeGreaterThan(0)
-    expect(c.lastSessionSummary).toBeNull()
-  })
-})
-
 // ── B12Database.storeWorkingMemory ──────────────────────────────────────────
 
 describe("B12Database.storeWorkingMemory", () => {

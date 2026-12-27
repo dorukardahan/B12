@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "fs"
 import { homedir } from "os"
 import type { B12Database } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
+import { logError, runPython } from "../lib/python.js"
 
 const CHAR_BUDGET = 6000
 
@@ -53,26 +54,16 @@ export async function sessionStart(
     }
   }
 
-  const context = db.getSessionContext(project)
-
-  if (context.projectMemories.length > 0) {
-    const lines = context.projectMemories
-      .map((m) => `[${m.memory_type || "general"}] ${m.content}`)
-      .join("\n")
-    if (totalChars + lines.length < CHAR_BUDGET) {
-      sections.push(`## Project Memories (${project})\n${lines}`)
-      totalChars += lines.length
+  try {
+    const memories = (await runPython("start_memories.py", [db.path, project], "", 5_000)).trim()
+    if (!memories) throw new Error("no memories of this project")
+    const section = `## ${memories}`
+    if (totalChars + section.length < CHAR_BUDGET) {
+      sections.push(section)
+      totalChars += section.length
     }
-  }
-
-  if (context.universalMemories.length > 0) {
-    const lines = context.universalMemories
-      .map((m) => `[${m.memory_type || "general"}] ${m.content}`)
-      .join("\n")
-    if (totalChars + lines.length < CHAR_BUDGET) {
-      sections.push(`## Cross-Project Knowledge\n${lines}`)
-      totalChars += lines.length
-    }
+  } catch (err) {
+    logError("start list", err)
   }
 
   const guardrails = db.getContentGuardrails()

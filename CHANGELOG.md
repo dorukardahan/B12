@@ -5,12 +5,14 @@ All notable changes to B12 are documented in this file.
 ## [Unreleased]
 
 ### Changed
-- A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex shows the same list.
+- A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex and OpenCode show the same list.
+- OpenCode stores whole sentences, picked the same way as in the other tools. Before, it stored the match alone, cut at 200 or 300 characters, so it often kept half a sentence. It no longer stores sentences from files and command output, which the agent never said.
 
 ### Fixed
 - The start text no longer shows a memory twice.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
 - Projects with a dot, a space or an apostrophe in their name get their memories at the start.
+- Long OpenCode sessions: what is decided late is stored too. Once twenty statements were found, later ones of the same weight never were. And a turn reads only the new replies, not the whole session again.
 
 ## [v11.87.0] — 2026-12-27
 

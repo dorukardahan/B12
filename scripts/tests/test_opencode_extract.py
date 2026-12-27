@@ -38,6 +38,11 @@ def test_recited_session_summary_is_skipped():
     assert _run(["# Session Summary\n\n## Decisions Made\n- We decided to keep the parser in a worker thread."]) == [[]]
 
 
+def test_no_statement_of_a_long_reply_is_dropped():
+    decisions = [f"We decided to give room {n} of the museum its own colour on the plan." for n in range(24)]
+    assert [s["content"] for s in _run(["\n\n".join(decisions)])[0]] == decisions
+
+
 def test_no_texts():
     assert _run([]) == []
 

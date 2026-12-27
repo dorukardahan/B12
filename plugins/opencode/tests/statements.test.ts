@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { extractStatements } from "../src/lib/statements"
@@ -56,4 +56,30 @@ test("extractStatements does not throw when the log cannot be written either", a
   process.env.B12_DATA_DIR = "/dev/null"
 
   expect(await extractStatements(["We decided to keep it."])).toEqual([[]])
+})
+
+test("extractStatements sends only texts it has not read yet, and starts nothing without one", async () => {
+  // Answers each text with itself, and notes what each run was sent.
+  const script = `import json, os, sys
+texts = json.load(sys.stdin)["texts"]
+with open(os.path.join(os.path.dirname(__file__), "runs"), "a") as f:
+    f.write(json.dumps(texts) + "\\n")
+if "broken" in texts:
+    sys.exit("broken")
+print(json.dumps([[{"content": t, "category": "decision", "score": 8}] for t in texts]))`
+  const runs = () => readFileSync(join(base, "scripts", "runs"), "utf-8").trim().split("\n").map((line) => JSON.parse(line))
+  const contents = async (...texts: string[]) => (await extractStatements(texts)).map((list) => list.map((s) => s.content))
+  process.env.B12_HOOK_DIR = base
+  mkdirSync(join(base, "scripts"))
+  writeFileSync(join(base, "scripts", "opencode_extract.py"), script)
+
+  expect(await contents("first", "second", "first")).toEqual([["first"], ["second"], ["first"]])
+  expect(await contents("first", "second", "third")).toEqual([["first"], ["second"], ["third"]])
+  expect(await contents("third", "first")).toEqual([["third"], ["first"]])
+  expect(runs()).toEqual([["first", "second"], ["third"]])
+
+  expect(await contents("first", "broken", "fourth")).toEqual([["first"], [], []])
+  expect(await contents("first", "fourth")).toEqual([["first"], ["fourth"]])
+  expect(runs().slice(2)).toEqual([["broken", "fourth"], ["fourth"]])
+  expect(existsSync(join(base, "memory-logs", "memory-errors.log"))).toBe(true)
 })

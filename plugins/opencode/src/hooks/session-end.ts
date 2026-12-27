@@ -52,8 +52,6 @@ export async function sessionEnd(
   const workflows: string[] = []
   const fileConventions: string[] = []
   const corrections: string[] = []
-  const infrastructure: string[] = []
-  const contentItems: string[] = []
   const extractedItems: Statement[] = []
   const userRequests: string[] = []
   const filesModified: string[] = []
@@ -77,16 +75,16 @@ export async function sessionEnd(
     filesModified.push(...extractModifiedFileTokens(text))
   }
 
-  const categoryMap: Record<string, string> = {
-    implicit_decision: "decision",
-    tool_pref: "preference",
+  const mapped: Record<string, { category: string; score: number }> = {
+    implicit_decision: { category: "decision", score: 8 },
+    tool_pref: { category: "preference", score: 9 },
   }
   for (const statements of await extractStatements(replies)) {
     for (const ext of statements) {
-      const category = categoryMap[ext.category] || ext.category
-      extractedItems.push({ content: ext.content, category, score: ext.score })
+      const item = { ...ext, ...mapped[ext.category] }
+      extractedItems.push(item)
 
-      switch (category) {
+      switch (item.category) {
         case "decision":
           decisions.push(ext.content)
           break
@@ -110,12 +108,6 @@ export async function sessionEnd(
           break
         case "correction":
           corrections.push(ext.content)
-          break
-        case "infrastructure":
-          infrastructure.push(ext.content)
-          break
-        case "content":
-          contentItems.push(ext.content)
           break
       }
     }
@@ -198,33 +190,12 @@ export async function sessionEnd(
   const handoffFile = join(summaryDir, `${project}-handoff.md`)
   atomicWrite(handoffFile, summary)
 
-  const allItems: Statement[] = [
-    ...decisions.map((d) => ({ content: d, category: "decision", score: 8 })),
-    ...errors.map((e) => ({ content: e, category: "error", score: 8 })),
-    ...learnings.map((l) => ({ content: l, category: "learning", score: 7 })),
-    ...preferences.map((p) => ({ content: p, category: "preference", score: 9 })),
-    ...architecture.map((a) => ({ content: a, category: "architecture", score: 7 })),
-    ...workflows.map((w) => ({ content: w, category: "workflow", score: 6 })),
-    ...fileConventions.map((f) => ({ content: f, category: "file_convention", score: 6 })),
-    ...corrections.map((c) => ({ content: c, category: "correction", score: 8 })),
-    ...infrastructure.map((i) => ({ content: i, category: "infrastructure", score: 5 })),
-    ...contentItems.map((c) => ({ content: c, category: "content", score: 6 })),
-    ...extractedItems.filter((item) => ![
-      "decision",
-      "error",
-      "learning",
-      "preference",
-      "architecture",
-      "workflow",
-      "file_convention",
-      "correction",
-      "infrastructure",
-      "content",
-    ].includes(item.category)),
-  ]
-
-  allItems.sort((a, b) => b.score - a.score)
-  const topItems = allItems.filter((item) => item.score >= 6).slice(0, 20)
+  // The latest first among those of equal weight: the sort keeps their order.
+  const topItems = extractedItems
+    .filter((item) => item.score >= 6)
+    .reverse()
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 20)
 
   let embeddings: string[] | null = null
   if (topItems.length > 0) {
