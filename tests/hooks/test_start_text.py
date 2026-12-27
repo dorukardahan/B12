@@ -95,6 +95,13 @@ def test_letters_count_and_not_bytes(locale, hooks_dir, hook_env):
 
 
 @pytest.mark.parametrize("hook", ["memory-session-start.sh", "memory-codex-session-start.sh"])
+def test_the_session_is_named_where_nothing_is_stored_yet(hook, hooks_dir, hook_env, tmp_path):
+    """memory_forget needs the id, also in the first session of a project."""
+    r = subprocess.run(["bash", str(hooks_dir / hook)], env=hook_env, check=True, capture_output=True, text=True, timeout=60, input=json.dumps({"session_id": "first-1", "source": "startup", "cwd": str(tmp_path)}))
+    assert " Session: first-1." in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"].split("\n")[0]
+
+
+@pytest.mark.parametrize("hook", ["memory-session-start.sh", "memory-codex-session-start.sh"])
 def test_a_subfolder_shows_the_memories_of_its_project(hook, hooks_dir, hook_env):
     folder = Path(hook_env["HOME"]) / "demo" / "src" / "parser"
     folder.mkdir(parents=True)
@@ -103,4 +110,3 @@ def test_a_subfolder_shows_the_memories_of_its_project(hook, hooks_dir, hook_env
     r = subprocess.run(["bash", str(hooks_dir / hook)], env=hook_env, check=True, capture_output=True, text=True, timeout=60, input=json.dumps({"session_id": "sub", "source": "startup", "cwd": str(folder)}))
     text = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "- 2001-09-11 [decision] The parser is slow.\n- 2001-09-10 [decision] The backup runs at night." in text
-    assert "Session: sub" in text   # memory_forget needs the id

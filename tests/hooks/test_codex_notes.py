@@ -106,7 +106,7 @@ def _start(hooks_dir, env, source, **payload):
 def test_a_codex_session_gets_its_notes_back(hooks_dir, hook_env, tmp_path):
     path = _write(tmp_path)
     assert sn.notes(str(path)) == NOTES
-    assert _start(hooks_dir, hook_env, "compact", transcript_path=str(path)).startswith("🗒 Where this session stood before the compaction:\n" + NOTES + "\n\n---")
+    assert _start(hooks_dir, hook_env, "compact", transcript_path=str(path)).startswith("B12 memory. Session: c-1.\n\n🗒 Where this session stood before the compaction:\n" + NOTES + "\n\n---")
     for source, more in (("startup", {"transcript_path": str(path)}), ("compact", {"transcript_path": None}), ("compact", {"transcript_path": str(tmp_path / "gone")})):
         assert "Where this session stood" not in _start(hooks_dir, hook_env, source, **more)
 
@@ -118,7 +118,7 @@ def test_the_notes_stand_before_what_may_be_cut(hooks_dir, hook_env, tmp_path):
     goal.parent.mkdir()
     goal.write_text("Rebuild the parser.\n" * 600)
     text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
-    assert text.startswith("🗒 Where this session stood before the compaction:\n" + NOTES) and "Rebuild the parser." in text
+    assert text.startswith("B12 memory. Session: c-1.\n\n🗒 Where this session stood before the compaction:\n" + NOTES) and "Rebuild the parser." in text
     goal.unlink()
     text = _start(hooks_dir, hook_env, "compact", transcript_path=str(_write(tmp_path)))
     assert 0 < text.index("QUESTION TO THE USER") < text.index("📚 Project memories (demo), the newest first:\n- 2001-09-09 [decision] The backup runs at night.")
@@ -134,7 +134,7 @@ def test_a_broken_reader_leaves_a_trace(hook, hooks_dir, hook_env, tmp_path):
     r = subprocess.run(["bash", str(broken / f"memory-codex-{hook}.sh")], env={**hook_env, "B12_HOOK_DIR": str(broken)}, capture_output=True, text=True, timeout=60,
                        input=json.dumps({"session_id": "c-1", "cwd": "/w/demo", "source": "compact", "transcript_path": str(_write(tmp_path))}))
     logs = Path(hook_env["B12_DATA_DIR"]) / "memory-logs"
-    assert (r.returncode, r.stdout, r.stderr) == (0, "", "") and any("rror" in f.read_text() for f in logs.glob("codex-hook-errors.log"))
+    assert (r.returncode, r.stderr) == (0, "") and "Where this session stood" not in r.stdout and any("rror" in f.read_text() for f in logs.glob("codex-hook-errors.log"))
 
 
 def test_the_summary_of_a_compaction_is_no_reply(stored, tmp_path):

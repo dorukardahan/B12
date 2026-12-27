@@ -59,6 +59,9 @@
   #   2. The memories of this project that were stored on purpose
   #      (scripts/start_memories.py, as in Claude Code).
   BODY=""
+  [ "$SID" != unknown ] && BODY="B12 memory. Session: ${SID}.
+
+"   # memory_forget needs the id
 
   if [ "$SOURCE" = "compact" ] && [ -f "$TRANSCRIPT" ]; then
     NOTES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/session_note.py" "$TRANSCRIPT")
@@ -98,16 +101,12 @@ ${GOAL_BODY}
 "
   fi
 
-  # Empty-body guard — no JSON output at all is the cleanest signal to
-  # Codex that the hook had nothing to add. Returning an empty
-  # additionalContext would still surface a useless header in the model
-  # view.
+  # Empty-body guard (no id, and nothing found) — no JSON output at all is the
+  # cleanest signal to Codex that the hook had nothing to add. Returning an empty
+  # additionalContext would still surface a useless header in the model view.
   if [ -z "$BODY" ]; then
     exit 0
   fi
-  [ "$SID" != unknown ] && BODY="${BODY}
-Session: ${SID}
-"
 
   # Tier the emission through the spillover helper. If the helper isn't
   # loaded (deployment regression — see install.sh copy_hooks fix from
