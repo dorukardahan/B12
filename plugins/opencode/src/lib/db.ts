@@ -273,7 +273,7 @@ export class B12Database {
     return this.db;
   }
 
-  store(options: StoreOptions): { hash: string; id: number } {
+  store(options: StoreOptions): { hash: string; id: number; existed?: boolean } {
     return this.transaction(() => this.storeLocked(options));
   }
 
@@ -291,7 +291,7 @@ export class B12Database {
     }
   }
 
-  private storeLocked(options: StoreOptions): { hash: string; id: number } {
+  private storeLocked(options: StoreOptions): { hash: string; id: number; existed?: boolean } {
     const { valid_until } = options;
     // Secret hygiene (parity with the Python write paths): detect on the RAW
     // content (so the importance cap applies even under the B12_DISABLE_PII_SCRUB
@@ -325,7 +325,7 @@ export class B12Database {
       .get(contentHash) as { id: number; deleted_at: number | null; tags?: string; metadata?: string; valid_until?: string | null } | null;
 
     if (existing && options.keepExisting) {
-      return { hash: contentHash, id: existing.id };
+      return { hash: contentHash, id: existing.id, existed: true };
     }
     if (existing && existing.deleted_at !== null) {
       this.db

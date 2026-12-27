@@ -1,9 +1,9 @@
 import { join } from "path"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import { isBusy, isRefusedAsForgotten, sessionForgotten, type B12Database } from "../lib/db.js"
+import { storeCaptures } from "../lib/captures.js"
+import { sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractStatements } from "../lib/statements.js"
-import { logError } from "../lib/python.js"
 import { scrubSecrets } from "../lib/scrubber.js"
 
 const CHAR_BUDGET = 8000
@@ -124,48 +124,28 @@ export async function preCompact(
     writeFileSync(stageFile, summary, "utf-8")
   }
 
-  const highValue = uniqueItems
-    .filter((item) => item.priority >= 8 && item.text.length > 30)
-    .slice(0, 5)
-
-  if (highValue.length > 0) {
-    await storeHighValue(highValue, project, sessionId, db)
-  }
+  const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30)
+  storeCaptures(db, sessionId, highValue.map((item) => ({
+    text: item.text,
+    row: {
+      content: `[${item.category}] ${item.text}`,
+      tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
+      memory_type: item.category,
+      metadata: {
+        project,
+        type: item.category,
+        importance_score: 1.5,
+        source: "precompact",
+        session_id: sessionId,
+        extraction_method: "precompact_plugin",
+        whole: true,
+      },
+    },
+  })), 5)
 
   cleanupOldStaging(stagingDir)
 
   return summary
-}
-
-async function storeHighValue(
-  items: ScoredItem[],
-  project: string,
-  sessionId: string,
-  db: B12Database
-): Promise<void> {
-  for (const item of items) {
-    try {
-      db.store({
-        content: `[${item.category}] ${item.text}`,
-        tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
-        memory_type: item.category,
-        keepExisting: true,
-        metadata: {
-          project,
-          type: item.category,
-          importance_score: 1.5,
-          source: "precompact",
-          session_id: sessionId,
-          extraction_method: "precompact_plugin",
-          whole: true,
-        },
-      })
-    } catch (err) {
-      if (isRefusedAsForgotten(err)) break
-      logError("store", err)
-      if (isBusy(err)) break   // the next ones would wait as long; the next turn stores them all
-    }
-  }
 }
 
 function cleanupOldStaging(stagingDir: string): void {

@@ -157,3 +157,11 @@ test("changes the arguments in place, because OpenCode calls the tool with the o
 
   expect((args.metadata as any).tags).toEqual(["proj:demo", "user:opencode"])
 })
+
+test("keeps metadata that comes as JSON text", () => {
+  const out = run("B12_memory_store", { content: "x", metadata: '{"type": "decision", "importance_score": 1.5, "tags": "topic:doors"}' }) as any
+
+  expect(out.metadata).toEqual({ type: "decision", importance_score: 1.5, tags: ["topic:doors", "proj:demo", "user:opencode"] })
+  for (const metadata of ['["a"]', "null", "7", '{"broken'])
+    expect((run("B12_memory_store", { content: "x", metadata }) as any).metadata).toEqual({ tags: ["proj:demo", "user:opencode"] })
+})

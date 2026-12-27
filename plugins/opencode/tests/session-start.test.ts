@@ -115,3 +115,16 @@ test("sessionStart takes the memories of the project a subfolder belongs to", as
   writeFileSync(join(base, "demo", "web", "package.json"), "{}")   // a project of its own, as in b12_parent_project
   expect(await list("demo", "web")).toEqual([false, false])
 })
+
+test("sessionStart leaves out only the part that fails", async () => {
+  const { base, db } = makeStore()
+  mkdirSync(join(base, "memory-summaries", "demo-latest.md"), { recursive: true })   // cannot be read as a file
+  mkdirSync(join(base, "user-profile.md"))
+
+  const context = await sessionStart("demo", "ses_1", { ...db, getContentGuardrails: () => { throw new Error("no such column: strength") } })
+
+  expect(context).toStartWith("## B12 Memory\nSession: ses_1\n\n## Project memories (demo)")
+  const log = readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8")
+  expect(log.trim().split("\n")).toHaveLength(3)
+  expect(log).toContain("OpenCode guardrails: Error: no such column: strength")
+})

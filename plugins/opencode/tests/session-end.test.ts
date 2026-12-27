@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "path"
 import { tmpdir } from "os"
 import { B12Database } from "../src/lib/db"
+import { preCompact } from "../src/hooks/pre-compact"
 import { buildAtomicTempPath, extractModifiedFileTokens, sessionEnd } from "../src/hooks/session-end"
 
 const tempDirs: string[] = []
@@ -22,11 +23,12 @@ function makeBase(): string {
   return base
 }
 
+let sessions = 0   // each its own: a session offers nothing twice
 async function storedAfter(reply: string): Promise<string[]> {
   const base = makeBase()
   const stored: string[] = []
   const db = { store: (entry: { content: string }) => ({ id: stored.push(entry.content) }), storeEmbedding: () => {} }
-  await sessionEnd([{ role: "assistant", content: reply }], "sess-whole", "demo", base, db as any)
+  await sessionEnd([{ role: "assistant", content: reply }], `sess-whole-${++sessions}`, "demo", base, db as any)
   return stored
 }
 
@@ -96,7 +98,7 @@ test("sessionEnd stores the latest of more statements than it takes, and keeps t
   expect(stored[1]).toStartWith("[error]")
   expect(stored.slice(2)).toEqual(Array.from({ length: 18 }, (_, n) => `[decision] ${decision(23 - n)}`))
   const summary = readFileSync(join(base, "memory-summaries", "demo-latest.md"), "utf-8")
-  expect(summary).toContain(`## Decisions Made\n- ${decision(1)}\n- ${decision(2)}\n`)
+  expect(summary).toContain(`## Decisions Made\n${[19, 20, 21, 22, 23].map((n) => `- ${decision(n)}\n`).join("")}\n`)
 })
 
 test("sessionEnd stores the latest statement of one reply that holds more than it takes", async () => {
@@ -300,4 +302,80 @@ test("sessionEnd stops without an error in the log when the store refuses a forg
   await end("ses_9876543210abcdef")   // the store takes rows of other sessions
   expect(db.raw.prepare("SELECT count(*) AS n FROM memories").get().n).toBe(2)
   db.close()
+})
+
+function realStore(base: string): B12Database {
+  const db = new B12Database(join(base, "store.db"))
+  db.raw.exec("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, content_hash TEXT UNIQUE, memory_type TEXT, tags TEXT, metadata TEXT, created_at REAL, updated_at REAL, created_at_iso TEXT, updated_at_iso TEXT, deleted_at REAL, strength REAL, valid_until TEXT)")
+  return db
+}
+const contents = (db: B12Database) => db.raw.prepare("SELECT content FROM memories ORDER BY id").all().map((row) => row.content)
+const reply = (content: string) => ({ role: "assistant" as const, content })
+
+test("sessionEnd and preCompact do not bring back a memory that was erased, and store what is new", async () => {
+  const base = makeBase(), db = realStore(base)
+  const erased = "Let's use the red door for the parcels, because the green one sticks in the winter and nobody hears the bell."
+  const messages = [reply(erased)]
+  await sessionEnd(messages, "ses_erased", "demo", base, db)
+  expect(contents(db)).toEqual([`[decision] ${erased}`])
+  db.raw.exec("DELETE FROM memories")
+
+  await sessionEnd(messages, "ses_erased", "demo", base, db)
+  await preCompact(messages, "ses_erased", "demo", base, db)
+  messages.push(reply("We decided to paint the letter box yellow, because the old colour was hard to see."))
+  await sessionEnd(messages, "ses_erased", "demo", base, db)
+
+  expect(contents(db)).toEqual(["[decision] We decided to paint the letter box yellow, because the old colour was hard to see."])
+  db.close()
+})
+
+test("sessionEnd offers a statement again when the store was busy", async () => {
+  const base = makeBase(), db = realStore(base), store = db.store.bind(db)
+  const messages = [reply("We decided to put the bench beside the pond, because the shade is there in the afternoon.")]
+  db.store = () => { throw new Error("database is locked") }
+  await sessionEnd(messages, "ses_busy", "demo", base, db)
+  db.store = store
+
+  await sessionEnd(messages, "ses_busy", "demo", base, db)
+
+  expect(contents(db)).toHaveLength(1)
+  db.close()
+})
+
+test("sessionEnd gives no place to what is in the store already or said twice", async () => {
+  const base = makeBase(), db = realStore(base)
+  const decision = (n: number) => `We decided to give tower ${n} of the castle its own flag on the wall.`
+  const learning = "I learned that the bridge of the castle opens only when the wind is weak."
+  const old = Array.from({ length: 20 }, (_, n) => reply(decision(n)))
+  await sessionEnd(old, "ses_places", "demo", base, db)
+  expect(contents(db)).toHaveLength(20)
+
+  await sessionEnd([...old, ...old, reply(learning)], "ses_places", "demo", base, db)
+  expect(contents(db).slice(20)).toEqual([`[learning] ${learning}`])
+
+  db.raw.exec("DELETE FROM memories WHERE memory_type = 'learning'")
+  await sessionEnd([...old, reply(learning)], "ses_places_2", "demo", base, db)   // as another process: "run --continue"
+  expect(contents(db).slice(20)).toEqual([`[learning] ${learning}`])
+  db.close()
+})
+
+test("sessionEnd keeps a password with a slash and a dot out of the files of the summary", async () => {
+  const base = makeBase()
+
+  await sessionEnd([reply("I changed src/a.ts and set the new value.\npassword: Zebra77/Zebra88.Zebra99 \nThe page works again with it.")],
+    "ses_files", "demo", base, { path: join(base, "store.db"), store: () => ({ id: 1 }) } as any)
+
+  const summary = readFileSync(join(base, "memory-summaries", "demo-latest.md"), "utf-8")
+  expect(summary).toContain("## Files Modified\n- src/a.ts\n")
+  expect(summary).not.toContain("Zebra")
+})
+
+test("sessionEnd shows the latest requests of the user, in their order", async () => {
+  const base = makeBase()
+
+  await sessionEnd(Array.from({ length: 14 }, (_, n) => ({ role: "user" as const, content: `Please look at window ${n === 13 ? 6 : n}` })),
+    "ses_requests", "demo", base, { path: join(base, "store.db"), store: () => ({ id: 1 }) } as any)
+
+  const requests = readFileSync(join(base, "memory-summaries", "demo-latest.md"), "utf-8").match(/window \d+/g)
+  expect(requests).toEqual([3, 4, 5, 7, 8, 9, 10, 11, 12, 6].map((n) => `window ${n}`))
 })

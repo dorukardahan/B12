@@ -22,7 +22,10 @@ export function tagEnforce(
   if (input.tool !== "B12_memory_store" && input.tool !== "mcp__B12__memory_store") return
 
   const args = output.args
-  const metadataRaw = args.metadata as Record<string, unknown> | undefined
+  let metadataRaw = args.metadata as Record<string, unknown> | undefined
+  if (typeof metadataRaw === "string") {   // the server takes it as JSON text too
+    try { metadataRaw = JSON.parse(metadataRaw) } catch {}
+  }
   const metadata =
     metadataRaw && typeof metadataRaw === "object" && !Array.isArray(metadataRaw)
       ? { ...metadataRaw }

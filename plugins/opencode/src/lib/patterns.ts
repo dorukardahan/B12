@@ -88,13 +88,14 @@ export function extractMacroVerbs(
   return out
 }
 
+/** The latest `maxCount` different items, in the order of the session. */
 export function dedup(items: string[], maxCount: number = 5): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
-  for (const item of items) {
+  for (const item of [...items].reverse()) {
     const short = item.slice(0, 80);
     if (!seen.has(short) && result.length < maxCount) {
-      result.push(item);
+      result.unshift(item);
       seen.add(short);
     }
   }

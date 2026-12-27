@@ -4,9 +4,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "opencode_extract.py"
+sys.path.insert(0, str(SCRIPT.parent))
+from opencode_extract import statements  # noqa: E402
 
 
 def _run(texts: list[str]) -> list[list[dict]]:
@@ -59,6 +64,15 @@ def test_statements_come_in_the_order_of_the_reply():
     # What is said twice stands where it is said last.
     assert [s["content"] for s in found] == [decision, password.replace("ZebraZebra77ZebraZebra88", "[REDACTED:generic]"), f"{error[:-1]} on the server.", blocker, error]
     assert [s["category"] for s in found] == ["decision", "decision", "error", "blocker", "error"]
+
+
+@pytest.mark.parametrize("word", ["iVBORw0KGgo" * 3000, "data:image/png;base64," + "QUJDi" * 6000, "0f1e2d3c" * 4000, '{"id":1,"ok":true},' * 4600, "a" + " " * 30_000 + "b"],
+                         ids=["base64", "data URI", "hex", "JSON", "blanks"])
+def test_a_very_long_word_costs_no_time(word):
+    decision = "We decided to keep the picture, because it is small."
+    start = time.monotonic()
+    assert [s["content"] for s in statements(f"Here it is: {word} on the page. {decision}")] == [decision]
+    assert time.monotonic() - start < 2
 
 
 def test_no_texts():

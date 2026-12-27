@@ -10,6 +10,7 @@ export interface Statement {
 const MAX_CHARS = 150_000
 
 const known = new Map<string, Statement[]>()   // every turn asks for all replies of the session again
+const failed = new Map<string, number>()
 
 /**
  * The whole statements in each text, found by the Python code that the other hooks use.
@@ -33,6 +34,10 @@ export async function extractStatements(texts: string[], timeout: number = 10_00
       fresh.forEach((text, i) => known.set(text, lists[i]))
     } catch (err) {
       logError("extraction", err)
+      for (const text of fresh) {   // not a third time: the same text may be what Python cannot read in time
+        failed.set(text, (failed.get(text) ?? 0) + 1)
+        if (failed.get(text) === 2) known.set(text, [])
+      }
     }
   }
   return texts.map((text) => known.get(text) ?? [])

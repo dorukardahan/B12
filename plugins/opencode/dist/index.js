@@ -292,7 +292,7 @@ class B12Database {
     const metaJson = validateMetadata({ ...defaultMeta, ...explicitMeta });
     const existing = this.db.prepare("SELECT id, deleted_at, tags, metadata, valid_until FROM memories WHERE content_hash = ?").get(contentHash);
     if (existing && options.keepExisting) {
-      return { hash: contentHash, id: existing.id };
+      return { hash: contentHash, id: existing.id, existed: true };
     }
     if (existing && existing.deleted_at !== null) {
       this.db.prepare(`UPDATE memories SET deleted_at = NULL, strength = 1.0,
@@ -1002,26 +1002,32 @@ async function sessionStart(project, sessionId, db, directory = "") {
 Session: ${sessionId}`];
   let totalChars = sections[0].length;
   const profilePath = join4(B12_BASE, "user-profile.md");
-  if (existsSync4(profilePath)) {
-    const profile = scrubSecrets(readFileSync2(profilePath, "utf-8").trim());
-    if (profile && totalChars + profile.length < CHAR_BUDGET) {
-      sections.push(`## User Profile
+  if (existsSync4(profilePath))
+    try {
+      const profile = scrubSecrets(readFileSync2(profilePath, "utf-8").trim());
+      if (profile && totalChars + profile.length < CHAR_BUDGET) {
+        sections.push(`## User Profile
 ${profile}`);
-      totalChars += profile.length;
+        totalChars += profile.length;
+      }
+    } catch (err) {
+      logError("profile", err);
     }
-  }
   const summaryDir = join4(B12_BASE, "memory-summaries");
   const summaryFile = project ? join4(summaryDir, `${project}-latest.md`) : null;
-  if (summaryFile && existsSync4(summaryFile)) {
-    const summary = scrubSecrets(readFileSync2(summaryFile, "utf-8").trim());
-    const clipped = summary.slice(0, 1500);
-    const section = `## Last Session Summary
+  if (summaryFile && existsSync4(summaryFile))
+    try {
+      const summary = scrubSecrets(readFileSync2(summaryFile, "utf-8").trim());
+      const clipped = summary.slice(0, 1500);
+      const section = `## Last Session Summary
 ${clipped}`;
-    if (clipped && totalChars + section.length < CHAR_BUDGET) {
-      sections.push(section);
-      totalChars += section.length;
+      if (clipped && totalChars + section.length < CHAR_BUDGET) {
+        sections.push(section);
+        totalChars += section.length;
+      }
+    } catch (err) {
+      logError("last summary", err);
     }
-  }
   if (db)
     try {
       const memories = (await runPython("start_memories.py", [db.path, project, parentProject(directory)], "", 2000)).trim();
@@ -1033,16 +1039,18 @@ ${clipped}`;
     } catch (err) {
       logError("start list", err);
     }
-  const guardrails = db?.getContentGuardrails() ?? [];
-  if (guardrails.length > 0) {
-    const text = guardrails.slice(0, 3).join(`
+  if (db)
+    try {
+      const text = db.getContentGuardrails().slice(0, 3).join(`
 `);
-    if (totalChars + text.length < CHAR_BUDGET) {
-      sections.push(`## Content Guardrails
+      if (text && totalChars + text.length < CHAR_BUDGET) {
+        sections.push(`## Content Guardrails
 ${text}`);
-      totalChars += text.length;
+        totalChars += text.length;
+      }
+    } catch (err) {
+      logError("guardrails", err);
     }
-  }
   const feedbackDir = join4(B12_BASE, "memory-staging");
   const feedbackFile = join4(feedbackDir, "feedback.jsonl");
   if (existsSync4(feedbackFile)) {
@@ -1552,7 +1560,12 @@ function tagEnforce(input, output, project, setupContext) {
   if (input.tool !== "B12_memory_store" && input.tool !== "mcp__B12__memory_store")
     return;
   const args = output.args;
-  const metadataRaw = args.metadata;
+  let metadataRaw = args.metadata;
+  if (typeof metadataRaw === "string") {
+    try {
+      metadataRaw = JSON.parse(metadataRaw);
+    } catch {}
+  }
   const metadata = metadataRaw && typeof metadataRaw === "object" && !Array.isArray(metadataRaw) ? { ...metadataRaw } : {};
   let tags = [];
   const metadataTags = metadata.tags;
@@ -1787,9 +1800,36 @@ import { join as join9 } from "path";
 import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync2, readdirSync as readdirSync2, statSync as statSync3, unlinkSync as unlinkSync2, renameSync as renameSync2 } from "fs";
 import { homedir as homedir7 } from "os";
 
+// src/lib/captures.ts
+var answered = new Map;
+function storeCaptures(db, sessionId, captures, places) {
+  const done = answered.get(sessionId) ?? new Set;
+  answered.set(sessionId, done);
+  for (const { text, row } of captures) {
+    if (places <= 0)
+      break;
+    const key = computeContentHash(text);
+    if (done.has(key))
+      continue;
+    try {
+      if (!db.store({ ...row, keepExisting: true }).existed)
+        places--;
+      done.add(key);
+    } catch (err) {
+      if (isRefusedAsForgotten(err))
+        break;
+      logError("store", err);
+      if (isBusy(err))
+        break;
+      places--;
+    }
+  }
+}
+
 // src/lib/statements.ts
 var MAX_CHARS = 150000;
 var known = new Map;
+var failed = new Map;
 async function extractStatements(texts, timeout = 1e4) {
   const fresh = [];
   let room = MAX_CHARS;
@@ -1810,6 +1850,11 @@ async function extractStatements(texts, timeout = 1e4) {
       fresh.forEach((text, i) => known.set(text, lists[i]));
     } catch (err) {
       logError("extraction", err);
+      for (const text of fresh) {
+        failed.set(text, (failed.get(text) ?? 0) + 1);
+        if (failed.get(text) === 2)
+          known.set(text, []);
+      }
     }
   }
   return texts.map((text) => known.get(text) ?? []);
@@ -1916,39 +1961,26 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
   } catch {
     writeFileSync2(stageFile, summary, "utf-8");
   }
-  const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30).slice(0, 5);
-  if (highValue.length > 0) {
-    await storeHighValue(highValue, project, sessionId, db);
-  }
+  const highValue = uniqueItems.filter((item) => item.priority >= 8 && item.text.length > 30);
+  storeCaptures(db, sessionId, highValue.map((item) => ({
+    text: item.text,
+    row: {
+      content: `[${item.category}] ${item.text}`,
+      tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
+      memory_type: item.category,
+      metadata: {
+        project,
+        type: item.category,
+        importance_score: 1.5,
+        source: "precompact",
+        session_id: sessionId,
+        extraction_method: "precompact_plugin",
+        whole: true
+      }
+    }
+  })), 5);
   cleanupOldStaging(stagingDir);
   return summary;
-}
-async function storeHighValue(items, project, sessionId, db) {
-  for (const item of items) {
-    try {
-      db.store({
-        content: `[${item.category}] ${item.text}`,
-        tags: `proj:${project},precompact-save,${item.category},${new Date().toISOString().slice(0, 7)}`,
-        memory_type: item.category,
-        keepExisting: true,
-        metadata: {
-          project,
-          type: item.category,
-          importance_score: 1.5,
-          source: "precompact",
-          session_id: sessionId,
-          extraction_method: "precompact_plugin",
-          whole: true
-        }
-      });
-    } catch (err) {
-      if (isRefusedAsForgotten(err))
-        break;
-      logError("store", err);
-      if (isBusy(err))
-        break;
-    }
-  }
 }
 function cleanupOldStaging(stagingDir) {
   try {
@@ -2059,10 +2091,10 @@ function extractMacroVerbs(messages, maxCount = 20) {
 function dedup(items, maxCount = 5) {
   const seen = new Set;
   const result = [];
-  for (const item of items) {
+  for (const item of [...items].reverse()) {
     const short = item.slice(0, 80);
     if (!seen.has(short) && result.length < maxCount) {
-      result.push(item);
+      result.unshift(item);
       seen.add(short);
     }
   }
@@ -2122,7 +2154,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
     if (summaryFilter(text.slice(0, 2000)))
       continue;
     replies.push(text);
-    filesModified.push(...extractModifiedFileTokens(text));
+    filesModified.push(...extractModifiedFileTokens(scrubSecrets(text)));
   }
   const mapped = {
     implicit_decision: { category: "decision", score: 8 },
@@ -2236,55 +2268,43 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
 `, 2000)) : summary);
   const handoffFile = join10(summaryDir, `${project}-handoff.md`);
   atomicWrite2(handoffFile, summary);
-  const topItems = extractedItems.filter((item) => item.score >= 6).reverse().sort((a, b) => b.score - a.score).slice(0, 20);
-  for (const item of topItems) {
-    const prefixed = `[${item.category}] ${item.content}`;
-    try {
-      db.store({
-        content: prefixed,
-        tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
-        memory_type: item.category,
-        keepExisting: true,
-        metadata: {
-          type: item.category,
-          source: "session_end",
-          importance_score: item.score >= 8 ? 1.5 : 1,
-          project,
-          session_id: sessionId,
-          extraction_method: "session_end_plugin",
-          whole: true
-        }
-      });
-    } catch (err) {
-      if (isRefusedAsForgotten(err))
-        break;
-      logError("store", err);
-      if (isBusy(err))
-        break;
+  const topItems = extractedItems.filter((item) => item.score >= 6).reverse().sort((a, b) => b.score - a.score);
+  storeCaptures(db, sessionId, topItems.map((item) => ({
+    text: item.content,
+    row: {
+      content: `[${item.category}] ${item.content}`,
+      tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
+      memory_type: item.category,
+      metadata: {
+        type: item.category,
+        source: "session_end",
+        importance_score: item.score >= 8 ? 1.5 : 1,
+        project,
+        session_id: sessionId,
+        extraction_method: "session_end_plugin",
+        whole: true
+      }
     }
-  }
+  })), 20);
   const macroFlag = (process.env.B12_OPENCODE_MACRO_INGEST || "false").toLowerCase();
   if (["1", "true", "yes"].includes(macroFlag)) {
-    const macros = extractMacroVerbs(messages);
-    for (const mv of macros) {
-      try {
-        db.store({
-          content: mv.content,
-          tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
-          memory_type: mv.type,
-          keepExisting: true,
-          metadata: {
-            type: mv.type,
-            source: "session_end",
-            importance_score: mv.importance,
-            project,
-            session_id: sessionId,
-            extraction_method: "macro_verbs",
-            source_role: mv.source
-          }
-        });
-      } catch {}
-    }
+    storeCaptures(db, sessionId, extractMacroVerbs(messages).map((mv) => ({
+      text: mv.content,
+      row: {
+        content: mv.content,
+        tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
+        memory_type: mv.type,
+        metadata: {
+          type: mv.type,
+          source: "session_end",
+          importance_score: mv.importance,
+          project,
+          session_id: sessionId,
+          extraction_method: "macro_verbs",
+          source_role: mv.source
+        }
+      }
+    })), 20);
   }
 }
 function buildAtomicTempPath(filePath) {

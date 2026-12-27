@@ -40,19 +40,21 @@ export async function sessionStart(
   let totalChars = sections[0].length
 
   const profilePath = join(B12_BASE, "user-profile.md")
-  if (existsSync(profilePath)) {
+  if (existsSync(profilePath)) try {
     const profile = scrubSecrets(readFileSync(profilePath, "utf-8").trim())
     if (profile && totalChars + profile.length < CHAR_BUDGET) {
       sections.push(`## User Profile\n${profile}`)
       totalChars += profile.length
     }
+  } catch (err) {
+    logError("profile", err)
   }
 
   const summaryDir = join(B12_BASE, "memory-summaries")
   const summaryFile = project
     ? join(summaryDir, `${project}-latest.md`)
     : null
-  if (summaryFile && existsSync(summaryFile)) {
+  if (summaryFile && existsSync(summaryFile)) try {
     const summary = scrubSecrets(readFileSync(summaryFile, "utf-8").trim())
     const clipped = summary.slice(0, 1500)
     const section = `## Last Session Summary\n${clipped}`
@@ -60,6 +62,8 @@ export async function sessionStart(
       sections.push(section)
       totalChars += section.length
     }
+  } catch (err) {
+    logError("last summary", err)
   }
 
   if (db) try {
@@ -73,13 +77,14 @@ export async function sessionStart(
     logError("start list", err)
   }
 
-  const guardrails = db?.getContentGuardrails() ?? []
-  if (guardrails.length > 0) {
-    const text = guardrails.slice(0, 3).join("\n")
-    if (totalChars + text.length < CHAR_BUDGET) {
+  if (db) try {
+    const text = db.getContentGuardrails().slice(0, 3).join("\n")
+    if (text && totalChars + text.length < CHAR_BUDGET) {
       sections.push(`## Content Guardrails\n${text}`)
       totalChars += text.length
     }
+  } catch (err) {
+    logError("guardrails", err)
   }
 
   const feedbackDir = join(B12_BASE, "memory-staging")

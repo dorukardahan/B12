@@ -2,10 +2,10 @@ import { join, basename, dirname } from "path"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import { isBusy, isRefusedAsForgotten, sessionForgotten, type B12Database } from "../lib/db.js"
+import { storeCaptures } from "../lib/captures.js"
+import { sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractMacroVerbs, summaryFilter, dedup } from "../lib/patterns.js"
 import { extractStatements, type Statement } from "../lib/statements.js"
-import { logError } from "../lib/python.js"
 import { scrubSecrets } from "../lib/scrubber.js"
 
 function getB12Base(): string {
@@ -75,7 +75,7 @@ export async function sessionEnd(
     if (summaryFilter(text.slice(0, 2000))) continue
 
     replies.push(text)
-    filesModified.push(...extractModifiedFileTokens(text))
+    filesModified.push(...extractModifiedFileTokens(scrubSecrets(text)))
   }
 
   const mapped: Record<string, { category: string; score: number }> = {
@@ -200,58 +200,47 @@ export async function sessionEnd(
     .filter((item) => item.score >= 6)
     .reverse()
     .sort((a, b) => b.score - a.score)
-    .slice(0, 20)
 
-  for (const item of topItems) {
-    const prefixed = `[${item.category}] ${item.content}`
-    try {
-      db.store({
-        content: prefixed,
-        tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
-        memory_type: item.category,
-        keepExisting: true,
-        metadata: {
-          type: item.category,
-          source: "session_end",
-          importance_score: item.score >= 8 ? 1.5 : 1.0,
-          project,
-          session_id: sessionId,
-          extraction_method: "session_end_plugin",
-          whole: true,
-        },
-      })
-    } catch (err) {
-      if (isRefusedAsForgotten(err)) break
-      logError("store", err)
-      if (isBusy(err)) break   // the next ones would wait as long; the next turn stores them all
-    }
-  }
+  storeCaptures(db, sessionId, topItems.map((item) => ({
+    text: item.content,
+    row: {
+      content: `[${item.category}] ${item.content}`,
+      tags: `proj:${project},session-end,${item.category},${new Date().toISOString().slice(0, 7)}`,
+      memory_type: item.category,
+      metadata: {
+        type: item.category,
+        source: "session_end",
+        importance_score: item.score >= 8 ? 1.5 : 1.0,
+        project,
+        session_id: sessionId,
+        extraction_method: "session_end_plugin",
+        whole: true,
+      },
+    },
+  })), 20)
 
   // OpenCode `[M#]` macro verbs (Codex review PR #50). Gated on
   // B12_OPENCODE_MACRO_INGEST=true so default behavior is unchanged.
   // User-typed `[M#decision] ...` lines bypass the regex pipeline.
   const macroFlag = (process.env.B12_OPENCODE_MACRO_INGEST || "false").toLowerCase()
   if (["1", "true", "yes"].includes(macroFlag)) {
-    const macros = extractMacroVerbs(messages)
-    for (const mv of macros) {
-      try {
-        db.store({
-          content: mv.content,
-          tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
-          memory_type: mv.type,
-          keepExisting: true,
-          metadata: {
-            type: mv.type,
-            source: "session_end",
-            importance_score: mv.importance,
-            project,
-            session_id: sessionId,
-            extraction_method: "macro_verbs",
-            source_role: mv.source,
-          },
-        })
-      } catch {}
-    }
+    storeCaptures(db, sessionId, extractMacroVerbs(messages).map((mv) => ({
+      text: mv.content,
+      row: {
+        content: mv.content,
+        tags: `proj:${project},${mv.type},extraction:macro_verbs,${new Date().toISOString().slice(0, 7)}`,
+        memory_type: mv.type,
+        metadata: {
+          type: mv.type,
+          source: "session_end",
+          importance_score: mv.importance,
+          project,
+          session_id: sessionId,
+          extraction_method: "macro_verbs",
+          source_role: mv.source,
+        },
+      },
+    })), 20)
   }
 }
 

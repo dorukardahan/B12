@@ -37,7 +37,7 @@ test.each([
   ["output that is no JSON", "print('hello')", 10_000, "JSON"],
   ["too few lists", "print('[[]]')", 10_000, "unexpected output"],
   ["a script that hangs", "import time; time.sleep(30)", 500, "stopped after 500 ms"],
-])("extractStatements returns empty lists after %s and logs one line", async (_, script, timeout, reason) => {
+])("extractStatements returns empty lists after %s and logs one line", async (name, script, timeout, reason) => {
   process.env.B12_HOOK_DIR = base
   if (script) {
     mkdirSync(join(base, "scripts"))
@@ -45,7 +45,7 @@ test.each([
   }
 
   // More text than a pipe holds, so that a script which reads nothing breaks it.
-  expect(await extractStatements(["We decided to keep it.", "x".repeat(300_000)], timeout)).toEqual([[], []])
+  expect(await extractStatements([`We decided to keep ${name}.`, name + "x".repeat(300_000)], timeout)).toEqual([[], []])
 
   const lines = readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8").split("\n")
   expect(lines).toHaveLength(2)
@@ -104,4 +104,20 @@ test("a session that is opened again gives its latest replies first, as many as 
   expect(first.map((found) => found.length)).toEqual([...Array(25).fill(0), ...Array(15).fill(1)])
   const second = await extractStatements(texts)
   expect(second.filter((found) => found.length === 1)).toHaveLength(30)
+})
+
+test("extractStatements sends no text a third time that was in two failed batches", async () => {
+  process.env.B12_HOOK_DIR = base
+  mkdirSync(join(base, "scripts"))
+  writeFileSync(join(base, "scripts", "opencode_extract.py"), `import json, os, sys
+texts = json.load(sys.stdin)["texts"]
+if "too hard" in texts:
+    sys.exit("too hard")
+print(json.dumps([[{"content": t, "category": "decision", "score": 8}] for t in texts]))`)
+  const found = async (...texts: string[]) => (await extractStatements(texts)).map((list) => list.length)
+
+  expect(await found("too hard")).toEqual([0])
+  expect(await found("too hard", "after it 1")).toEqual([0, 0])
+  expect(await found("too hard", "after it 1", "after it 2")).toEqual([0, 1, 1])
+  expect(readFileSync(join(base, "memory-logs", "memory-errors.log"), "utf-8").trim().split("\n")).toHaveLength(2)
 })
