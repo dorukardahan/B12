@@ -2,39 +2,44 @@
 
 All notable changes to B12 are documented in this file.
 
-## [Unreleased]
+## [v11.88.0] — 2026-12-27
+
+Forgetting works, the OpenCode plugin works, and a session starts with what you stored for its project.
 
 ### Added
-- `memory_forget` can take back what it did: `mode="restore"` with the hash of a memory or the id of a session.
-- The start text names the session, so that you can say "forget this session".
+- `memory_forget` can take back what it did: `mode="restore"` with the hash of a memory or the id of a session. (#266)
+- The start text names the session, so that you can say "forget this session". (#266)
 
 ### Changed
-- A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex and OpenCode show the same list.
-- OpenCode stores whole sentences, picked the same way as in the other tools, and none from files and command output, which the agent never said. A session of any length keeps what was decided last.
+- A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex and OpenCode show the same list. (#264)
+- OpenCode stores whole sentences, picked the same way as in the other tools, and none from files and command output, which the agent never said. A session of any length keeps what was decided last. (#269)
 
 ### Fixed
-- The summary of a session keeps what was decided, learned and solved last. It took the first five matches of each kind and then threw out those that say too little, so a long session showed how it began, or nothing.
-- Words in quotation marks no longer count when B12 looks for decisions, preferences and lessons. A reply that quoted somebody else's sentence or gave an example such as "Always use pnpm." was stored as your own. In 45 days of real replies that was 97 of 2,138 captures.
-- The start text no longer shows a memory twice.
-- A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
-- Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
-- The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost.
-- The OpenCode plugin did not load: no memory came up in a session, nothing of it was stored, and nothing said so. Now it works in OpenCode 1, in the terminal and with `opencode run`; OpenCode 2 has another plugin interface and does not run it. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too.
-- The OpenCode plugin needs neither Bun nor a native module on your machine, writes to `memory-logs/memory-errors.log` when it cannot open the memory store, and leaves the thinking settings of Claude models alone.
-- The health check no longer calls an OpenCode plugin fine whose `package.json` names a file that is not there.
-- One very long word in a reply, such as an image written as text, no longer keeps a hook busy for a second or more.
-- Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months.
-- Codex: the log of file changes names the files again. It said `files=` for every patch.
-- Codex does not wait any more for the log entry that a hook writes after a tool call. The hook kept an output open until the entry was written.
-- `memory_forget` does what it says. A private memory is seen nowhere: before, it only got a tag that nothing read, and every search still showed it. What you made private with an older version is hidden at the next start of the server.
-- "Forget this session" works for the running session. The hooks wrote it all down again when it ended. Now they write nothing about it, and what they had stored and noted is hidden or gone. Part of what hooks stored before this version does not name its session: make such sentences private one by one.
-- Erasing a memory for good takes its text out of the database file. It stayed readable there. Erasing also works when the memory is hidden already.
-- Erasing hidden memories, as the weekly audit does with `--fix`, no longer damages the ranking of the text search. The server fills the text indexes anew at its first start, which repairs a damaged one.
-- A sentence that you had deleted or made private and that turned up again cost the other sentences of that session. They are stored now.
-- After a compaction, a session no longer gets the files that another session was working on.
+- `memory_forget` does what it says. A private memory is seen nowhere: before, it only got a tag that nothing read, and every search still showed it. What you made private with an older version is hidden at the next start of the server. (#266)
+- "Forget this session" works for the running session. The hooks wrote it all down again when it ended. Now they write nothing about it, and what they had stored and noted is hidden or gone. Part of what hooks stored before this version does not name its session: make such sentences private one by one. (#266)
+- Erasing a memory for good takes its text out of the database file. It stayed readable there. Erasing also works when the memory is hidden already. (#266)
+- The OpenCode plugin did not load: no memory came up in a session, nothing of it was stored, and nothing said so. Now it works in OpenCode 1, in the terminal and with `opencode run`; OpenCode 2 has another plugin interface and does not run it. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too. (#269)
+- The OpenCode plugin needs neither Bun nor a native module on your machine, writes to `memory-logs/memory-errors.log` when it cannot open the memory store, and leaves the thinking settings of Claude models alone. (#269)
+- Words in quotation marks no longer count when B12 looks for decisions, preferences and lessons. A reply that quoted somebody else's sentence or gave an example such as "Always use pnpm." was stored as your own. In 45 days of real replies that was 97 of 2,138 captures. (#265)
+- The summary of a session keeps what was decided, learned and solved last. It took the first five matches of each kind and then threw out those that say too little, so a long session showed how it began, or nothing. (#270)
+- The start text no longer shows a memory twice. (#264)
+- Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project. (#264)
+- The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost. (#264)
+- A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it. (#264)
+- After a compaction, a session no longer gets the files that another session was working on. (#266)
+- A sentence that you had deleted or made private and that turned up again cost the other sentences of that session. They are stored now. (#266)
+- Erasing hidden memories, as the weekly audit does with `--fix`, no longer damages the ranking of the text search. The server fills the text indexes anew at its first start, which repairs a damaged one. (#266)
+- Codex: the log of file changes names the files again. It said `files=` for every patch. (#267)
+- Codex does not wait any more for the log entry that a hook writes after a tool call. The hook kept an output open until the entry was written. (#263)
+- One very long word in a reply, such as an image written as text, no longer keeps a hook busy for a second or more. (#269)
+- Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months. (#267)
+- The health check no longer calls an OpenCode plugin fine whose `package.json` names a file that is not there. (#269)
 
 ### Removed
-- The Cline hook for a compaction. It left a copy of the whole conversation in `memory-staging` each time, which nothing read or deleted, and the current Cline does not call it. `install.sh --cline` removes the hook and the copies.
+- The Cline hook for a compaction. It left a copy of the whole conversation in `memory-staging` each time, which nothing read or deleted, and the current Cline does not call it. `install.sh --cline` removes the hook and the copies. (#267)
+
+### Internal
+- The tests run without the keys and passwords of whoever starts them, leave no folders in `/tmp`, and read a background job in a hook the way the shell does. (#263, #268)
 
 ## [v11.87.0] — 2026-12-27
 
