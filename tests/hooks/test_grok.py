@@ -116,6 +116,19 @@ def test_after_a_rewind_the_note_of_the_compaction_before_is_replaced(home, daem
     assert all("banana" not in text for text in _notes(home).values()) and "The apple is red." in _notes(home)["shop-handoff.md"]
 
 
+def test_when_everything_was_taken_back_the_notes_of_the_session_go(home, daemon, hook_env):  # noqa: F811
+    """A note from a compaction, or from before the session was resumed. Not that of another session, and not for a transcript that says nothing."""
+    _end(hook_env, home, _about("apple", 1_798_300_000), session="g-0")
+    rows = [*at(1_798_300_600, typed("Paint the banana.", 0), said("The banana is bent."), DONE)]
+    _end(hook_env, home, rows)
+    _end(hook_env, home, [HOOK])
+    assert "banana" in _notes(home)["shop-handoff.md"] and "banana" in _notes(home)["shop-history.md"]
+    _end(hook_env, home, [*rows, _back(0)], session="g-0")   # another one, that rewound: these are not its notes
+    assert "banana" in _notes(home)["shop-handoff.md"]
+    _end(hook_env, home, [*rows, _back(0)])
+    assert set(_notes(home)) == {"shop-history.md"} and "banana" not in _notes(home)["shop-history.md"]
+
+
 @pytest.mark.parametrize("reply, left", [
     ("The banana is bent. We decided to wait for the ship, because it brings the p", "The banana is bent."), ("We decided to wait", None),
     ('She said "stop." And th', 'She said "stop."'), ("It is done.", "It is done."), ("x" + "." * 200_000 + "y", None),

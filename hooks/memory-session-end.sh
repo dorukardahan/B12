@@ -185,7 +185,7 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
-                             INFRA_RE, CONTENT_RE, is_usable_session_id, notes_lock, session_forgotten,
+                             INFRA_RE, CONTENT_RE, drop_notes, is_usable_session_id, notes_lock, session_forgotten,
                              summary_filter, clip, extract_statements)
 from session_note import closing_question, entries, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
 
@@ -228,6 +228,7 @@ BUCKETS = [(decisions, DECISION_RE), (errors_fixes, ERROR_RE), (preferences, PRE
            (file_conventions, FILE_CONV_RE), (infra_items, INFRA_RE), (content_items, CONTENT_RE)]
 
 host_version = ''
+all_taken_back = False
 
 try:
     with open(transcript_path, 'r', errors='replace') as f:
@@ -244,6 +245,7 @@ try:
                             break
 
                 msg_type = obj.get('type', '')
+                all_taken_back = all_taken_back or msg_type == 'all-taken-back'
 
                 typed = scrub(typed_text(obj))
                 if typed:
@@ -301,6 +303,8 @@ except Exception as e:
 # Nothing was said or done, or the host has a form of transcript that is not known here.
 # The notes of the session before are worth more than empty ones.
 if not (user_messages or assistant_messages or tools_used):
+    if all_taken_back and is_usable_session_id(session_id):   # and so are its own notes, from a compaction or an earlier end
+        drop_notes(os.path.dirname(summary_dir), [session_id])
     raise SystemExit
 
 # ═══════════════════════════════════════════════════════════════

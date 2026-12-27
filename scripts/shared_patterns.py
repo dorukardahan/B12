@@ -17,6 +17,7 @@ import sqlite3
 import sys
 import time
 from functools import lru_cache
+from pathlib import Path
 
 
 _UNUSABLE_SESSION_IDS = frozenset(
@@ -75,6 +76,29 @@ def notes_lock(data_dir, seconds=5):
         except OSError:
             pass
         return lock
+
+
+def drop_notes(data_dir, names):
+    """Removes the notes of a session, with which the next one of its project would start. `names`: its id, also cut short."""
+    is_of_it = re.compile(r"(?m)^(?:- \*\*Session\*\*|Project: .*\| Session): (?:%s)(?!\S)" % "|".join(map(re.escape, names))).search
+    summaries = Path(data_dir) / "memory-summaries"
+    with notes_lock(data_dir):   # no session that ends now writes them back
+        for latest in summaries.glob("*-latest.md"):
+            if is_of_it(latest.read_text(encoding="utf-8", errors="replace")):   # the other two are of the same moment, and do not name the session
+                for part in ("latest", "handoff", "exec"):
+                    latest.with_name(latest.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
+        for history in summaries.glob("*-history.md"):
+            text = history.read_text(encoding="utf-8", errors="replace")
+            end = "<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text else "---"
+            entries = []
+            for part in text.split(end):
+                if entries and "- **Session**: " not in part:   # in the old form "---" can also stand in a summary
+                    entries[-1] += end + part
+                else:
+                    entries.append(part)
+            others = [entry.strip() for entry in entries if not is_of_it(entry)]
+            if len(others) < len(entries):
+                history.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
 
 
 # Returned when macOS reports that a live process's binary no longer exists.

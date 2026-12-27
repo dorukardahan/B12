@@ -116,6 +116,7 @@ class _FromGrok:
         self.entries, self.calls = [], {}
         self.prompt, self.begins, self.typed_at = None, {}, 0   # the number of a prompt -> where its entries begin
         self.side, self.pieces, self.stamp = '', [], None
+        self.rewound = False
 
     def message(self, stopped=False):
         """What was said since the last one."""
@@ -163,7 +164,7 @@ class _FromGrok:
             self.entries.append({'type': 'plan', 'timestamp': self.stamp, 'plan': update['entries']})
         elif kind == 'rewind_marker':
             self.take_back(update['target_prompt_index'])
-            self.prompt = None
+            self.prompt, self.rewound = None, True
 
     def tool(self, update, mark, stamp):
         name, given = mark.get('name') or update['title'], update.get('rawInput') or {}
@@ -181,6 +182,8 @@ class _FromGrok:
             yield {'type': 'user', 'timestamp': plan['timestamp'], 'toolUseResult': {'task': {
                 'id': str(n), 'subject': task.get('content'), 'status': task.get('status')}}}
         yield from (e for e in self.entries if e['type'] != 'plan')
+        if self.rewound and not self.entries:   # unlike a session in which nobody said anything
+            yield {'type': 'all-taken-back'}
 
 
 def entries(lines):
