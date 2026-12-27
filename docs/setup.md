@@ -5,7 +5,7 @@
 - **Claude Code CLI** (latest version)
 - **Python 3.11+** (for the MCP server and embedding daemon)
 - **jq** (for hook scripts — pre-installed on most systems)
-- **sqlite3 CLI** (for pre-fetch and browse — pre-installed on macOS/Linux)
+- **sqlite3 CLI** (for the hooks and browse — pre-installed on macOS/Linux)
 - **nc** with Unix sockets (`nc -U`), for the memories shown with a prompt (pre-installed on macOS; `netcat-openbsd` on Debian and Ubuntu)
 
 ## Quick Install

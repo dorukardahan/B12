@@ -246,7 +246,7 @@ def test_ret3_order_by_normalized_in_all_surfaces():
     surfaces = {
         "scripts/b12_mcp_server.py": 3,
         "plugins/opencode/src/lib/db.ts": 3,
-        "hooks/memory-session-start.sh": 3,
+        "hooks/memory-session-start.sh": 1,
         # The plugin runs from the committed bundle — a stale/partial rebuild
         # (e.g. 2/3) must fail this test, not silently ship old SQL.
         "plugins/opencode/dist/index.js": 3,
