@@ -19,10 +19,16 @@ interface SecretPattern {
 // `(?i)` where present.
 const PATTERNS: SecretPattern[] = [
   { label: "anthropic", re: /\bsk-ant-[A-Za-z0-9_\-]{40,}\b/g },
-  { label: "openai_project", re: /\bsk-proj-[A-Za-z0-9_\-]{40,}\b/g },
-  { label: "github_pat", re: /\bghp_[A-Za-z0-9]{36,}\b/g },
+  { label: "openai_project", re: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{40,}\b/g },
+  { label: "github_pat", re: /\bgh[oprsu]_[A-Za-z0-9]{36,}\b/g },
   { label: "github_fg", re: /\bgithub_pat_[A-Za-z0-9_]{50,}\b/g },
   { label: "slack_bot", re: /\bxoxb-[0-9]{10,}-[0-9]{10,}-[A-Za-z0-9]{20,}\b/g },
+  { label: "slack", re: /\b(?:xox[aeprs]|xapp)-[A-Za-z0-9\-]{20,}\b/g },
+  { label: "telegram_bot", re: /\b[0-9]{8,10}:[A-Za-z0-9_\-]{35}\b/g },
+  {
+    label: "vendor_key",
+    re: /\b(?:(?:xai|pplx)-[A-Za-z0-9]{40,}|(?:gsk|hf|npm)_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_\-]{20,})\b/g,
+  },
   { label: "openai", re: /\bsk-[A-Za-z0-9]{40,}\b/g },
   { label: "aws_access", re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
   // aws_secret + generic capture the secret VALUE in their LAST group; the
@@ -52,7 +58,17 @@ const PATTERNS: SecretPattern[] = [
   },
   {
     label: "db_uri",
-    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^:\s/@]+:[^@\s/]+@[^\s'"]+/g,
+    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:[^@\s/]+@[^\s'"]+/g,
+  },
+  {
+    // A password with any characters. See the Python module for what stays. `ı` and `İ`: see below.
+    label: "generic",
+    re: /(password|passwd|passphrase|parola|[şs][iıİ]fre)[a-zçğıİöşü]{0,3}[`*'"]*\s*[=:][\s`*'"]*(?![^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'"]))([^\s`'"]{6,})/gi,
+  },
+  {
+    // DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY.
+    label: "generic",
+    re: /((?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9ıİ_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-zıİ_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-zıİ])([A-Za-z0-9ıİ_\-+=/.]{12,})['"]?/gi,
   },
   {
     // Leading boundary: Python's `\b` is Unicode-aware, but JS `\b` is ASCII-only
@@ -94,7 +110,7 @@ export function scrubSecrets(content: string): string {
       if (valueGroup) {
         const value = rest[valueGroup - 1] as string | undefined;
         if (value) {
-          const vStart = match.indexOf(value);
+          const vStart = match.lastIndexOf(value);
           if (vStart >= 0) return match.slice(0, vStart) + `[REDACTED:${label}]`;
         }
       }
