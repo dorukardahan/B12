@@ -129,6 +129,8 @@ elif [ "$TOOL_NAME" = "mcp__B12__memory_update" ]; then
   jq -nc --argjson ts "$TIMESTAMP" --arg action "update" --arg project "$PROJECT_NAME" --arg session "$SESSION_ID" \
     '{ts: $ts, action: $action, project: $project, session: $session}' >> "$FEEDBACK_FILE"
 fi
+b12_take_back "$SESSION_ID" "$FEEDBACK_FILE"
+b12_session_forgotten "$SESSION_ID" && rm -f "$FEEDBACK_DIR/.search-seq-${SESSION_ID}"
 
 # Keep feedback file reasonable (max 5000 lines). Codex PR #24 P2:
 # concurrent rotations can race; tail-then-mv stomps each other's writes.

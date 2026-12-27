@@ -114,6 +114,7 @@ try:
 except OSError:
     pass
 PYEOF
+  b12_take_back "$SID" "$TELE_LOG"
   } >/dev/null 2>&1 & disown
 
 } || true

@@ -209,6 +209,14 @@ b12_session_forgotten() {
   return 1
 }
 
+# ── b12_take_back SESSION_ID LOG ─────────────────────────────
+# After a hook has added a line to a log: it may have been at work while memory_forget cleaned up, and then the line goes too.
+b12_take_back() {
+  b12_session_forgotten "$1" && [ -f "$2" ] || return 0
+  grep -vF -e "\"$1\"" -e "\"${1:0:12}\"" -e "sid=$1 " "$2" > "$2.$$"
+  if [ $? -lt 2 ]; then mv "$2.$$" "$2"; else rm -f "$2.$$"; fi   # 1: no line is left
+}
+
 # ── b12_should_skip_trivial TOOL_NAME TOOL_INPUT_JSON ─────────
 # S4 trivial-call whitelist. Returns 0 (skip the hook) for cheap
 # operations where surfacing memory is more cost than value. Caller

@@ -2198,7 +2198,6 @@ async def memory_forget(
             db.execute("DELETE FROM b12_forgotten_sessions")   # only this one for a moment: what is hidden now is what the store refuses from now on
             db.execute("INSERT INTO b12_forgotten_sessions VALUES (?, ?)", (session, listed[session]))
             found = db.execute(f"{rows} deleted_at IS NULL AND {IS_FORGOTTEN}").fetchall()
-            _drop_notes_of(names)
             if len(names) == 1:
                 more = " Another session begins with the same 12 characters, so files that name it only by these were left."
         elif mode == "restore":
@@ -2240,6 +2239,8 @@ async def memory_forget(
             done += mode != "restore" or before is None
         if mode in ("forget_session", "restore"):
             _list_forgotten(db, listed)
+        if mode == "forget_session":
+            _drop_notes_of(names)   # when the hooks know already
         if mode in ("privatize", "hard_delete"):
             row = found[0]
             if row["session"] and row["memory_type"] == "session_summary":

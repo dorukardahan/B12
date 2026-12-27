@@ -1093,6 +1093,7 @@ fi
 
 # Log session end
 echo "{\"session\":\"$SESSION_ID\",\"project\":\"$PROJECT_NAME\",\"setup\":\"$SETUP_CONTEXT\",\"reason\":\"$REASON\",\"time\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" >> "$LOG_DIR/sessions.jsonl"
+b12_take_back "$SESSION_ID" "$LOG_DIR/sessions.jsonl"
 
 # Keep log reasonable
 if [ -f "$LOG_DIR/sessions.jsonl" ]; then

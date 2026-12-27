@@ -186,6 +186,26 @@ def test_a_session_forgotten_while_a_hook_waits_for_its_file(hook, home, hooks_d
     assert b"the shed" not in left
 
 
+@pytest.mark.parametrize("hook", ["memory-feedback.sh", "memory-codex-post-tool.sh", "memory-instructions-loaded.sh"])
+def test_a_line_in_a_log_that_comes_late(hook, home, hooks_dir, hook_env, tmp_path_factory):
+    """An agent searches and then forgets the session. The hook of the search is still at work in the background."""
+    _list(home)
+    folder, logs = tmp_path_factory.mktemp("slow"), Path(hook_env["B12_DATA_DIR"]) / "memory-logs"
+    (folder / "python3").write_text(f'#!/bin/sh\nsleep 0.6\nexec "{sys.executable}" "$@"\n')
+    (folder / "python3").chmod(0o755)
+    env = {**hook_env, "PATH": f"{folder}:{hook_env['PATH']}"}
+    at_work = threading.Thread(target=_run, args=(hooks_dir, env, hook, FORGOTTEN), kwargs=HOOKS[hook](folder, "shed"))
+    at_work.start()
+    time.sleep(0.3)
+    _forget(home)
+    at_work.join()
+    _run(hooks_dir, env, hook, KEPT, **HOOKS[hook](folder, "fence"))   # the hook does write
+    _wait_for(b"fence", home)
+    time.sleep(0.3)
+    left = b"".join(path.read_bytes() for path in logs.parent.rglob("*") if path.is_file())
+    assert b"shed" not in left and not [path for path in logs.parent.rglob("*") if FORGOTTEN[:12] in path.name and path.suffix != ".lock"]
+
+
 def test_a_session_forgotten_while_its_transcript_is_read(home, hooks_dir, hook_env, tmp_path_factory):
     """That takes a while with a long one, and then come the files from which the next session starts."""
     _list(home)

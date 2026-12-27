@@ -436,6 +436,14 @@ def test_an_old_private_summary_with_a_short_name(known, stored, store):
     assert ("Summary: the pot is new." in store.live()) == stored and "Summary: painted by an older version." not in store.live()
 
 
+def test_a_session_is_listed_before_its_notes_go(store, monkeypatch):
+    """A hook that asks in between would note something again."""
+    listed = []
+    monkeypatch.setattr(server, "_drop_notes_of", lambda *args: listed.append(store.forgotten.read_text()))
+    store.call("memory_forget", SESSION, mode="forget_session")
+    assert listed == [SESSION + "\n"]
+
+
 def test_restoring_a_session_leaves_what_was_hidden_before(store):
     _session_rows(store)
     painted = store.rows("SELECT content_hash FROM memories WHERE content = 'The pot was painted blue.'")[0][0]

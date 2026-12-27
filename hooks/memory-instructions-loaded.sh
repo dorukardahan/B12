@@ -118,6 +118,8 @@ LINE=$(jq -nc \
   --arg pp "$PARENT_PATH" \
   '{ts:$ts,session_id:$sid,file_path:$fp,memory_type:$mt,load_reason:$lr,parent:$pp}')
 echo "$LINE" >> "$LOG_FILE" 2>/dev/null
+b12_take_back "$SESSION_ID" "$LOG_FILE"
+b12_session_forgotten "$SESSION_ID" && rm -f "$DEDUP_FILE"
 
 echo '{}'
 exit 0
