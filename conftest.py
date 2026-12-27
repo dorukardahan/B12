@@ -67,7 +67,7 @@ def pytest_configure(config):
     if "HF_HOME" not in os.environ and os.path.isdir(hf_cache):
         os.environ["HF_HOME"] = hf_cache
 
-    for key in [k for k in os.environ if k.startswith("B12_") or re.search("KEY|TOKEN|SECRET|PASSW|CREDENTIAL", k, re.IGNORECASE)]:
+    for key in [k for k in os.environ if k.startswith("B12_") or re.search("KEY|TOKEN(?!IZERS_)|SECRET|PASSW|CREDENTIAL", k, re.IGNORECASE)]:
         del os.environ[key]
     os.environ["HOME"] = str(home)
     # On native Windows expanduser() reads USERPROFILE, not HOME.

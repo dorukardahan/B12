@@ -52,7 +52,7 @@ def test_db_path_resolves_under_the_isolated_home():
 
 
 def test_no_key_reaches_a_test():
-    assert not [name for name in os.environ if re.search("KEY|TOKEN|SECRET|PASSW|CREDENTIAL", name, re.IGNORECASE)]
+    assert not [name for name in os.environ if re.search("KEY|TOKEN(?!IZERS_)|SECRET|PASSW|CREDENTIAL", name, re.IGNORECASE)]
 
 
 def test_a_key_of_the_developer_is_dropped():
