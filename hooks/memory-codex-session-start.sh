@@ -93,7 +93,7 @@ ${GOAL_BODY}
   fi
 
   if [ -f "$DB" ]; then
-    MEMORIES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/start_memories.py" "$DB" "$PROJECT")
+    MEMORIES=$(PYTHONUTF8=1 python3 "$B12_HOOK_DIR_LOCAL/scripts/start_memories.py" "$DB" "$PROJECT" "$(b12_parent_project "$CWD")")
     [ -n "$MEMORIES" ] && BODY="${BODY}📚 ${MEMORIES}
 "
   fi
