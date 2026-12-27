@@ -72,21 +72,26 @@ var WORD = String.raw`(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|w
 var POINT = String.raw`(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?`;
 var KIND = String.raw`(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?`;
 var SIGN = String.raw`[A-Za-z0-9+/=]`;
-var UP_TO = String.raw`(?:(?!-----BEGIN )[\s\S])`;
-var FIRST_ROW = String.raw`(?:(?:MII[A-P]|MI[E-H]${SIGN}(?:Ag|M[A-P])|M[A-H]${SIGN}CAQ|b3BlbnNz)[A-Za-z0-9+/=\\%]{4,}` + String.raw`|(?:l[Q-Za-f]${SIGN}{2}B[A-P]|xc${SIGN}{2}B[A-P]|(?:l[FHI]|x[U-X])${SIGN}E[Q-Zab])(?:(?<![A-Za-z0-9+/]{7})|(?=${SIGN}{0,50}[0-9+/]))[A-Za-z0-9+/=\\%]{6,})`;
-var NO_NAME = String.raw`(?<!${SIGN})(?<!\.)(?<!sha[0-9]{3}-)(?!0x|${SIGN}{0,60}?[a-z]{4,}/)`;
-var LONG_ROW = String.raw`${NO_NAME}(?=${SIGN}{40})(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])(?=(?:${SIGN}{0,40}?[0-9][A-Za-z+/]){3})${SIGN}+`;
+var FIRST_ROW = String.raw`(?:(?:MII(?![BC]IjANBgkq)[A-P]|MI[E-H]${SIGN}(?:Ag|M[A-P])|M[A-H]${SIGN}CAQ|b3BlbnNz)[A-Za-z0-9+/=\\%]{4,}|DEK-Info: ?[A-Z0-9\-]{3,20},[0-9A-Fa-f]{4,}` + String.raw`|(?:l[Q-Za-f]${SIGN}{2}B[A-P]|xc${SIGN}{2}B[A-P]|(?:l[FHI]|x[U-X])${SIGN}E[Q-Zab])(?:(?<![A-Za-z0-9+/]{7})|(?<=\\[nr][A-Za-z0-9+/]{6})|(?=${SIGN}{0,50}[0-9+/]))[A-Za-z0-9+/=\\%]{6,})`;
+var A_PATH = String.raw`(?:${SIGN}{0,60}?/)?[a-z]{3,}/`;
+var A_NAME = String.raw`(?:[A-Z]{0,8}[a-z]{2,}|[A-Z]{1,3}[0-9]{1,4})(?:[A-Z]{1,8}[a-z]{2,}|[A-Z]{1,3}[0-9]{1,4}|[0-9]{1,4})+(?!${SIGN})`;
+var NO_NAME = String.raw`(?<!${SIGN})(?<!\.)(?<!sha[0-9]{3}-)(?<!SHA256:)(?<!sha256=\")(?<!h1:)(?!0x|AAAA[A-Z][23]|MII[BC]IjANBg|MFkwEwYH|MHYwEAYH|MCowBQYD|${A_PATH}|${A_NAME})`;
+var LONG_ROW = String.raw`${NO_NAME}(?=${SIGN}{60}|(?=${SIGN}{40})${SIGN}{0,60}[+/=])(?=${SIGN}{0,60}[A-Z])(?=${SIGN}{0,60}[a-z])` + String.raw`(?=(?:${SIGN}{0,60}?[0-9][A-Za-z+/]){3})${SIGN}+`;
 var NEAR_ROW = String.raw`${NO_NAME}(?=${SIGN}{20})(?=(?:${SIGN}{0,30}?[0-9][A-Za-z+/]){2})(?=(?:${SIGN}{0,30}?[a-z][A-Z]){2})${SIGN}+`;
+var GROUP = String.raw`[A-Za-z0-9+/]`;
+var GAP = String.raw`[ \t:|\-\r\n]{1,4}`;
+var GROUPS = String.raw`(?<!${SIGN})(?=(?:${GROUP}{4}${GAP}){6}|(?:${GROUP}{5}${GAP}){6}|(?:${GROUP}{6}${GAP}){6}|(?:${GROUP}{8}${GAP}){6}|(?:${GROUP}{10}${GAP}){6})` + String.raw`(?=[^\r\n]{0,60}[0-9])(?=[^\r\n]{0,60}[a-z][A-Z])(?:${GROUP}{4,10}${GAP}){6,}(?:${GROUP}{1,10}(?!${SIGN}))?`;
 var PART = String.raw`[A-Za-z0-9+=]`;
-var KEY_PART = String.raw`(?<!${PART})(?:(?=${PART}{12})(?=${PART}{0,60}[0-9])(?=${PART}{0,60}[A-Z])(?=${PART}{0,60}[a-z])|(?=${SIGN}{12})(?=(?:${SIGN}{0,12}?[a-z][A-Z]){3})` + String.raw`|(?=[A-Za-z0-9+/]{2,80}==(?!${SIGN})))${SIGN}+`;
+var KEY_PART = String.raw`(?<!${PART})(?!${A_NAME})(?:(?=${PART}{12})(?=${PART}{0,60}[0-9])(?=${PART}{0,60}[A-Z])(?=${PART}{0,60}[a-z])|(?=${SIGN}{12})(?=(?:${SIGN}{0,12}?[a-z][A-Z]){3})` + String.raw`|(?=[A-Za-z0-9+/]{2,80}==(?!${SIGN}))|(?=[^\r\n]{0,60}[0-9])(?=${SIGN}{4,24}(?:\*{2,}|\.{3,}|\u2026|\u2022{2,})${SIGN}{4,24})${SIGN}+[*.\u2026\u2022]+)${SIGN}+`;
 var SHORT_PART = String.raw`(?<!${SIGN})(?=${SIGN}{0,30}[A-Za-z])(?=${SIGN}{0,30}(?:[0-9+]|[a-z][A-Z]|[A-Z]{2}[a-z]|==))${SIGN}{4,}`;
 var IN_A_LINE = String.raw`(?:[^\r\n\\]|\\(?![nr]))`;
 var AROUND = String.raw`[ \t\x60'\",;)\]}|\\]{0,80}`;
 var BREAK = String.raw`(?:(?:(?:\\{1,8}r)?\\{1,8}n|\\{1,8}r|(?:%0[Dd])?%0[Aa]|<br ?/?>)(?:${AROUND}\+?(?:\r\n?|\n))?|${AROUND}\+?(?:\r\n?|\n))`;
 var BEFORE = String.raw`[ \t\x60'\">|]{0,40}(?:[0-9]{1,6}[:|.) \t\u2192][ \t\x60'\">|]{0,8})?-?`;
 var AFTER = String.raw`(?!${SIGN})(?=${AROUND}\+?(?:\\{1,8}[nr]|%0[AaDd]|<br|[\r\n]|\.\.|\u2026|(?![\s\S])|${QUOTE}\s{0,3}[,;)\]}]` + String.raw`|[\[(<][ .\u2026]{0,3}(?:[Tt]runc|TRUNC|[Cc]ut|CUT|[Rr]edact|REDACT|[Ss]nip|[Oo]mit|[0-9.\u2026]))|-----)`;
-var ONE_WORD = String.raw`(?:[A-Z]?[a-z]{1,15}|[A-Z]{2,15})${AFTER}`;
-var NO_ROW = String.raw`(?:${ONE_WORD}|[0-9]+${AFTER}|(?:[0-9a-f]{40}|[0-9a-f]{64})${AFTER}|${SIGN}{0,60}?[a-z]{3,}/)`;
+var NO_ROW = String.raw`(?:(?:[A-Z]?[a-z]{1,15}|[A-Z]{2,15}|[0-9]+|[0-9a-f]{7,12}|[0-9a-f]{40}|[0-9a-f]{64}|${A_NAME})${AFTER}|${A_PATH})`;
+var LAST_PART = String.raw`(?:(?<=${SIGN})(?:\\{1,8}(?![nrt])|%)${SIGN}+|(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}|(?<=${SIGN})[ \t|,;_#~\x60'\"\\]{1,8}${SIGN}+${AFTER}` + String.raw`|(?<=${SIGN})(?:[^A-Za-z0-9+/=\r\n\\]{1,9}[0-9]{1,4})?[^A-Za-z0-9+/=\r\n\\]{1,40}${SHORT_PART})*` + String.raw`(?:${IN_A_LINE}{0,4000}(?:[\r\n]{1,4}|\\{1,8}[nr])${IN_A_LINE}{0,4000}${SHORT_PART}){0,2}`;
+var ROWS_ALONE = String.raw`(?:${SIGN}{4,})?(?:(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}|${BREAK}{1,4}${BEFORE}(?!${NO_ROW})${SIGN}+${AFTER}` + String.raw`|(?<=${SIGN}{16})[ \t|,;_#~\x60'\"\\]{1,8}(?:${SIGN}{20,}|${SIGN}+${AFTER})|${BREAK}${BEFORE}(?:Proc-Type|DEK-Info): [^\r\n\\]{0,200})*`;
 var PATTERNS = [
   { label: "anthropic", re: /\bsk-ant-[A-Za-z0-9_\-]{40,}\b/g },
   { label: "openai_project", re: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{40,}\b/g },
@@ -139,7 +144,7 @@ var PATTERNS = [
   { label: "stripe", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
   {
     label: "pem_private_key",
-    re: new RegExp(String.raw`-----BEGIN ${KIND}-----(?:[^-]*(?:-(?!----(?:BEGIN |END ${KIND}))[^-]*)*-----END ${KIND}(?:-----)?` + String.raw`|(?:${UP_TO}*?(?:${FIRST_ROW}|${LONG_ROW})|${UP_TO}{0,120}?${NEAR_ROW})(?:${UP_TO}{0,1000}?${KEY_PART})*` + String.raw`(?:(?<=${SIGN})(?:\\{1,8}(?![nrt])|%)${SIGN}+|(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}` + String.raw`|(?<=${SIGN})[ \t|,;_#~\x60'\"\\]{1,8}${SIGN}+${AFTER}|(?<=${SIGN})(?:[^A-Za-z0-9+/=\r\n\\]{1,9}[0-9]{1,4})?[^A-Za-z0-9+/=\r\n\\]{1,40}${SHORT_PART})*` + String.raw`(?:${IN_A_LINE}{0,1000}(?:[\r\n]{1,4}|\\{1,8}[nr])${IN_A_LINE}{0,1000}${SHORT_PART}){0,2}` + String.raw`|(?:(?<=${SIGN})${BREAK}${BEFORE}${SIGN}+${AFTER}|${BREAK}{1,4}${BEFORE}(?!${NO_ROW})${SIGN}+${AFTER}` + String.raw`|(?<=-)${SIGN}{4,}|(?<=${SIGN}{16})[ \t|,;_#~\x60'\"\\]{1,8}(?:${SIGN}{20,}|${SIGN}+${AFTER})` + String.raw`|${BREAK}${BEFORE}(?:Proc-Type|DEK-Info): [^\r\n\\]{0,200})*)`, "g")
+    re: new RegExp(String.raw`-----BEGIN ${KIND}-----`, "g")
   },
   {
     label: "db_uri",
@@ -193,6 +198,50 @@ function scrubDisabled() {
   const v = typeof process !== "undefined" && process.env && process.env.B12_DISABLE_PII_SCRUB || "";
   return ["1", "true", "yes"].includes(String(v).toLowerCase());
 }
+var [END_LINE, BEGINS, NEARBY, LONG, NEXT_PART] = [
+  String.raw`-----END ${KIND}(?:-----)?`,
+  `${FIRST_ROW}|${LONG_ROW}|${GROUPS}`,
+  NEAR_ROW,
+  LONG_ROW,
+  `${KEY_PART}|${GROUPS}`
+].map((rule) => new RegExp(rule, "g"));
+var [LAST, ALONE] = [LAST_PART, ROWS_ALONE].map((rule) => new RegExp(rule, "y"));
+function find(re, text, from = 0) {
+  re.lastIndex = from;
+  const hit = re.exec(text);
+  return hit && { start: hit.index, end: hit.index + hit[0].length };
+}
+function keyLength(body) {
+  const whole = find(END_LINE, body);
+  if (whole)
+    return whole.end;
+  let first = find(BEGINS, body);
+  if (!first) {
+    first = find(NEARBY, body);
+    if (!first || first.start > 120)
+      return find(ALONE, body)?.end ?? 0;
+  }
+  let end = first.end;
+  for (;; ) {
+    let part = find(NEXT_PART, body, end);
+    if (!part || part.start - end > 1000)
+      part = find(LONG, body, end);
+    if (!part)
+      return find(LAST, body, end)?.end ?? end;
+    end = part.end;
+  }
+}
+function hidePrivateKeys(text, header) {
+  let out = "";
+  let done = 0;
+  for (let found = find(header, text);found; found = find(header, text, found.end)) {
+    const stop = text.indexOf("-----BEGIN ", found.end);
+    out += text.slice(done, found.start) + "[REDACTED:pem_private_key]";
+    done = found.end + keyLength(text.slice(found.end, stop >= 0 ? stop : undefined));
+  }
+  header.lastIndex = 0;
+  return out + text.slice(done);
+}
 function scrubSecrets(content) {
   if (!content)
     return content;
@@ -200,6 +249,10 @@ function scrubSecrets(content) {
     return content;
   let out = content;
   for (const { label, re } of PATTERNS) {
+    if (label === "pem_private_key") {
+      out = hidePrivateKeys(out, re);
+      continue;
+    }
     const valueGroup = VALUE_GROUP[label];
     out = out.replace(re, (match, ...rest) => {
       if (valueGroup) {

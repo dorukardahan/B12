@@ -64,6 +64,8 @@ SECRETS += [(form.format(phrase), phrase) for form in ["seed phrase: {}", "The r
 HEADER, ROWS = "-----BEGIN " + "PRIVATE KEY-----", ["MIIEvQIBADAN" + _made_of(SMALL + SMALL.upper(), 48) + "zeB7", *(_made_of(SMALL + SMALL.upper(), 60) + "zeB7" for _ in range(2)), "zeB7zebra="]
 JOINTS = ["\n", "\r\n", "\\n", "\\\\n", "\n    ", "\n> ", "\n| ", "\n+", "\n-", "\n- ", '\\n" +\n  "', '", "', " ", "|", "%0A", "\n12:", "\n2026-12-27T10:00:00Z app: ", "$\n", "'\necho '", '\\n"}\n{"log":"', "\\/", "\\u002B", "%2B"]
 SECRETS += [(f"{HEADER}{first}{joint}{joint.join(ROWS)}{behind}", ROWS[-1]) for joint in JOINTS for first in ("", "\nVersion: GnuPG v2\n", " (the old one)") for behind in ("", "...", "\nThe next line.", '"}')]
+SECRETS += [(f"{HEADER}\n{ROWS[0]}" + "".join(between + row for row in ROWS[:3] * (250_000 // 3 // len(between + ROWS[0]))), ROWS[1])
+            for between in ("\n", '"}\n{"ctx":"' + "the reader waits " * 70 + '","msg":"', "\nthe reader calls scrubPrivateKeyBlock2 and waits" * 20 + "\n", '\n  "integrity": "sha512-' + "aB3dE/7hJ+" * 8 + 'zebra=="' * 9 + "\n")]
 SENTENCES = [f"{HEADER}{behind}" for behind in (" is the first line.", "\nThis file was empty.", " satırı yok.\n\n## Dosyalar\n- a2.py", '", "a": "b c"}', "\n\nReader\n\nIt stops there.", " is missing.\n- The contract 0x" + "a1B2c3D4e5" * 4 + " is live.\n- See https://example.org/Zebra/Reader2/commit/" + "0a1b2c3d4e" * 4, "\\nIt was empty.\\n## Files\\n- a2.py")]
 ADDRESS = "0x" + "a1B2c3D4e5" * 4
 SECRETS += [(f"{name}: {value}", value) for name in ("Token", "Secret", "API key", "private_key") for value in (ADDRESS[:-1] + "zebra", ADDRESS + "f7f7", "0x" + "0a" * 32)]

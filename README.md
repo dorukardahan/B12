@@ -611,7 +611,7 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
-### v11.89.1 (2026-12-27)
+### v11.89.1 (2026-12-28)
 
 - Small gaps of v11.89.0: a sentence about the first line of a key file no longer cuts the summary of its session, a key in italics is covered, and the address of a contract stays readable. Of two copies of a memory the one that is still in the search is kept. Run the installer again; with OpenCode, add `--opencode`. See [CHANGELOG.md](CHANGELOG.md) for details.
 

@@ -206,6 +206,7 @@ def test_the_sweep_leaves_a_lock_that_was_just_taken(folder, monkeypatch):
     lock, old = folder / ".buffer-a.jsonl.lock", time.time() - 8 * 86400
     monkeypatch.setattr(capture_buffer.os.path, "getmtime", lambda path: old)   # the look
     with capture_buffer._locked(str(folder / ".buffer-a.jsonl")):
+        assert time.time() - lock.stat().st_mtime < 60
         os.utime(lock, (old, old))
         capture_buffer._sweep_locks(str(folder))
         assert lock.exists()   # somebody holds it
@@ -215,6 +216,23 @@ def test_the_sweep_leaves_a_lock_that_was_just_taken(folder, monkeypatch):
     os.utime(lock, (old, old))
     capture_buffer._sweep_locks(str(folder))
     assert not lock.exists()
+
+
+def test_two_sweeps_do_not_delete_the_lock_of_a_hook(folder, monkeypatch):
+    """The second one waits with the file that the first has deleted, and a hook has made a new one by then."""
+    lock, old, flock = folder / ".buffer-a.jsonl.lock", time.time() - 8 * 86400, capture_buffer.fcntl.flock
+    lock.write_text("")
+    os.utime(lock, (old, old))
+
+    def first_and_a_hook(file, how):
+        monkeypatch.setattr(capture_buffer.fcntl, "flock", flock)
+        capture_buffer._sweep_locks(str(folder))
+        assert not lock.exists()
+        lock.write_text("")
+        flock(file, how)
+    monkeypatch.setattr(capture_buffer.fcntl, "flock", first_and_a_hook)
+    capture_buffer._sweep_locks(str(folder))
+    assert lock.exists()
 
 
 def test_a_lock_that_was_deleted_is_no_lock(folder):

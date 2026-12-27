@@ -5,6 +5,7 @@ Run via:  python3 -m pytest scripts/tests/test_b12_pii_scrubber.py -v
 import base64
 import os
 import sys
+import time
 
 import pytest
 
@@ -160,7 +161,8 @@ def test_a_sentence_behind_the_header_of_a_key_stays(behind):
 
 @pytest.mark.parametrize("learned", [
     "The contract 0x" + "a1B2c3D4e5" * 4 + " is live", "Fixed in https://github.com/Zebra-Org/Reader2/commit/" + "0a1b2c3d4e" * 4, "See https://docs.example.org/document/d/1" + "aBcDeFgH7j" * 4 + "x/edit",
-    "src/main/java/org/example/AuthenticationController2IntegrationTest.java is new", '"integrity": "sha512-' + "aB3dE/7hJ+" * 8 + 'zebra=="',
+    "The host key is SHA256:" + "aB3dE7hJkL9" * 3 + "+/zebra7zE", "The deploy key is ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "aB3dE/hJ9L+" * 4 + " deploy", "The public key is MCowBQYDK2VwAyEA" + "aB3dE/hJ9L+" * 4 + "=",
+    "KeyReaderV2IntegrationTest and scrubPrivateKeyBlockFast call it", "src/main/java/org/example/AuthenticationController2IntegrationTest.java is new", '"integrity": "sha512-' + "aB3dE/7hJ+" * 8 + 'zebra=="',
 ])
 def test_what_looks_like_a_key_in_a_summary_does_not_cost_its_sections(learned):
     summary = f"# Session summary\n\n## Decisions\n- We refuse a file without {{}}.\n- The reader stops at an empty line.\n\n## Key Learnings\n- {learned}\n- It read past the last line.\n\n## Files modified\n- src/reader2.py\n"
@@ -178,6 +180,18 @@ def test_a_key_that_was_cut_off_is_covered_to_its_last_line(form, behind):
             assert behind.strip(" \n") in text
 
 
+@pytest.mark.parametrize("row", ["aB3dE7hJkL9nPq2sTuV4xYzA6abcd/7hJkL9nPq2sTuV4xYzA6bCdE7fGhI9jKlM", "zebra/+nohJKtigerWQlionPlkmonkeyRTzebuGHotterVBNbearXCVwolfJKLfoxQ"])
+def test_a_key_with_a_password_can_begin_with_any_sign(row):
+    """In the older form its rows are encrypted, and only the line before them is always the same."""
+    for before in ("Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D4E5F6071\n\n", "DEK-Info: DES-EDE3-CBC,0A1B2C3D4E5F6071\n\n" + "2026-12-27 app: "):
+        assert scrub(f"{HEADER}\n{before}{row}\n{row[:21]}") == HIDDEN
+
+
+def test_a_row_with_small_letters_before_a_slash_is_no_path():
+    row = "aB3dE7hJkL9nPq2sTuV4xYzA6abcd/7hJkL9nPq2sTuV4xYzA6bCdE7fGhI9jKlM"
+    assert scrub(f"{HEADER}\n{row}\n{row[:21]}\nThen on.") == f"{HIDDEN}\nThen on."
+
+
 @pytest.mark.parametrize("sign, written", [("+", "\\u002B"), ("+", "%2B"), ("/", "\\/"), ("/", "%2F")])
 def test_a_sign_of_a_cut_key_can_be_written_out(sign, written):
     row = f"aB3dE{sign}7hJkL9{sign}nPq2sTuV{sign}4xYzA6" * 2
@@ -189,6 +203,24 @@ def test_a_sign_of_a_cut_key_can_be_written_out(sign, written):
 def test_a_key_is_known_by_its_first_signs_wherever_it_begins(start):
     text = f"{HEADER}\n" + "This is the key of the old reader, and nobody uses it now. " * 9 + f"\nKEY_1={start}EFGH\nKEY_2=aB3dE7hJkL9n\nThen on."
     assert scrub(text) == f"{HIDDEN}\nThen on."
+
+
+@pytest.mark.parametrize("between", [
+    "\n{}", '\n{{"level":"info","ctx":"' + "the reader waits " * 90 + '","msg":"{}"}}', "\nthe reader calls scrubPrivateKeyBlock2 and waits\n" * 25 + "{}", "\n" + '      "integrity": "sha512-' + "aB3dE/7hJ+" * 8 + 'zebra=="\n' * 9 + "{}",
+], ids=["rows", "log", "code", "lockfile"])
+def test_the_length_of_a_text_does_not_matter(between):
+    """Rows can lie far apart, and in the plugin one rule for all of it was given up in a text of 125,000 characters."""
+    text = f"{HEADER}\n{ROWS[0]}" + "".join(between.format(row) for row in ROWS[1:] * (250_000 // 3 // len(between.format(ROWS[1])))) + "\nThen on."
+    start = time.monotonic()
+    assert scrub(text).startswith(HIDDEN) and scrub(text).endswith("Then on.") and [row for row in ROWS if row in scrub(text)] == []
+    assert time.monotonic() - start < 20
+
+
+@pytest.mark.parametrize("size, gap", [(4, " "), (5, "-"), (8, " "), (6, " | ")])
+def test_a_key_in_groups_is_covered(size, gap):
+    whole = "".join(ROWS)
+    text = scrub(f"{HEADER}\n" + gap.join(whole[n:n + size] for n in range(0, len(whole), size)) + "\nThen we read on.")
+    assert text.startswith(HIDDEN) and len(text) < len(HIDDEN) + 30
 
 
 def test_a_whole_key_goes_with_all_that_stands_in_it():

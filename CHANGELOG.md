@@ -2,7 +2,7 @@
 
 All notable changes to B12 are documented in this file.
 
-## [v11.89.1] — 2026-12-27
+## [v11.89.1] — 2026-12-28
 
 Small gaps of v11.89.0.
 

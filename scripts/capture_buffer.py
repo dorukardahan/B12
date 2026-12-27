@@ -61,7 +61,8 @@ def _sweep_locks(folder):
             if name.endswith(".lock") and time.time() - os.path.getmtime(path) > 7 * DAY:
                 with open(path, "a+") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if time.time() - os.fstat(lock.fileno()).st_mtime > 7 * DAY:
+                    mine = os.fstat(lock.fileno())   # another sweep can have deleted it, and a hook made a new one
+                    if time.time() - mine.st_mtime > 7 * DAY and os.path.samestat(mine, os.stat(path)):
                         os.remove(path)
         except OSError:   # another hook holds it, or has deleted it
             pass

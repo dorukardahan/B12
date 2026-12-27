@@ -106,23 +106,33 @@ _WORD = (r"(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|we
          r"|nobody|user|users|uses|using|words|wallet|names)(?![a-zıİ]))[a-zıİ]{3,8}(?![a-z0-9ıİ]|['\"]\s{0,2}:)")
 # What stands before a word in a list: "1. ", "- "
 _POINT = r"(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?"
-# A private key without its END line. Its rows are made of these signs, whatever a log, a listing or code puts around them.
+# A private key without its END line (_key_length). Its rows are made of these signs, whatever a log, a listing or code puts
+# around them.
 _KIND = r"(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?"
 _SIGN = r"[A-Za-z0-9+/=]"
-_UP_TO = r"(?:(?!-----BEGIN )[\s\S])"
 # All keys of a kind begin with the same signs: DER with M, OpenSSH with b3BlbnNz, PGP with l or x. Those of PGP are few, so in
-# the middle of a row a digit has to follow.
-_FIRST_ROW = (rf"(?:(?:MII[A-P]|MI[E-H]{_SIGN}(?:Ag|M[A-P])|M[A-H]{_SIGN}CAQ|b3BlbnNz)[A-Za-z0-9+/=\\%]{{4,}}"
-              rf"|(?:l[Q-Za-f]{_SIGN}{{2}}B[A-P]|xc{_SIGN}{{2}}B[A-P]|(?:l[FHI]|x[U-X]){_SIGN}E[Q-Zab])(?:(?<![A-Za-z0-9+/]{{7}})|(?={_SIGN}{{0,50}}[0-9+/]))[A-Za-z0-9+/=\\%]{{6,}})")
-# A row of a key that begins in another way: letters of both cases and digits all over. No path, no address on a chain, no hash
-# of a package, and no part of a host name. A shorter one counts only near the header.
-_NO_NAME = rf"(?<!{_SIGN})(?<!\.)(?<!sha[0-9]{{3}}-)(?!0x|{_SIGN}{{0,60}}?[a-z]{{4,}}/)"
-_LONG_ROW = rf"{_NO_NAME}(?={_SIGN}{{40}})(?={_SIGN}{{0,60}}[A-Z])(?={_SIGN}{{0,60}}[a-z])(?=(?:{_SIGN}{{0,40}}?[0-9][A-Za-z+/]){{3}}){_SIGN}+"
+# the middle of a row a digit has to follow. One with a password in the older form can begin with any sign, but DEK-Info stands
+# before it.
+_FIRST_ROW = (rf"(?:(?:MII(?![BC]IjANBgkq)[A-P]|MI[E-H]{_SIGN}(?:Ag|M[A-P])|M[A-H]{_SIGN}CAQ|b3BlbnNz)[A-Za-z0-9+/=\\%]{{4,}}|DEK-Info: ?[A-Z0-9\-]{{3,20}},[0-9A-Fa-f]{{4,}}"
+              rf"|(?:l[Q-Za-f]{_SIGN}{{2}}B[A-P]|xc{_SIGN}{{2}}B[A-P]|(?:l[FHI]|x[U-X]){_SIGN}E[Q-Zab])(?:(?<![A-Za-z0-9+/]{{7}})|(?<=\\[nr][A-Za-z0-9+/]{{6}})|(?={_SIGN}{{0,50}}[0-9+/]))[A-Za-z0-9+/=\\%]{{6,}})")
+# What is no row of a key: a path (a part in small letters before a slash), a name in code (KeyReaderV2Test), an address on a
+# chain, a part of a host name, the hash of a package or a host, and a public key.
+_A_PATH = rf"(?:{_SIGN}{{0,60}}?/)?[a-z]{{3,}}/"
+_A_NAME = rf"(?:[A-Z]{{0,8}}[a-z]{{2,}}|[A-Z]{{1,3}}[0-9]{{1,4}})(?:[A-Z]{{1,8}}[a-z]{{2,}}|[A-Z]{{1,3}}[0-9]{{1,4}}|[0-9]{{1,4}})+(?!{_SIGN})"
+_NO_NAME = rf"(?<!{_SIGN})(?<!\.)(?<!sha[0-9]{{3}}-)(?<!SHA256:)(?<!sha256=\")(?<!h1:)(?!0x|AAAA[A-Z][23]|MII[BC]IjANBg|MFkwEwYH|MHYwEAYH|MCowBQYD|{_A_PATH}|{_A_NAME})"
+# A row of a key that begins in another way: letters of both cases and digits all over. A shorter one counts near the header.
+_LONG_ROW = (rf"{_NO_NAME}(?={_SIGN}{{60}}|(?={_SIGN}{{40}}){_SIGN}{{0,60}}[+/=])(?={_SIGN}{{0,60}}[A-Z])(?={_SIGN}{{0,60}}[a-z])"
+             rf"(?=(?:{_SIGN}{{0,60}}?[0-9][A-Za-z+/]){{3}}){_SIGN}+")
 _NEAR_ROW = rf"{_NO_NAME}(?={_SIGN}{{20}})(?=(?:{_SIGN}{{0,30}}?[0-9][A-Za-z+/]){{2}})(?=(?:{_SIGN}{{0,30}}?[a-z][A-Z]){{2}}){_SIGN}+"
+# A key in groups of the same length: MIIE vQIB ADAN
+_GROUP = r"[A-Za-z0-9+/]"
+_GAP = r"[ \t:|\-\r\n]{1,4}"
+_GROUPS = (rf"(?<!{_SIGN})(?=(?:{_GROUP}{{4}}{_GAP}){{6}}|(?:{_GROUP}{{5}}{_GAP}){{6}}|(?:{_GROUP}{{6}}{_GAP}){{6}}|(?:{_GROUP}{{8}}{_GAP}){{6}}|(?:{_GROUP}{{10}}{_GAP}){{6}})"
+           rf"(?=[^\r\n]{{0,60}}[0-9])(?=[^\r\n]{{0,60}}[a-z][A-Z])(?:{_GROUP}{{4,10}}{_GAP}){{6,}}(?:{_GROUP}{{1,10}}(?!{_SIGN}))?")
 # What can only be a part of a key, once one has begun: letters of both cases and digits, or a mix of cases that no word has.
 _PART = r"[A-Za-z0-9+=]"
-_KEY_PART = (rf"(?<!{_PART})(?:(?={_PART}{{12}})(?={_PART}{{0,60}}[0-9])(?={_PART}{{0,60}}[A-Z])(?={_PART}{{0,60}}[a-z])|(?={_SIGN}{{12}})(?=(?:{_SIGN}{{0,12}}?[a-z][A-Z]){{3}})"
-             rf"|(?=[A-Za-z0-9+/]{{2,80}}==(?!{_SIGN}))){_SIGN}+")
+_KEY_PART = (rf"(?<!{_PART})(?!{_A_NAME})(?:(?={_PART}{{12}})(?={_PART}{{0,60}}[0-9])(?={_PART}{{0,60}}[A-Z])(?={_PART}{{0,60}}[a-z])|(?={_SIGN}{{12}})(?=(?:{_SIGN}{{0,12}}?[a-z][A-Z]){{3}})"
+             rf"|(?=[A-Za-z0-9+/]{{2,80}}==(?!{_SIGN}))|(?=[^\r\n]{{0,60}}[0-9])(?={_SIGN}{{4,24}}(?:\*{{2,}}|\.{{3,}}|…|•{{2,}}){_SIGN}{{4,24}}){_SIGN}+[*.…•]+){_SIGN}+")
 _SHORT_PART = rf"(?<!{_SIGN})(?={_SIGN}{{0,30}}[A-Za-z])(?={_SIGN}{{0,30}}(?:[0-9+]|[a-z][A-Z]|[A-Z]{{2}}[a-z]|==)){_SIGN}{{4,}}"
 _IN_A_LINE = r"(?:[^\r\n\\]|\\(?![nr]))"
 # The end of a line, a real one or one that is written out, and what stands around a row that is alone in its line.
@@ -131,8 +141,15 @@ _BREAK = rf"(?:(?:(?:\\{{1,8}}r)?\\{{1,8}}n|\\{{1,8}}r|(?:%0[Dd])?%0[Aa]|<br ?/?
 _BEFORE = r"[ \t\x60'\">|]{0,40}(?:[0-9]{1,6}[:|.) \t→][ \t\x60'\">|]{0,8})?-?"
 _AFTER = (rf"(?!{_SIGN})(?={_AROUND}\+?(?:\\{{1,8}}[nr]|%0[AaDd]|<br|[\r\n]|\.\.|…|(?![\s\S])|{_QUOTE}\s{{0,3}}[,;)\]}}]"
           r"|[\[(<][ .…]{0,3}(?:[Tt]runc|TRUNC|[Cc]ut|CUT|[Rr]edact|REDACT|[Ss]nip|[Oo]mit|[0-9.…]))|-----)")
-_ONE_WORD = rf"(?:[A-Z]?[a-z]{{1,15}}|[A-Z]{{2,15}}){_AFTER}"
-_NO_ROW = rf"(?:{_ONE_WORD}|[0-9]+{_AFTER}|(?:[0-9a-f]{{40}}|[0-9a-f]{{64}}){_AFTER}|{_SIGN}{{0,60}}?[a-z]{{3,}}/)"
+_NO_ROW = rf"(?:(?:[A-Z]?[a-z]{{1,15}}|[A-Z]{{2,15}}|[0-9]+|[0-9a-f]{{7,12}}|[0-9a-f]{{40}}|[0-9a-f]{{64}}|{_A_NAME}){_AFTER}|{_A_PATH})"
+# Behind the last part: a sign that is written out (\/, \u002B, %2B), the rows below that are alone in their line, and a short
+# last one in the same line or in the next two.
+_LAST_PART = (rf"(?:(?<={_SIGN})(?:\\{{1,8}}(?![nrt])|%){_SIGN}+|(?<={_SIGN}){_BREAK}{_BEFORE}{_SIGN}+{_AFTER}|(?<={_SIGN})[ \t|,;_#~\x60'\"\\]{{1,8}}{_SIGN}+{_AFTER}"
+              rf"|(?<={_SIGN})(?:[^A-Za-z0-9+/=\r\n\\]{{1,9}}[0-9]{{1,4}})?[^A-Za-z0-9+/=\r\n\\]{{1,40}}{_SHORT_PART})*"
+              rf"(?:{_IN_A_LINE}{{0,4000}}(?:[\r\n]{{1,4}}|\\{{1,8}}[nr]){_IN_A_LINE}{{0,4000}}{_SHORT_PART}){{0,2}}")
+# A key that begins in no known way: its rows are glued to the header, or stand alone below it.
+_ROWS_ALONE = (rf"(?:{_SIGN}{{4,}})?(?:(?<={_SIGN}){_BREAK}{_BEFORE}{_SIGN}+{_AFTER}|{_BREAK}{{1,4}}{_BEFORE}(?!{_NO_ROW}){_SIGN}+{_AFTER}"
+               rf"|(?<={_SIGN}{{16}})[ \t|,;_#~\x60'\"\\]{{1,8}}(?:{_SIGN}{{20,}}|{_SIGN}+{_AFTER})|{_BREAK}{_BEFORE}(?:Proc-Type|DEK-Info): [^\r\n\\]{{0,200}})*")
 
 # Pattern catalog. Order matters for `re.sub` chaining — most specific first.
 _PATTERNS = [
@@ -202,24 +219,9 @@ _PATTERNS = [
     ("google_api", re.compile(r"\bAIza[A-Za-z0-9_\-]{35}\b")),
     # Stripe secret / restricted keys (sk_live_/sk_test_/rk_live_/rk_test_)
     ("stripe", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b")),
-    # PEM private-key blocks (RSA/EC/OpenSSH/DSA/PKCS#8-ENCRYPTED/PGP) — multi-line,
-    # redact whole block. `ENCRYPTED` covers PKCS#8 (ssh-keygen -m PKCS8 / OpenSSL
-    # encrypted keys); optional ` BLOCK` covers GPG armored `PGP PRIVATE KEY BLOCK`.
-    # A block that was cut off has no END line. When a key begins behind the header, all goes up to its last part, with what
-    # a log or a listing puts between the rows. Otherwise a sentence has only named the first line of a key file, and it stays.
-    ("pem_private_key", re.compile(
-        rf"-----BEGIN {_KIND}-----(?:[^-]*(?:-(?!----(?:BEGIN |END {_KIND}))[^-]*)*-----END {_KIND}(?:-----)?"
-        rf"|(?:{_UP_TO}*?(?:{_FIRST_ROW}|{_LONG_ROW})|{_UP_TO}{{0,120}}?{_NEAR_ROW})(?:{_UP_TO}{{0,1000}}?{_KEY_PART})*"
-        # a sign that is written out (\/, \u002B, %2B), the rows below that are alone in their line,
-        rf"(?:(?<={_SIGN})(?:\\{{1,8}}(?![nrt])|%){_SIGN}+|(?<={_SIGN}){_BREAK}{_BEFORE}{_SIGN}+{_AFTER}"
-        # and a short last one in the same line or in the next two
-        rf"|(?<={_SIGN})[ \t|,;_#~\x60'\"\\]{{1,8}}{_SIGN}+{_AFTER}|(?<={_SIGN})(?:[^A-Za-z0-9+/=\r\n\\]{{1,9}}[0-9]{{1,4}})?[^A-Za-z0-9+/=\r\n\\]{{1,40}}{_SHORT_PART})*"
-        rf"(?:{_IN_A_LINE}{{0,1000}}(?:[\r\n]{{1,4}}|\\{{1,8}}[nr]){_IN_A_LINE}{{0,1000}}{_SHORT_PART}){{0,2}}"
-        # a key that begins in no known way: its rows stand alone below the header, or are glued to it
-        rf"|(?:(?<={_SIGN}){_BREAK}{_BEFORE}{_SIGN}+{_AFTER}|{_BREAK}{{1,4}}{_BEFORE}(?!{_NO_ROW}){_SIGN}+{_AFTER}"
-        rf"|(?<=-){_SIGN}{{4,}}|(?<={_SIGN}{{16}})[ \t|,;_#~\x60'\"\\]{{1,8}}(?:{_SIGN}{{20,}}|{_SIGN}+{_AFTER})"
-        rf"|{_BREAK}{_BEFORE}(?:Proc-Type|DEK-Info): [^\r\n\\]{{0,200}})*)"
-    )),
+    # PEM private-key blocks (RSA/EC/OpenSSH/DSA/PKCS#8-ENCRYPTED/PGP), multi-line. `ENCRYPTED` covers PKCS#8 (ssh-keygen -m
+    # PKCS8 / OpenSSL encrypted keys), ` BLOCK` GPG armored keys. This finds the header, and _key_length says how far it goes.
+    ("pem_private_key", re.compile(rf"-----BEGIN {_KIND}-----")),
     # Addresses carrying inline credentials (scheme://user:pass@host, or redis://:pass@host).
     # Requires the `:pass@` segment so credential-free URIs are left alone. A password can hold almost anything here.
     ("db_uri", re.compile(
@@ -295,6 +297,43 @@ def _replace(label: str):
     return repl
 
 
+_END_LINE, _BEGINS, _NEARBY, _LONG, _NEXT_PART, _LAST, _ALONE = (re.compile(rule) for rule in (
+    rf"-----END {_KIND}(?:-----)?", rf"{_FIRST_ROW}|{_LONG_ROW}|{_GROUPS}", _NEAR_ROW, _LONG_ROW, rf"{_KEY_PART}|{_GROUPS}", _LAST_PART, _ROWS_ALONE))
+
+
+def _key_length(body):
+    """How much of the text between the header of a private key and the next header belongs to the key.
+
+    With an END line, all up to there. A block that was cut off has none. When a key begins behind the header, all goes up to
+    its last part, with what stands between its rows. Otherwise a sentence has only named the first line of a key file, and it
+    stays. In steps, since one rule for all of it would be given up without a word by the runtime of the plugin in a long text."""
+    whole = _END_LINE.search(body)
+    if whole:
+        return whole.end()
+    first = _BEGINS.search(body)
+    if not first:
+        first = _NEARBY.search(body)
+        if not first or first.start() > 120:
+            return _ALONE.match(body).end()
+    end = first.end()
+    while True:
+        part = _NEXT_PART.search(body, end)
+        if not part or part.start() - end > 1000:   # only a whole row counts that far away
+            part = _LONG.search(body, end)
+        if not part:
+            return _LAST.match(body, end).end()
+        end = part.end()
+
+
+def _hide_private_keys(text, header):
+    out, done = [], 0
+    for found in header.finditer(text):
+        stop = text.find("-----BEGIN ", found.end())
+        out += [text[done:found.start()], "[REDACTED:pem_private_key]"]
+        done = found.end() + _key_length(text[found.end():stop if stop >= 0 else len(text)])
+    return "".join(out) + text[done:]
+
+
 def scrub(content: str) -> str:
     """Return content with known secret patterns redacted.
 
@@ -307,7 +346,7 @@ def scrub(content: str) -> str:
         return content
     out = content
     for label, pat in _PATTERNS:
-        out = pat.sub(_replace(label), out)
+        out = _hide_private_keys(out, pat) if label == "pem_private_key" else pat.sub(_replace(label), out)
     return out
 
 
