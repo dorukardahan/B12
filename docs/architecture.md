@@ -182,7 +182,7 @@ Process:
 4. Skips a subagent. Claude Code has the `SubagentStop` hook for it; in Codex only what the main session takes over into its replies is stored
 5. Logs errors to `memory-logs/memory-errors.log`
 
-**Reading a transcript** (`scripts/session_note.py`): `read_transcript()` gives the last 3000 lines in full, and from the lines before them only what the user typed (after a long run the last request lies there). `typed_text()` and `reply_blocks()` tell the words of the user and of the agent from everything else. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies. Codex writes `AGENTS.md`, the environment and loaded skills as messages of the user and names the kind of each part beside it, puts an answer to a question of the agent into JSON, and with a model of another provider writes the summary of a compaction like a reply. Typed text is scrubbed before it is cut, because half a key looks like no key any more. The PreCompact and SessionEnd hooks, the notes and `transcript_adapter.py` all use these functions.
+**Reading a transcript** (`scripts/session_note.py`): `read_transcript()` gives the last 3000 lines in full, and from the lines before them only what the user typed (after a long run the last request lies there). `typed_text()` and `reply_blocks()` tell the words of the user and of the agent from everything else. Claude Code writes tool results, notifications, loaded skills, messages of other agents and compaction summaries as lines of the type `user` too, messages typed while the agent works as `attachment`, and reached limits as replies. Codex writes `AGENTS.md`, the environment and loaded skills as messages of the user and names the kind of each part beside it, puts an answer to a question of the agent into JSON, and with a model of another provider writes the summary of a compaction like a reply. `entries()` turns `updates.jsonl` of Grok, where a reply comes in pieces, into the form of Claude Code; what was taken back with `/rewind` or cut off in the middle of a sentence is left out. Typed text is scrubbed before it is cut, because half a key looks like no key any more. The PreCompact and SessionEnd hooks, the notes and `transcript_adapter.py` all use these functions.
 
 ### SessionEnd hook (v5)
 
@@ -192,11 +192,13 @@ Process:
 1. Parses the transcript JSONL file (see "Reading a transcript" above)
 2. Extracts structured categories in whole sentences: decisions, errors/fixes, learnings, preferences
 3. Scores items by category-specific heuristics
-4. Writes to `{project}-latest.md` (overwritten each session) and `{project}-handoff.md`, the note the next session starts with
+4. Writes to `{project}-latest.md` and `{project}-handoff.md`, the note the next session starts with. These stay when a session stands there that worked later (`Last activity`): the last window to be closed is not always the one that worked last
 5. Appends to `{project}-history.md` (rolling, separated by `<!-- SESSION_BREAK -->`)
 6. Logs session metadata to `sessions.jsonl`
 7. Generates embeddings for micro-memories in background
 8. Uses write-time semantic merge (if available) to deduplicate
+
+**Sessions that end together** (several windows, or all sessions of a terminal after `/new` in Grok): one writes the notes at a time, with a lock on `~/.B12/.notes.lock`, which `memory_forget` takes too. The store does not read these shared notes. Each run hands its summary over in a file of its own, `memory-logs/summary-*.md`, which is removed when it is stored.
 
 **Handoff note** (`scripts/session_note.py`): the last three requests of the user, how the last reply opens, open work, and the question the session ended with. Open work is what the last reply names as open ("Next steps:", "Kalan işler:") and what the task list of the agent says (entries that are not done and changed in the last three weeks). Earlier replies are not read for it, because what they planned is usually done by the end. The note quotes a list with its heading and its check marks: without "Not done:" it would say the opposite. On 117 real sessions the former list, made from words such as "remaining" and "sonra" in the last ten replies, was right in 18% of its entries.
 
