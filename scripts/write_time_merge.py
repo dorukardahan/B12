@@ -556,10 +556,15 @@ def upsert_session_summary(
     if owns_txn:
         conn.execute("BEGIN IMMEDIATE")
     try:
+        # A summary that memory_forget made private stops the later ones of its session, which tell the same. With the first
+        # twelve characters as id, as older versions stored it, it can also be of another session that begins like this one.
+        its_id = "CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.session_id') END"
         private = conn.execute(
             f"""SELECT id FROM memories WHERE memory_type = 'session_summary' AND deleted_at IS NOT NULL AND {IS_PRIVATE}
-                 AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.session_id') END IN (?, ?)""", (sid, sid[:12])).fetchone()
-        if private:   # by memory_forget; its later versions tell the same
+                 AND ({its_id} = ?1 OR {its_id} = ?2 AND NOT EXISTS (
+                     SELECT 1 FROM (SELECT {its_id} AS other, memory_type, deleted_at FROM memories) WHERE substr(other, 1, 12) = ?2
+                       AND length(other) > 12 AND (other != ?1 OR memory_type = 'session_summary' AND deleted_at IS NULL)))""", (sid, sid[:12])).fetchone()
+        if private:
             if owns_txn:
                 conn.commit()
             return int(private[0])

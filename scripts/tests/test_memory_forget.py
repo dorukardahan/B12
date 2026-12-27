@@ -419,6 +419,23 @@ def test_the_short_name_of_a_session_is_not_a_second_one(store):
     assert "2 memories" in store.call("memory_forget", SESSION[:12], mode="restore") and store.live() == everything
 
 
+@pytest.mark.parametrize("known, stored", [([], False), ([("The gate.", SESSION[:12] + "-b")], True), ([("Summary: the pot is old.", SESSION)], True)],
+                         ids=["nobody else", "another session", "its own summary"])
+def test_an_old_private_summary_with_a_short_name(known, stored, store):
+    """It stops the next summary of its session, but not that of another one that begins like it."""
+    def tell(session, text):
+        with store.opened() as db:
+            upsert_session_summary(db, session_id=session, content=text, tags="proj:demo", metadata={}, embedding_bytes=None, now=1.0)
+
+    tell(SESSION[:12], "Summary: painted by an older version.")
+    store.call("memory_forget", store.rows("SELECT content_hash FROM memories")[0][0])
+    with store.opened() as db:   # as if they had been there before
+        db.executemany("INSERT INTO memories (content, content_hash, memory_type, metadata) VALUES (?1, ?1, iif(?1 LIKE 'Summary%', 'session_summary', 'decision'), ?2)",
+                       [(text, json.dumps({"session_id": name})) for text, name in known])
+    tell(SESSION, "Summary: the pot is new.")
+    assert ("Summary: the pot is new." in store.live()) == stored and "Summary: painted by an older version." not in store.live()
+
+
 def test_restoring_a_session_leaves_what_was_hidden_before(store):
     _session_rows(store)
     painted = store.rows("SELECT content_hash FROM memories WHERE content = 'The pot was painted blue.'")[0][0]
