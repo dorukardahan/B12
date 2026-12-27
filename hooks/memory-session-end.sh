@@ -91,6 +91,8 @@ fi
 
 # Clean up staging files for this session
 rm -f "$STAGING_DIR/precompact-${SESSION_ID}.txt" 2>/dev/null
+# and the counters and lists that the hooks keep for each session, a month after their last use
+find "$B12_BASE/state" -maxdepth 1 -type f \( -name 'instr-loaded-dedup-*' -o -name 'session-*' -o -name 'topicshift-*' \) -mtime +30 -delete 2>/dev/null
 
 # ── Idle-timeout heuristic (v6, 2026-05-19) ─────────────────────
 # Claude Code emits SessionEnd with .reason ∈ {clear, logout,
