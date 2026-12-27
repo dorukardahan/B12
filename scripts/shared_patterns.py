@@ -200,6 +200,20 @@ def session_forgotten(session_id: str) -> bool:
         return False
 
 
+_MARK = "CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.{}'), '') ELSE '' END".format
+_HAS_TAG = "(',' || replace(replace(COALESCE(tags, ''), ', ', ','), ' ,', ',') || ',') LIKE '%,{},%'".format
+
+# True for a memory that somebody stored on purpose, and not for a summary or a sentence that a hook picked up.
+STORED_ON_PURPOSE = f"""(COALESCE(memory_type, '') NOT IN ('session_summary', 'system') AND NOT {_HAS_TAG('session-summary')}
+    AND {_MARK('source')} NOT IN ('checkpoint', 'completed', 'mcp_session_tracker', 'precompact', 'grok-precompact', 'grok-session-end')
+    AND {_MARK('extraction_method')} IN ('', 'macro_verbs'))"""
+
+# True for one that is marked as important as well. It stays in the search for good; every other memory leaves it when
+# nobody has used it for about 14 weeks (hooks/memory-feedback-digest.sh).
+IS_IMPORTANT = f"""({STORED_ON_PURPOSE} AND (CAST({_MARK('importance_score')} AS REAL) >= 1.5 OR CAST({_MARK('importance')} AS REAL) >= 1.5
+    OR {_HAS_TAG('important')} OR {_HAS_TAG('critical')}))"""
+
+
 DB_PATH = get_db_path()
 
 

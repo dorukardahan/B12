@@ -46,15 +46,16 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 import numpy as np
 
 try:
-    from shared_patterns import exact_tag_param, exact_tag_predicate, get_db_path
+    from shared_patterns import IS_IMPORTANT, exact_tag_param, exact_tag_predicate, get_db_path
 except ImportError:
     # Fallback when running outside scripts/ directory
     _scripts_dir = os.path.dirname(os.path.abspath(__file__))
     if _scripts_dir not in sys.path:
         sys.path.insert(0, _scripts_dir)
     try:
-        from shared_patterns import exact_tag_param, exact_tag_predicate, get_db_path
+        from shared_patterns import IS_IMPORTANT, exact_tag_param, exact_tag_predicate, get_db_path
     except ImportError:
+        IS_IMPORTANT = "0"
         def exact_tag_predicate(column: str = "tags") -> str:
             normalized = f"replace(replace(COALESCE({column}, ''), ', ', ','), ' ,', ',')"
             return f"(',' || {normalized} || ',') LIKE ? ESCAPE '\\'"
@@ -434,13 +435,15 @@ def _all_visible(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> bool
 def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> int:
     """Deduplicate: keep the older memory (its id and timestamps are the
     original record), soft-delete the newer one with a pointer to the kept row.
+    When only the newer one is marked as important, that one is kept.
     Returns the kept memory's ID."""
     if not _all_visible(conn, [a, b]):
         return min(a.id, b.id)
+    marked = [row[0] for row in conn.execute(f"SELECT id FROM memories WHERE id IN (?, ?) AND {IS_IMPORTANT}", (a.id, b.id))]
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
 
-    keep, remove = (a, b) if a.id < b.id else (b, a)
+    keep, remove = (a, b) if a.id == min(marked or (a.id, b.id)) else (b, a)
 
     # Increment access_count on kept memory
     meta = keep.metadata

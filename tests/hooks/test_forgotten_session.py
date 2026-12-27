@@ -164,7 +164,7 @@ def _forget(home):
 
 
 LOCKS = {"memory-turn-end.sh": "checkpoint/.buffer-{}.jsonl", "memory-subagent-stop.sh": "checkpoint/.buffer-{}.jsonl", "memory-checkpoint.sh": "checkpoint/.buffer-{}.jsonl",
-         "memory-file-changed.sh": "checkpoint/.buffer-{}.jsonl", "memory-prompt-expansion.sh": "checkpoint/.buffer-{}.jsonl", "memory-working-context.sh": "working-memory.json"}
+         "memory-file-changed.sh": "checkpoint/.buffer-{}.jsonl", "memory-prompt-expansion.sh": "checkpoint/.buffer-{}.jsonl", "memory-working-context.sh": "../state/working-memory-{}.json"}
 
 
 @pytest.mark.parametrize("hook", LOCKS)
@@ -180,7 +180,7 @@ def test_a_session_forgotten_while_a_hook_waits_for_its_file(hook, home, hooks_d
         time.sleep(0.4)
         _forget(home)
     time.sleep(0.5)
-    left = b"".join(p.read_bytes() for p in staging.rglob("*") if p.is_file())
+    left = b"".join(p.read_bytes() for folder in (staging, file.parent) for p in folder.rglob("*") if p.is_file())
     _run(hooks_dir, hook_env, hook, KEPT, **HOOKS[hook](folder, "fence"))   # the hook does write
     _wait_for(b"the fence", home)
     assert b"the shed" not in left

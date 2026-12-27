@@ -83,10 +83,10 @@ def test_a_word_like_earlier_brings_no_order_and_no_guess(run):
 
 
 def test_fitting_memories_are_shown_once_per_session(run):
-    reply = {"ok": True, "results": [_hit(1, "We keep SQLite."), _hit(2, "SQLite runs in WAL mode.", project="", source_session="abc")]}
+    reply = {"ok": True, "results": [_hit(1, "We keep SQLite.", date="2026-01-02"), _hit(2, "SQLite runs in WAL mode.", project="", source_session="abc")]}
     assert run("why did we keep SQLite in this service?", reply) == (
-        "Memory retrieval (auto, shared names: sqlite):\n[decision|src:?|imp:0.8|proj:demo] We keep SQLite.\n"
-        "[decision|src:abc|imp:0.8|proj:?] SQLite runs in WAL mode.")
+        "Memory retrieval (auto, shared names: sqlite):\n[decision|2026-01-02|src:?|imp:0.8|proj:demo] We keep SQLite.\n"
+        "[decision|?|src:abc|imp:0.8|proj:?] SQLite runs in WAL mode.")
     run("and how is SQLite set up here?", {"ok": True, "results": []})
     first, second = run.asked
     assert (first["op"], first["project"], first["skip_ids"]) == ("prompt_recall", "demo", [])

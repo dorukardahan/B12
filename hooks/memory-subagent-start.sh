@@ -1,21 +1,13 @@
 #!/bin/bash
-# B12 Memory System — SubagentStart Hook (v1, 2026-05-19, PR-B2)
-# Primes each subagent with a per-agent memory recall pass before it
-# takes its first turn. Pairs with the long-standing SubagentStop hook
-# (memory-subagent-stop.sh) which captures the response on the way out.
+# B12 Memory System — SubagentStart Hook (v2)
+# Shows a subagent the memories that belong to its task, before its first turn.
+# What it finds is stored when it ends (memory-subagent-stop.sh).
 #
 # Fires on: SubagentStart (general-purpose, Explore, Plan, custom agents).
-# Output: hookSpecificOutput.additionalContext (<=10 KB direct emit;
-#         Anthropic caps SubagentStart additionalContext at 50 KB per
-#         anthropics/claude-code#52628).
-# Budget: <2.5s, async daemon recall when socket is up; cold path falls
-#         through to FTS5 substring + content_hash dedup.
-#
-# Why: SubagentStop already captures what the subagent SAID. The
-# subagent's INPUT context — the parent task description, files in
-# scope, accumulated decisions — is exactly the place B12 has the most
-# leverage. Without this hook, every general-purpose Agent spawn starts
-# from a cold context window and re-derives knowledge B12 already holds.
+# Output: hookSpecificOutput.additionalContext with at most three memories, or
+#         {} when the task is not known, when no memory belongs to it, or when
+#         the embed daemon does not answer.
+# Budget: <2.5s
 
 set -o pipefail 2>/dev/null || true
 
@@ -28,86 +20,77 @@ _WATCHDOG=$!
 trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 
 INPUT=$(cat)
-AGENT_TYPE=$(printf '%s' "$INPUT" | jq -r '.agent_type // "general-purpose"' 2>/dev/null)
-SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
+AGENT_TYPE=$(printf '%s' "$INPUT" | jq -r '.agent_type // ""' 2>/dev/null)
+AGENT_ID=$(printf '%s' "$INPUT" | jq -r '.agent_id // ""' 2>/dev/null)
 TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // ""' 2>/dev/null)
-# Task description is the parent's brief to the subagent. Codex review
-# PR #44 round 2 P2: SubagentStart's wire payload only carries
-# session_id, transcript_path, cwd, agent_type, agent_id — NOT a
-# description/task field. Recover the task by scanning the parent
-# transcript's most recent Agent / Task tool_use input. tail -n 200 is
-# enough because a SubagentStart fires within seconds of the tool call.
+SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
+CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // ""' 2>/dev/null)
+
+# The payload does not tell the task, the transcript of the parent does. Claude Code notes there what it has started, with
+# the id of the agent and its task, a moment after this hook begins. The memories of another task would only mislead, so
+# nothing is shown when the task cannot be found, as for the agents of a workflow or of another agent.
 TASK=""
-if [ -n "$TRANSCRIPT" ] && [ -r "$TRANSCRIPT" ]; then
-  TASK=$(tail -n 200 "$TRANSCRIPT" 2>/dev/null | jq -rs '
-    [.[] | select(.message.content?) | .message.content[]?
-       | select(.type == "tool_use" and (.name == "Agent" or .name == "Task"))
-       | (.input.description // .input.prompt // .input.task // "")] | last // ""
-  ' 2>/dev/null)
+if [ -r "$TRANSCRIPT" ] && [ "$AGENT_TYPE" != "workflow-subagent" ]; then
+  TASK=$(python3 - "$TRANSCRIPT" "$AGENT_ID" "$AGENT_TYPE" "${B12_DATA_DIR:-$HOME/.B12}/state/session-agents-${SESSION_ID:0:12}.txt" 2>/dev/null << 'PYEOF'
+import json, os, sys, time
+transcript, agent, kind, calls_used = sys.argv[1:5]
+
+def entries(only=""):
+    """The last lines of the transcript. A screenshot takes some 300 KB, and the first and the last line can be cut."""
+    with open(transcript, "rb") as f:
+        f.seek(max(0, os.path.getsize(transcript) - 3_000_000))
+        text = f.read().decode("utf-8", "replace")
+    for line in text.split("\n") if only in text else ():
+        try:
+            entry = json.loads(line) if only in line else None
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            yield entry
+
+def task(given):
+    return "\n".join(text for text in (given.get("description"), given.get("prompt")) if isinstance(text, str))
+
+until = time.time() + 0.5
+while agent and time.time() < until:
+    for entry in entries(only=agent):
+        note = entry.get("toolUseResult")
+        if isinstance(note, dict) and note.get("agentId") == agent:
+            print(task(note))
+            sys.exit()
+    time.sleep(0.05)
+
+# A session that waits for its agent has no such note, only the call. Of two calls for one type nobody can tell which it is.
+calls, answered = {}, set()
+for entry in entries():
+    content = entry["message"].get("content") if isinstance(entry.get("message"), dict) else None
+    for block in content if isinstance(content, list) else ():
+        if isinstance(block, dict) and block.get("type") == "tool_result":
+            answered.add(block.get("tool_use_id"))
+        elif isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in ("Agent", "Task"):
+            calls[block.get("id")] = block.get("input")
+waiting = [call for call, given in calls.items() if call not in answered and isinstance(given, dict) and (given.get("subagent_type") or kind) == kind]
+# The call stays open while its agent works, and an agent that this one starts has no call there, so each counts once.
+if len(waiting) == 1:
+    os.makedirs(os.path.dirname(calls_used), exist_ok=True)
+    with open(calls_used, "a+") as f:
+        f.seek(0)
+        if waiting[0] not in f.read().split():
+            f.write(f"{waiting[0]}\n")
+            print(task(calls[waiting[0]]))
+PYEOF
+)
 fi
-# Final fallback: best-effort generic query keyed on agent_type alone.
-[ -z "$TASK" ] && [ "$AGENT_TYPE" = "general-purpose" ] && { echo '{}'; exit 0; }
-
-# Recall query: agent-type + first 200 chars of task (when present).
-QUERY=$(printf 'agent:%s %s' "$AGENT_TYPE" "${TASK:0:200}")
-_UID=$(id -u 2>/dev/null || echo $$)
-SOCK="${B12_EMBED_RUNTIME_DIR:-/tmp}/b12-embed-${_UID}.sock"
-
-# Platform-aware DB path via shared resolver (Darwin / Linux / WSL /
-# Windows-bash). Codex review PR #44 P2 originated the inline switch
-# here; v11.54 extracted it into hooks/_b12_common.sh so every shell
-# hook stays in lockstep.
-DB_PATH="$(b12_resolve_db_path)"
-
-# Daemon recall (preferred). On cold-daemon path (socket missing or model
-# still loading) fall through to a direct FTS5 SQLite query — same pattern
-# memory-retrieval.sh uses. Codex review PR #44 round 3 P2: first-session
-# subagent spawns commonly hit this path and previously returned `{}`.
-HITS=""
-if [ -S "$SOCK" ]; then
-  REQ=$(printf '{"op":"recall","query":%s,"db_path":%s,"limit":4,"threshold":0.45}' \
-    "$(printf '%s' "$QUERY" | jq -Rs .)" \
-    "$(printf '%s' "$DB_PATH" | jq -Rs .)")
-  RESP=$(printf '%s\n' "$REQ" | nc -w2 -U "$SOCK" 2>/dev/null)
-  if [ -n "$RESP" ]; then
-    HITS=$(printf '%s' "$RESP" | jq -r '
-      if .ok and (.results | length) > 0 then
-        "## B12 recall (subagent-scoped, top \(.results | length))\n"
-        + ([.results[] | "- " + (.preview // .display // "")] | join("\n"))
-      else "" end
-    ' 2>/dev/null)
-  fi
-fi
-
-# Cold-daemon fallback: FTS5 substring lookup. No embedding, no scoring —
-# just surface 4 recent memories whose content matches the query's key
-# tokens. Better than `{}` when the daemon hasn't loaded yet.
-if [ -z "$HITS" ] && [ -r "$DB_PATH" ] && command -v sqlite3 >/dev/null 2>&1; then
-  # Extract 3-5 meaningful words from QUERY (skip 1-2 char tokens, skip 'agent:' prefix)
-  TOKENS=$(printf '%s' "$QUERY" | sed 's/agent:[^ ]* //' | tr -s '[:punct:][:space:]' ' ' \
-            | awk '{for(i=1;i<=NF;i++)if(length($i)>2)print $i}' | head -5 | tr '\n' ' ')
-  if [ -n "$(printf '%s' "$TOKENS" | tr -d ' ')" ]; then
-    # FTS5 OR-match — broad recall in cold path.
-    FTS_QUERY=$(printf '%s' "$TOKENS" | awk '{for(i=1;i<=NF;i++)printf "\"%s\"%s",$i,(i<NF?" OR ":"")}')
-    FTS_RES=$(sqlite3 "$DB_PATH" \
-      "SELECT '[' || COALESCE(m.memory_type, 'general') || '] ' || substr(replace(m.content, char(10), ' '), 1, 200)
-       FROM memory_content_fts fts JOIN memories m ON m.id = fts.rowid
-       WHERE fts.content MATCH '$FTS_QUERY' AND m.deleted_at IS NULL
-         AND ((m.memory_type IS NULL AND COALESCE(m.tags, '') NOT LIKE '%session-summary%')
-              OR m.memory_type NOT IN ('session_summary', 'progress'))
-       ORDER BY rank LIMIT 4;" 2>/dev/null)
-    if [ -n "$FTS_RES" ]; then
-      HITS=$(printf '## B12 recall (subagent-scoped, cold-path FTS)\n%s' \
-              "$(printf '%s' "$FTS_RES" | sed 's/^/- /')")
-    fi
-  fi
-fi
-
-# Emit additionalContext only when we have something to add — empty
-# inject would waste a system-prompt slot.
-if [ -n "$HITS" ]; then
-  printf '{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":%s}}\n' \
-    "$(printf '%s' "$HITS" | jq -Rs .)"
-else
+SOCK="${B12_EMBED_RUNTIME_DIR:-/tmp}/b12-embed-$(id -u 2>/dev/null || echo $$).sock"
+if [ -z "$TASK" ] || [ ! -S "$SOCK" ]; then
   echo '{}'
+  exit 0
 fi
+
+# The same question as for a prompt (scripts/prompt_recall.py): it answers with nothing when nothing belongs to the task.
+jq -nc --arg db "$(b12_resolve_db_path)" --arg proj "$(basename "$CWD")" --arg task "$TASK" \
+    '{op: "prompt_recall", prompt: $task, db_path: $db, project: $proj, limit: 3}' \
+  | nc -w2 -U "$SOCK" 2>/dev/null \
+  | jq -c 'if (.results // []) == [] then {} else {hookSpecificOutput: {hookEventName: "SubagentStart", additionalContext:
+      ("B12 memories for this task:\n" + (.results | map("- [\(.type)|\(.date // "?")] \(.text)") | join("\n")))}} end' 2>/dev/null \
+  | grep . || echo '{}'

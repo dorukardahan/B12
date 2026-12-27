@@ -1,8 +1,9 @@
-"""memory-retrieval.sh does not search on host task notifications.
+"""memory-retrieval.sh does not search on prompts that the user did not write.
 
 Claude Code sends <task-notification> as a prompt when a background task ends.
 Searching its task ids and output paths injected unrelated memories on 18% of
-all retrievals on one install.
+all retrievals on one install. The report of a subagent arrives as a prompt too,
+and the memories shown beside it were mostly old states of the same work.
 """
 from __future__ import annotations
 
@@ -52,8 +53,12 @@ def _retrievals(tmp_path: Path, prompt: str) -> list[dict]:
     return [json.loads(l) for l in lines if '"hook_retrieval"' in l]
 
 
-def test_task_notification_is_not_searched(tmp_path):
-    assert _retrievals(tmp_path, NOTIFICATION) == []
+REPORT = 'from="reviewer">\nThe background task completed, and it wrote an output file.\n'
+
+
+@pytest.mark.parametrize("prompt", [NOTIFICATION, f"<agent-message {REPORT}</agent-message>", f"<teammate-message {REPORT}</teammate-message>"])
+def test_what_the_user_did_not_write_is_not_searched(prompt, tmp_path):
+    assert _retrievals(tmp_path, prompt) == []
 
 
 def test_user_prompt_with_the_same_words_is_searched(tmp_path):

@@ -9,7 +9,6 @@ Usage:
     python3 memory-consolidate.py              # Dry-run report only
     python3 memory-consolidate.py --auto       # Apply consolidation changes
     python3 memory-consolidate.py --stats      # Quick stats only
-    python3 memory-consolidate.py --index      # Generate cross-project index
 
 The script works directly with the SQLite database.
 """
@@ -28,7 +27,6 @@ if sys.version_info < (3, 11):
     sys.exit(2)
 
 import os
-import re
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -90,74 +88,6 @@ def get_project_tag(mem):
         return meta.get('project', '')
     except (json.JSONDecodeError, TypeError):
         return ''
-
-
-# Tags that say what kind of row it is or where it comes from, not what it is about
-_NO_TOPIC_RE = re.compile(r'.*:.*|\d[\d.-]*|checkpoint|precompact-save|session[-_](?:summary|end)|critical|universal')
-
-
-def build_cross_project_index(memories):
-    """Build topic->projects mapping from the tags that name a topic."""
-    project_topics = defaultdict(lambda: defaultdict(int))
-    types = {m.get('memory_type') for m in memories}
-
-    for mem in memories:
-        tags = [t.strip() for t in (mem.get('tags') or '').split(',') if t.strip()]
-
-        projects = set()
-        for tag in tags:
-            if tag.startswith('proj:'):
-                projects.add(tag[5:])
-
-        if not projects:
-            try:
-                meta = mem.get('metadata', '{}')
-                if isinstance(meta, str):
-                    meta = json.loads(meta)
-                proj = meta.get('project', '')
-                if proj and proj != 'global':
-                    projects.add(proj)
-            except (json.JSONDecodeError, TypeError):
-                pass
-
-        if not projects:
-            continue
-
-        topics = {tag for tag in map(str.lower, tags) if tag not in types and not _NO_TOPIC_RE.fullmatch(tag)}
-        for project in projects:
-            for topic in topics:
-                project_topics[topic][project] += 1
-
-    index = {}
-    for topic, projects_map in sorted(project_topics.items()):
-        if len(projects_map) > 0:
-            index[topic] = dict(sorted(projects_map.items(), key=lambda x: -x[1]))
-
-    return index
-
-
-def generate_cross_project_index(memories):
-    """Generate and save cross-project-index.json."""
-    index = build_cross_project_index(memories)
-    index_dir = os.path.join(os.environ.get('B12_DATA_DIR', os.path.expanduser('~/.B12')), 'memory-summaries')
-    os.makedirs(index_dir, exist_ok=True)
-    index_path = os.path.join(index_dir, "cross-project-index.json")
-
-    output = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "total_memories": len(memories),
-        "topic_count": len(index),
-        "topics_by_tag": index   # "topics" was the key of the index that held any piece of text
-    }
-
-    with open(index_path, 'w') as f:
-        json.dump(output, f, indent=2)
-
-    print(f"Cross-project index saved: {index_path}")
-    print(f"  Topics indexed: {len(index)}")
-    for topic, projects in list(index.items())[:15]:
-        projects_str = ', '.join(f"{p}({c})" for p, c in projects.items())
-        print(f"    {topic}: {projects_str}")
 
 
 def print_stats(memories):
@@ -235,18 +165,12 @@ def main():
 
     auto_mode = '--auto' in sys.argv
     stats_only = '--stats' in sys.argv
-    index_only = '--index' in sys.argv
 
     conn = sqlite3.connect(DB_PATH)
     memories = get_all_memories(conn)
 
     if stats_only:
         print_stats(memories)
-        conn.close()
-        return
-
-    if index_only:
-        generate_cross_project_index(memories)
         conn.close()
         return
 
@@ -302,12 +226,6 @@ def main():
         print("Error: consolidation_engine not available.")
         print("Ensure scripts/consolidation_engine.py is deployed to ~/.B12/hooks/scripts/")
         sys.exit(1)
-
-    # Always regenerate cross-project index during full run
-    conn = sqlite3.connect(DB_PATH)
-    memories = get_all_memories(conn)
-    conn.close()
-    generate_cross_project_index(memories)
 
 
 if __name__ == '__main__':

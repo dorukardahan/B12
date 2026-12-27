@@ -6,10 +6,9 @@ while the retrieval surface had no threshold filter — so any 0.71-0.79 edge
 would surface on every recall, producing noisy cross-domain false positives
 (SQLite vs PostgreSQL, REST vs gRPC, etc.).
 
-v12.3 unifies the threshold at 0.8 (write_time_merge.NLI_CONTRADICTION_THRESHOLD)
-and the surface filter at 0.85 (B12_CONTRA_SURFACE_THRESHOLD). This script
-prunes the legacy below-0.8 edges so a fresh recall does not show pre-v12.3
-junk.
+v12.3 unified the threshold at 0.8 (write_time_merge.NLI_CONTRADICTION_THRESHOLD).
+This script prunes the legacy below-0.8 edges. Recall no longer shows such
+edges; the dashboard and the graph still do.
 
 Idempotent. Safe to run multiple times. Reports before/after counts.
 

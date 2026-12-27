@@ -38,3 +38,9 @@ def test_codex_is_reminded_only_when_the_project_tag_is_missing(hooks_dir, hook_
     hook = "memory-codex-pre-tool.sh"
     assert _run(hooks_dir, hook_env, hook, {"content": "We keep SQLite.", "metadata": {"tags": ["proj:demo"]}}) is None
     assert '"tags": ["proj:demo"' in _run(hooks_dir, hook_env, hook, {"content": "We keep SQLite.", "tags": ["proj:demo"]})["additionalContext"]
+
+
+@pytest.mark.parametrize("tags", [["a", "b"], "a, b", '["a", "b"]'])
+def test_every_form_of_a_tag_list_is_read(tags, hooks_dir, hook_env):
+    out = _run(hooks_dir, hook_env, "memory-tag-enforce.sh", {"content": "We keep SQLite.", "metadata": {"tags": tags}})
+    assert out["updatedInput"]["metadata"]["tags"] == ["a", "b", *OWN]

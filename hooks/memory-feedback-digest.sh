@@ -289,8 +289,8 @@ if _total_assessed > 0:
 
 # ═══════════════════════════════════════════════════
 # SELF-IMPROVING RETRIEVAL — strength adjustment
-# Memories not retrieved this week get slight decay
-# This creates natural selection: useful memories survive, noisy ones fade
+# Memories not retrieved this week get slight decay, and what nobody has used for
+# about 14 weeks leaves the search. What was marked as important stays in it.
 # ═══════════════════════════════════════════════════
 
 import sys as _sys
@@ -306,6 +306,8 @@ strength_changes = []
 if os.path.exists(DB_PATH):
     try:
         import sqlite3
+        _sys.path.insert(0, os.path.join(os.environ.get('B12_HOOK_DIR') or os.path.join(_home, '.B12', 'hooks'), 'scripts'))
+        from shared_patterns import IS_IMPORTANT
         conn = sqlite3.connect(DB_PATH, timeout=10)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=10000")
@@ -327,7 +329,7 @@ if os.path.exists(DB_PATH):
 
         # Dormancy: strength-floor memories not accessed in 60+ days become dormant
         sixty_days_ago_ts = (now - timedelta(days=60)).timestamp()
-        dormant = conn.execute("""
+        dormant = conn.execute(f"""
             UPDATE memories
             SET valid_until = ?
             WHERE strength <= 0.3
@@ -336,6 +338,7 @@ if os.path.exists(DB_PATH):
               AND deleted_at IS NULL
               AND ((memory_type IS NULL AND COALESCE(tags, '') NOT LIKE '%session-summary%')
                    OR memory_type NOT IN ('session_summary', 'pattern', 'association'))
+              AND NOT {IS_IMPORTANT}
         """, (now.isoformat(), sixty_days_ago_ts))
         dormant_count = dormant.rowcount
 
@@ -361,7 +364,7 @@ if os.path.exists(DB_PATH):
 
         lines.append("## Self-Improving Retrieval")
         lines.append(f"- Decayed {decay_count} memories not accessed in 7 days (-0.05 strength)")
-        lines.append(f"- Made {dormant_count} memories dormant (strength=0.3, not accessed in 60+ days)")
+        lines.append(f"- Made {dormant_count} memories dormant (strength=0.3, not accessed in 60+ days, not marked as important)")
         if high_strength:
             lines.append("### Frequently Retrieved (high strength)")
             for h, s, t, preview in high_strength:

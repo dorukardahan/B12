@@ -518,6 +518,8 @@ def finalize_importance(content: str | None, supplied: object = None,
       the `memory_type` floor, and any caller/LLM-supplied value. Caller vs
       heuristic is compared on the RET-3-normalized scale, and the winner's RAW
       value is returned so a level multiplier keeps its scale for the read path.
+    - A supplied level of 1.5 or more marks a memory that never leaves the search
+      (IS_IMPORTANT in shared_patterns.py), so the heuristic can only raise it.
 
     Every Python writer (MCP store, write_time_merge, checkpoint, PreCompact, CLI)
     should route through this so the secret cap and the type floor are uniform.
@@ -525,11 +527,15 @@ def finalize_importance(content: str | None, supplied: object = None,
     if is_secret(content):
         return IMPORTANCE_BASELINE
     heuristic = max(score(content), _TYPE_FLOOR.get((memory_type or "").lower(), 0.0))
-    if isinstance(supplied, bool) or not isinstance(supplied, (int, float)):
+    try:
+        supplied = None if isinstance(supplied, bool) else float(supplied)   # a client can send a number as text
+    except (TypeError, ValueError):
         return heuristic
-    if not math.isfinite(float(supplied)):
+    if supplied is None or not math.isfinite(supplied):
         return heuristic
-    return float(supplied) if _normalize_supplied(supplied) >= heuristic else heuristic
+    if supplied >= 1.5:
+        return max(supplied, 2 * heuristic)   # the same rank on the scale of the levels
+    return supplied if _normalize_supplied(supplied) >= heuristic else heuristic
 
 
 def score_with_breakdown(content: str | None, lang_code: str | None = None) -> ImportanceBreakdown:

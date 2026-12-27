@@ -84,6 +84,14 @@ def test_match_returns_exact_nearest():
     assert not mismatches, f"vec0 MATCH disagreed with exact cosine on probes {mismatches}"
 
 
+def test_a_long_list_of_results_is_possible():
+    """sqlite-vec takes at most 4096 neighbours. memory_search asks for 180 times its limit, so a limit of 23 found nothing by meaning."""
+    import embed_daemon
+    conn, mat = _make_vec_db()
+    for k in (3, 23 * 180, 10 ** 6):
+        assert [row for row, _ in embed_daemon._ann_topk_rowids(conn, mat[41], k)][0] == 42, k
+
+
 def test_threshold_clamp_in_ann_supported(monkeypatch):
     """_ann_supported must clamp an absurd threshold_count into [100, 1e6]."""
     embed_daemon = pytest.importorskip("embed_daemon")

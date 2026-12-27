@@ -226,7 +226,7 @@ def _ann_topk_rowids(conn, q_emb, k):
         rows = conn.execute(
             "SELECT rowid, distance FROM memory_embeddings "
             "WHERE content_embedding MATCH ? AND k = ? ORDER BY distance",
-            (q_bytes, int(k)),
+            (q_bytes, min(int(k), 4096)),   # sqlite-vec refuses more, and then nothing was found at all
         ).fetchall()
         return [(int(r[0]), 1.0 - float(r[1])) for r in rows]
     except sqlite3.Error as e:
@@ -374,7 +374,6 @@ def _recall(model, data):
                COALESCE(json_extract(m.metadata, '$.project'), '') AS project,
                COALESCE(json_extract(m.metadata, '$.source_session'), '') AS source_session,
                m.memory_type,
-               m.content,
                e.content_embedding
         FROM memories m
         JOIN memory_embeddings e ON m.id = e.rowid
@@ -426,12 +425,12 @@ def _recall(model, data):
     candidate_rows = []
     emb_bufs = []
     for row in rows:
-        if row[0] in skip_ids or not row[8]:
+        if row[0] in skip_ids or not row[7]:
             continue
-        if EXPECTED_DIM is not None and len(row[8]) // 4 != EXPECTED_DIM:
+        if EXPECTED_DIM is not None and len(row[7]) // 4 != EXPECTED_DIM:
             continue
         candidate_rows.append(row)
-        emb_bufs.append(_np.frombuffer(row[8], dtype=_np.float32))
+        emb_bufs.append(_np.frombuffer(row[7], dtype=_np.float32))
     if candidate_rows:
         stored_mat = _np.vstack(emb_bufs)
         q_arr = _np.asarray(q_emb, dtype=_np.float32)
@@ -442,13 +441,10 @@ def _recall(model, data):
     hits = []
     for idx, row in enumerate(candidate_rows):
         (mem_id, display, content_hash, importance, project_tag,
-         source_session, memory_type, content, _emb_bytes) = row
+         source_session, memory_type, _emb_bytes) = row
         cos_sim = float(cos_arr[idx])
         if cos_sim < threshold:
             continue
-        preview = (content or '').replace('\n', ' ').replace('\t', ' ').strip()
-        if len(preview) > 80:
-            preview = preview[:77] + '...'
         # Q4 hits carry the regex-pipeline source_session (12-char) so the
         # model can tell whether a memory came from this session or a prior
         # one. memory_type is duplicated outside `display` so a hook can
@@ -462,7 +458,6 @@ def _recall(model, data):
             'project': project_tag,
             'source_session': (source_session or '')[:12],
             'memory_type': memory_type or 'general',
-            'preview': preview,
         })
 
     hits.sort(key=lambda x: x['score'], reverse=True)

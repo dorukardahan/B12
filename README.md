@@ -18,7 +18,7 @@
 - **Local by default at runtime** — memory data and BGE-M3 inference stay on-device with SQLite + sqlite-vec. With the default `B12_LLM_PROVIDER=none`, there are no cloud API calls, API keys, or telemetry after setup. Opt-in remote LLM extraction sends selected transcript content to the configured provider. Installing dependencies and acquiring model artifacts still use the network (see the first-run note below)
 - **Hybrid retrieval** — FTS5 BM25 + 1024-dim BGE-M3 vector + importance- and reinforcement-weighted FSRS decay (important & frequently re-accessed memories rise, stale trivia fades)
 - **Automatic importance scoring** — at write time, content is scored into importance bands with no manual tagging via a language-agnostic signal taxonomy (save-cues, commitments, deadlines, people, numeric values, identifiers) plus native remember/decision/trivial lexicons in **11 languages** (en, tr, zh, hi, es, fr, ar, ru, pt, id, de) with script-aware matching. Credential-bearing content is held at baseline so secrets are never amplified
-- **Exact-duplicate collapse + NLI contradiction detection** — identical memories collapse at storage time; conflicting memories flag for review
+- **Exact-duplicate collapse + NLI contradiction detection** — identical memories collapse at storage time; a nightly job links memories that may contradict each other
 - **Hook automation** — session-end micro-extraction, sprint handoffs, working-memory restore through compaction, classifier-driven tagging
 - **Comparison vs alternatives** — full matrix vs Mem0 / Letta / Cursor memory / Claude Projects / ChatGPT memory in [`docs/comparison.md`](docs/comparison.md)
 
@@ -64,7 +64,7 @@ Claude Code Session (full hook automation)
     │
     ├── SessionStart ──────────> Inject: sprint handoff / last session summary
     │                             + scope instructions + latest project memories
-    │                             + cross-project hints + feedback alerts
+    │                             + feedback alerts
     │                             + content guardrails + version compat
     │                             + setup routing warnings
     │
@@ -196,9 +196,9 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 
 - **Cross-session memory** — automatically captures decisions, errors, learnings, preferences at session end
 - **Semantic + full-text search** — hybrid FTS5/vector retrieval finds memories by meaning or keywords
-- **Effective-stability decay** — important and frequently accessed memories strengthen and age slowly; unused trivia fades (floor at 0.01, never disappear)
+- **Effective-stability decay** — important and frequently used memories rank higher and age slowly. A memory that nobody has used for about 14 weeks leaves the search. What you store on purpose with an `importance_score` of 1.5 or more, or with the tag `important` or `critical`, stays for good. Only progress notes expire after 14 days in any case
 - **Write-time dedup** — exact duplicates collapse at storage time; similar memories are stored separately and linked by graph-enrich (the old cosine > 0.85 append-merge is opt-in via `B12_WRITE_TIME_MERGE=1`)
-- **Contradiction detection** — ONNX NLI model flags conflicting memories
+- **Contradiction detection** — an ONNX NLI model links memories that may contradict each other, for the dashboard. Most of these links are wrong so far, so no session is shown them
 - **Vector safety net** — every memory should be semantically searchable; SessionStart backfills up to 200 rows that have no vector (hourly, detached, waits for the embed daemon), and the checkpoint hook embeds what it stores
 - **Near-duplicate folding in search** — near-identical hits (cosine ≥ 0.95, same type and project) are folded under the best-ranked one with their ids, instead of filling the result list
 - **PII / secret scrubber** — regex sweep on **every write path** (MCP `memory_store`, SessionEnd, PreCompact, checkpoint, write-time merge, Codex) redacts keys of Anthropic, OpenAI, GitHub, GitLab, Slack, Telegram, AWS, Google, Stripe, xAI, Groq, Perplexity, Hugging Face and npm, Bearer/JWT, PEM private-key blocks, addresses with a password in them, and values after a name such as `password:`, `DB_PASSWORD=`, `client_secret=` or `parola=` (EN + TR) before content hits SQLite or the embedding daemon. Escape hatch: `B12_DISABLE_PII_SCRUB=1`. See [SECURITY.md](SECURITY.md).
@@ -536,17 +536,14 @@ If you run multiple Claude Code setups (e.g., personal + work):
 
 #### Memory-safety guards
 
-These bound the SessionStart "likely-next files" PageRank feature and the long-lived daemons so no session CWD, smoke run, or leak can exhaust machine RAM (see [CHANGELOG](CHANGELOG.md) — the 2026-06 OOM fix). `getrusage`-based; effective on macOS, where `RLIMIT_AS` / `ulimit -v` are **not** enforced.
+These bound the long-lived daemons so that no leak can exhaust machine RAM (see [CHANGELOG](CHANGELOG.md) — the 2026-06 OOM fix). `getrusage`-based; effective on macOS, where `RLIMIT_AS` / `ulimit -v` are **not** enforced.
 
 | Variable | Controls | Default | Example |
 |----------|----------|---------|---------|
-| `B12_PAGERANK_MAX_NODES` | Above this many candidate code files, file-pagerank refuses to rank (skips + logs) and the SessionStart hook skips invoking it — the bound that keeps a giant CWD (e.g. `$HOME`) from building a huge graph. `0` disables the cap. | `20000` | `5000` / `0` |
-| `B12_PAGERANK_TIMEOUT_S` | Hard wall-clock budget for the file-pagerank child. Enforced both by the hook (process-group kill) and by the process itself (SIGALRM self-timeout, so an orphaned child still dies). Internally clamped below the SessionStart 15s watchdog (so it can't outlive the hook); `0` disables the wall-clock kill entirely. | `8` | `10` |
-| `B12_PAGERANK_MAX_MEM_MB` | Best-effort `RLIMIT_AS` ceiling for the file-pagerank child. A real backstop on Linux; a **no-op on macOS** (the OS refuses to let a process lower its own address-space limit). `0` disables. | `2048` | `4096` |
 | `B12_EMBED_MAX_RSS_MB` | Embedding daemon: log + exit (cleanly; next session respawns) if peak RSS exceeds this. Generous — BGE-M3 resident is ~2-4 GB — so it trips only on a genuine leak. `0` disables. | `6144` | `8192` |
 | `B12_MCP_MAX_RSS_MB` | MCP daemon: log + exit (launchd respawns) if peak RSS exceeds this. `0` disables. | `2048` | `4096` |
 
-> **`ulimit -v` note:** on **Linux** a per-shell `ulimit -v 8388608` (≈8 GB) is a cheap belt-and-suspenders cap for any shell that launches B12. On **macOS** `ulimit -v` reports `unlimited` and is not enforced — the in-process `getrusage` guards, the SIGALRM self-timeout, and the node cap above are the effective protections there.
+> **`ulimit -v` note:** on **Linux** a per-shell `ulimit -v 8388608` (≈8 GB) is a cheap belt-and-suspenders cap for any shell that launches B12. On **macOS** `ulimit -v` reports `unlimited` and is not enforced — the in-process `getrusage` guards are the effective protection there.
 
 #### LLM extraction (opt-in, default off)
 
@@ -576,11 +573,11 @@ Failure modes are silent: API outage, rate limit, missing key, or malformed outp
 
 ### Context injection limits
 
-SessionStart injects behavioral instructions + variable data (profile, session summary, project memories, etc.). A hard cap of **6000 characters** prevents context bloat. The optional parts are added in the order of their value (feedback digest, cross-project hints, Cursor rules, likely files, project memories), and one that does not fit is left out as a whole.
+SessionStart injects behavioral instructions + variable data (profile, session summary, project memories, etc.). A hard cap of **6000 characters** prevents context bloat. The optional parts are added in the order of their value (feedback digest, Cursor rules, project memories), and one that does not fit is left out as a whole.
 
 ## How Memory Works
 
-**Session start** — the SessionStart hook loads your user profile, last session's summary, cross-project hints, and the latest memories somebody stored on purpose for this project. All of this is injected as `additionalContext`.
+**Session start** — the SessionStart hook loads your user profile, last session's summary, and the latest memories somebody stored on purpose for this project. All of this is injected as `additionalContext`.
 
 **During conversation** — every user message triggers the retrieval hook. It shows memories that share a name with the message and mean something similar, and nothing when none fits; for anything else the assistant can call `memory_search`. The PreToolUse hook ensures every `memory_store` call has proper scope tags.
 
@@ -590,7 +587,7 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 
 **Session end** — the SessionEnd hook parses the full transcript, extracts decisions/errors/learnings/preferences using regex patterns (English + Turkish), generates embeddings in the background, and stores micro-memories with write-time dedup.
 
-**Between sessions** — scheduled tasks run daily backup, consolidation (strict near-duplicate dedup, at most 100 per run), and weekly quality audits. Unused memories decay in strength (-0.05/week), while frequently accessed ones strengthen (+0.2 per retrieval).
+**Between sessions** — scheduled tasks run daily backup, consolidation (strict near-duplicate dedup, at most 100 per run), and weekly quality audits. Unused memories decay in strength (-0.05/week), while frequently accessed ones strengthen (+0.2 per retrieval). After about 14 weeks without use a memory leaves the search and the texts that sessions are shown. It stays in the store, and memories marked as important never leave the search.
 
 ## Memory Layers
 
@@ -601,7 +598,7 @@ SessionStart injects behavioral instructions + variable data (profile, session s
 | **Smart hooks** | Lifecycle automation | `~/.B12/hooks/` | Glue between all layers |
 | **Session summaries** | Per-project latest + history | `~/.B12/memory-summaries/` | Short-term continuity |
 | **User profile** | Persistent identity | `~/.B12/projects/*/memory/user-profile.md` | Personalization |
-| **Working Memory** | Conversation momentum | `~/.B12/memory-staging/working-memory.json` | Post-compaction recovery |
+| **Working Memory** | Conversation momentum | `~/.B12/state/working-memory-<session>.json` | Post-compaction recovery |
 
 > **Note:** The semantic SQLite DB is not controlled by `B12_DATA_DIR`; the MCP server uses the platform `mcp-memory/sqlite_vec.db` location (`~/Library/Application Support/mcp-memory/sqlite_vec.db` on macOS, `~/.local/share/mcp-memory/sqlite_vec.db` on Linux, `%USERPROFILE%/AppData/Local/mcp-memory/sqlite_vec.db` on Windows). `B12_DATA_DIR` controls summaries, staging, and logs.
 

@@ -132,7 +132,7 @@ def test_dedup_keeps_the_older_row_with_both_rows_tags(monkeypatch):
     # found it would find nothing afterwards (Codex review P2).
     import json
     db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, metadata TEXT, tags TEXT, "
+    db.execute("CREATE TABLE memories (memory_type TEXT, id INTEGER PRIMARY KEY, metadata TEXT, tags TEXT, "
                "updated_at REAL, updated_at_iso TEXT, deleted_at REAL)")
     db.execute("INSERT INTO memories (id, metadata, tags) VALUES (1, '{}', 'proj:b12,sqlite')")
     db.execute("INSERT INTO memories (id, metadata, tags) VALUES (2, '{}', 'proj:b12,sqlite,production')")
