@@ -316,6 +316,27 @@ def test_sessions_that_begin_alike(store):
     assert store.live() == [text for text in everything if "pot" not in text] and store.forgotten.read_text().split() == [one]
 
 
+@pytest.mark.parametrize("known", ["by its rows", "by a tag", "by the list"])
+def test_twelve_characters_are_not_enough_for_two(known, store):
+    """A row or a file that names a session only by them can be of the other one."""
+    one, two = "01900000-0001-7000-aaaa-000000000001", "01900000-0002-7000-bbbb-000000000002"
+    store.add("The pot is blue.", session_id=one)
+    store.add("The gate is green.", source_session=one[:12])
+    if known == "by its rows":
+        store.add("The roof is red.", session_id=two)
+    elif known == "by a tag":
+        store.call("memory_store", "The roof is red.", {"tags": ["proj:demo", f"session:{two}"]})
+    else:
+        store.call("memory_forget", two, mode="forget_session")
+        store.add("The gate is still green.", source_session=one[:12])
+    state = store.notes.parent / "state" / f"active-goal-{one[:12]}.txt"
+    state.parent.mkdir(exist_ok=True)
+    state.write_text("Paint the roof.")
+    before = store.live()
+    answer = store.call("memory_forget", one, mode="forget_session")
+    assert store.live() == [text for text in before if "pot" not in text] and state.exists() and "were left" in answer
+
+
 def test_restoring_a_session_leaves_what_was_hidden_before(store):
     _session_rows(store)
     painted = store.rows("SELECT content_hash FROM memories WHERE content = 'The pot was painted blue.'")[0][0]

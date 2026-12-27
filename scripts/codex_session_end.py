@@ -216,6 +216,9 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
     except Exception:
         pass  # keep caller metadata if the scorer is unavailable (prior behavior)
 
+    if session_forgotten(str(json.loads(metadata_str).get("session_id") or "")):   # while the model was working
+        return None
+
     hash_input = content.strip().lower().encode() + b"|" + (hash_salt or "").encode()
     content_hash = hashlib.sha256(hash_input).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
@@ -626,6 +629,8 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
                 micro_count += 1
 
     # Write summary file (same location as Claude Code summaries)
+    if session_forgotten(info.session_id):
+        return {"status": "skip", "reason": "forgotten"}
     summary_dir = os.path.join(get_data_dir(), 'memory-summaries')
     os.makedirs(summary_dir, exist_ok=True)
     summary_file = os.path.join(summary_dir, f"{project_name}-codex-latest.md")

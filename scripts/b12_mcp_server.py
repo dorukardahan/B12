@@ -2030,15 +2030,6 @@ def _metadata_value(*keys: str) -> str:
     return f"CASE WHEN json_valid(metadata) THEN CAST(COALESCE({values}, NULL) AS TEXT) END"
 
 
-def _names_of_session(db, session: str) -> list[str]:
-    """Its id, and the first twelve characters of it: older rows and some files hold no more. Not those if the store knows
-    another session that begins with them, as sessions of Codex do that start together."""
-    known = _metadata_value("session_id")
-    other = db.execute(f"SELECT 1 FROM memories WHERE length({known}) > 12 AND substr({known}, 1, 12) = ? AND {known} != ?",
-                       (session[:12], session)).fetchone()
-    return [session] if other else [session, session[:12]]
-
-
 def _forgotten_sessions(new: list[str] | None = None) -> list[str]:
     """The sessions about which the hooks note nothing (b12_session_forgotten in hooks/_b12_common.sh): the id of one per
     line, or the first twelve characters of it, in a file beside the store, which all setups of a user share."""
@@ -2046,6 +2037,21 @@ def _forgotten_sessions(new: list[str] | None = None) -> list[str]:
     if new is not None:
         path.write_bytes("".join(f"{s}\n" for s in new).encode())
     return path.read_text(encoding="utf-8", errors="replace").split() if path.exists() else []
+
+
+def _known_sessions(db) -> set[str]:
+    """The ids that rows, tags and the list of forgotten sessions name."""
+    known = {r[0] for r in db.execute(f"SELECT DISTINCT {_metadata_value('session_id')} FROM memories")} | set(_forgotten_sessions())
+    for (tags,) in db.execute("SELECT tags FROM memories WHERE tags LIKE '%session:%'"):
+        known |= {tag.strip()[8:] for tag in tags.split(",") if tag.strip().startswith("session:")}
+    return known - {None}
+
+
+def _names_of_session(db, session: str) -> list[str]:
+    """Its id, and the first twelve characters of it: older rows and some files hold no more. Not those if another session is
+    known that begins with them, as sessions of Codex do that start together."""
+    alike = any(len(s) > 12 and s != session and s.startswith(session[:12]) for s in _known_sessions(db))
+    return [session] if alike else [session, session[:12]]
 
 
 def _drop_notes_of(names: list[str], everything: bool = True) -> None:
@@ -2130,10 +2136,7 @@ async def memory_forget(
         session, by, more = target, "memory", ""
         listed = _forgotten_sessions()
         if mode in ("forget_session", "restore") and len(target) == 12:
-            known = {r[0] for r in db.execute(f"SELECT DISTINCT {its_session} FROM memories")} | set(listed)
-            for (tags,) in db.execute("SELECT tags FROM memories WHERE tags LIKE '%session:%'"):
-                known |= {tag.strip()[8:] for tag in tags.split(",") if tag.strip().startswith("session:")}
-            whole = sorted(s for s in known if s and s.startswith(target))
+            whole = sorted(s for s in _known_sessions(db) if s.startswith(target))
             if len(whole) > 1:
                 return f"Nothing done: {len(whole)} sessions begin like this. Give the whole id: {', '.join(whole[:5])}"
             session = whole[0] if whole else target

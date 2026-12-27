@@ -49,13 +49,14 @@ STAGING_DIR="$B12_BASE/memory-staging"
 CHECKPOINT_DIR="$STAGING_DIR/checkpoint"
 mkdir -p "$CHECKPOINT_DIR" 2>/dev/null
 
+BUFFER_FILE="$CHECKPOINT_DIR/.buffer-${SESSION_ID:0:12}.jsonl"
 if b12_session_forgotten "$SESSION_ID"; then
+  rm -f "$BUFFER_FILE"   # a hook that was still at work may have written into it
   echo '{}'
   exit 0
 fi
 
 COUNTER_FILE="$CHECKPOINT_DIR/.call-counter-${SESSION_ID:0:12}"
-BUFFER_FILE="$CHECKPOINT_DIR/.buffer-${SESSION_ID:0:12}.jsonl"
 LAST_FLUSH="$CHECKPOINT_DIR/.last-flush-${SESSION_ID:0:12}"
 
 # (Stale-file cleanup runs inside the backgrounded worker below, collapsed into

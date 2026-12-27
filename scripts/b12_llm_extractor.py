@@ -340,8 +340,6 @@ def extract_and_store(
             sys.stdout.write(json.dumps(c, ensure_ascii=False) + "\n")
         return len(candidates)
 
-    if session_forgotten(session_id):   # it may have happened while the provider was working
-        return 0
     return _write_candidates(
         candidates,
         session_id=session_id,
@@ -410,6 +408,8 @@ def _write_candidates(
             if emb is None:
                 _log_error("embedding unavailable; skipping insert")
                 continue
+            if session_forgotten(session_id):   # while the provider or the model was working
+                break
 
             tags = ",".join(
                 [

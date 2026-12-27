@@ -9,6 +9,7 @@ import base64
 import fcntl
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -160,8 +161,34 @@ def test_a_labelled_sentence_of_a_session_forgotten_meanwhile(home, hooks_dir, h
         _run(hooks_dir, hook_env, "memory-checkpoint.sh", FORGOTTEN, tool_name="Write", tool_input={"file_path": "notes.md", "content": f"[Decision] {_decision('shed')}"})
         time.sleep(0.3)
         _forget(home)
-    time.sleep(0.4)
+    _wait_for(b'"phase": "scan_only"', home)   # it writes this line at its end
     assert b"the shed" not in _written(home)
+
+
+def test_a_session_forgotten_while_its_transcript_is_read(home, hooks_dir, hook_env, tmp_path_factory):
+    """That takes a while with a long one, and then come the files from which the next session starts."""
+    next(home.rglob("forgotten-sessions")).unlink()
+    folder = tmp_path_factory.mktemp("transcripts")
+    hooks = shutil.copytree(hooks_dir, folder / "hooks")
+    with open(hooks / "scripts" / "shared_patterns.py", "a") as f:
+        f.write(f"""
+_read = extract_statements
+def extract_statements(*args, **kwargs):
+    with open(os.path.join(os.path.dirname(get_db_path()), "forgotten-sessions"), "w") as f:
+        f.write({FORGOTTEN!r})
+    return _read(*args, **kwargs)
+""")
+    _run(hooks, {**hook_env, "B12_HOOK_DIR": str(hooks)}, "memory-session-end.sh", FORGOTTEN, **HOOKS["memory-session-end.sh"](folder, "shed"))
+    assert next(home.rglob("forgotten-sessions")).read_text() == FORGOTTEN and b"the shed" not in _written(home)
+
+
+def test_a_late_line_in_the_buffer_goes_with_the_next_call(home, hooks_dir, hook_env):
+    """Four hooks fill it in the background, only this one stores it."""
+    buffer = Path(hook_env["B12_DATA_DIR"]) / "memory-staging" / "checkpoint" / f".buffer-{FORGOTTEN[:12]}.jsonl"
+    buffer.parent.mkdir(parents=True)
+    buffer.write_text(json.dumps({"content": _decision("shed")}))
+    _run(hooks_dir, hook_env, "memory-checkpoint.sh", FORGOTTEN, tool_name="Bash", tool_input={"command": "ls"})
+    assert not buffer.exists()
 
 
 @pytest.mark.parametrize("hook, waits_for", [("memory-checkpoint.sh", "classify"), ("memory-precompact.sh", "encode_batch")])
@@ -227,23 +254,32 @@ def codex(home, hook_env, monkeypatch):
 def test_nothing_is_written_about_a_forgotten_codex_session(codex, home, monkeypatch):
     assert codex(FORGOTTEN, "shed")["status"] == "skip" and codex(KEPT, "fence")["status"] == "ok"
     assert b"the fence" in _written(home) and b"the shed" not in _written(home)
+
+
+@pytest.mark.parametrize("call, stored", [(1, set()), (2, {"session_summary"})])
+def test_a_codex_session_forgotten_while_the_model_works(call, stored, codex, home, monkeypatch):
+    """Each sentence goes through the model on its own. What was stored before that is hidden by memory_forget."""
     next(home.rglob("forgotten-sessions")).unlink()
-    monkeypatch.setattr(codex_session_end, "get_embedding", lambda text: _forget(home))   # while the model loads
-    assert codex(FORGOTTEN, "shed")["status"] == "skip" and not _sessions(home, "the shed")
+    calls = []
+    monkeypatch.setattr(codex_session_end, "get_embedding", lambda text: calls.append(1) or (_forget(home) if len(calls) == call else None))
+    assert codex(FORGOTTEN, "shed")["status"] == "skip"
+    with sqlite3.connect(next(home.rglob("sqlite_vec.db"))) as db:
+        assert {kind for kind, in db.execute("SELECT memory_type FROM memories WHERE content LIKE '%the shed%'")} == stored
+    assert not list(home.rglob("*-codex-latest.md"))
 
 
-@pytest.mark.parametrize("when", ["never", "before", "while the provider works"])
+@pytest.mark.parametrize("when", ["never", "before", "while the provider works", "while the model works"])
 def test_the_extractor_stops_too(when, home, hook_env, monkeypatch):
     """It is started when the session has ended, and a provider takes its time."""
     asked = []
     def extract(*_, **__):
         asked.append(1)
-        if when != "never":
+        if when == "while the provider works":
             _forget(home)
         return [{"type": "decision", "content": _decision("shed"), "importance": 0.7}]
     monkeypatch.setenv("HOME", hook_env["HOME"])
     monkeypatch.setattr(shared_patterns, "DB_PATH", str(next(home.rglob("sqlite_vec.db"))))
-    monkeypatch.setattr(b12_llm_extractor, "_encode_embedding", lambda text: b"\0\0\x80?" + b"\0" * 4092)
+    monkeypatch.setattr(b12_llm_extractor, "_encode_embedding", lambda text: when == "while the model works" and _forget(home) or b"\0\0\x80?" + b"\0" * 4092)
     monkeypatch.setattr(b12_llm_providers, "get_provider", lambda name: type("Provider", (), {"name": "stub", "default_model": "m", "extract": staticmethod(extract)}))
     if when != "before":
         next(home.rglob("forgotten-sessions")).unlink()
@@ -260,6 +296,17 @@ def test_nothing_is_written_about_a_forgotten_grok_session(hook, home, hook_env)
         chat.write_text(json.dumps({"type": "assistant", "content": _decision(thing)}) + "\n")
         subprocess.run([sys.executable, str(scripts / hook)], env=hook_env, check=True, capture_output=True, timeout=60, input=json.dumps({"session_id": session, "cwd": "/w/demo"}).encode())
     assert _sessions(home) == {KEPT} and b"the shed" not in _written(home)
+
+
+def test_a_grok_session_forgotten_while_the_model_works(home, daemon, hook_env):
+    next(home.rglob("forgotten-sessions")).unlink()
+    chat = home / ".grok" / "sessions" / "%2Fw%2Fdemo" / FORGOTTEN / "chat_history.jsonl"
+    chat.parent.mkdir(parents=True)
+    chat.write_text(json.dumps({"type": "assistant", "content": _decision("shed")}) + "\n")
+    daemon.append(lambda: _forget(home))
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parents[2] / ".grok/plugins-available/b12/hooks/scripts/b12-session-end.py")], env=hook_env, check=True,
+                   capture_output=True, timeout=60, input=json.dumps({"session_id": FORGOTTEN, "cwd": "/w/demo"}).encode())
+    assert not daemon and not _sessions(home, "the shed")
 
 
 def _sessions(home, words="the fence"):

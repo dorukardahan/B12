@@ -174,7 +174,7 @@ _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 from shared_patterns import (DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
                              TOOL_PREF_RE, ARCH_RE, WORKFLOW_RE, FILE_CONV_RE,
-                             INFRA_RE, CONTENT_RE,
+                             INFRA_RE, CONTENT_RE, session_forgotten,
                              summary_filter, clip, extract_statements)
 from session_note import closing_question, last_requests, open_work, opening, reply_blocks, scrub, shorten, typed_text
 
@@ -606,6 +606,8 @@ handoff_text = scrub(handoff_text)
 # ═══════════════════════════════════════════════════════════════
 # WRITE OUTPUT FILES
 # ═══════════════════════════════════════════════════════════════
+if session_forgotten(session_id):   # while the transcript was read
+    raise SystemExit
 
 # Full project-specific summary
 summary_file = os.path.join(summary_dir, f"{project_name}-latest.md")
