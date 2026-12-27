@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "fs"
+import { tmpdir } from "os"
+import { join } from "path"
 import { messageRetrieval, shouldAttemptMessageRetrieval } from "../src/hooks/message-retrieval"
 
 test("messageRetrieval skips greetings, slash commands, and exact short commands", async () => {
@@ -122,4 +125,24 @@ test("messageRetrieval keeps a pasted password out of the search and its log", a
   expect(seen).toHaveLength(2)
   expect(JSON.stringify(seen)).not.toMatch(/ze/i)
   expect((seen[1] as any).keywords).toEndWith(",auth,password,fails")
+})
+
+test("messageRetrieval logs nothing when the session is forgotten while the daemon is asked", async () => {
+  const base = mkdtempSync(join(tmpdir(), "b12-opencode-retrieval-"))
+  let logged = 0
+  const db = {
+    path: join(base, "store.db"),
+    search: () => [{ id: 1, display: "[fact] first", score: 0.9 }],
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: () => { logged++ },
+  }
+  const daemon = {
+    health: async () => { writeFileSync(join(base, "forgotten-sessions"), "ses_0123456789abcdef\n"); return { alive: false } },
+    semanticSearch: async () => [], rerank: async () => [],
+  }
+
+  expect(await messageRetrieval("auth bug", "demo", db as any, daemon, "ses_0123456789abcdef")).toContain("first")
+  expect(logged).toBe(0)
+  rmSync(base, { recursive: true })
 })

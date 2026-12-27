@@ -2,7 +2,7 @@ import { join } from "path"
 import { existsSync, readFileSync } from "fs"
 import { homedir } from "os"
 import { platform } from "process"
-import type { B12Database } from "../lib/db.js"
+import { sessionForgotten, type B12Database } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
 import { scrubSecrets } from "../lib/scrubber.js"
 
@@ -247,7 +247,7 @@ export async function messageRetrieval(
 
   const latencyMs = Date.now() - startTime
   const stagingDir = join(B12_BASE, "memory-staging")
-  if (sessionId) try {
+  if (sessionId && !sessionForgotten(db.path, sessionId)) try {   // asked now: the daemon may have taken a while
     db.logFeedback(stagingDir, {
       query: userMessage.slice(0, 200),
       keywords: keywords.join(","),

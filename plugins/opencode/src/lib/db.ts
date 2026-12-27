@@ -14,6 +14,11 @@ export function isBusy(err: unknown): boolean {
   return /database is locked|SQLITE_BUSY/.test(String(err));
 }
 
+/** The store of a newer B12 takes no row that names a forgotten session (trigger b12_forgotten_sessions_stay_out). */
+export function isRefusedAsForgotten(err: unknown): boolean {
+  return String(err).includes("memory_forget was told to forget this session");
+}
+
 interface Sqlite {
   prepare(sql: string): {
     run(...params: unknown[]): unknown;

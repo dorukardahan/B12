@@ -110,6 +110,9 @@ var BUSY_TIMEOUT_MS = 1000;
 function isBusy(err) {
   return /database is locked|SQLITE_BUSY/.test(String(err));
 }
+function isRefusedAsForgotten(err) {
+  return String(err).includes("memory_forget was told to forget this session");
+}
 function openSqlite(path) {
   const require2 = createRequire(import.meta.url);
   if (process.versions.bun)
@@ -1520,7 +1523,7 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   db.boostStrength(merged.map((m) => m.id));
   const latencyMs = Date.now() - startTime;
   const stagingDir = join5(B12_BASE, "memory-staging");
-  if (sessionId)
+  if (sessionId && !sessionForgotten(db.path, sessionId))
     try {
       db.logFeedback(stagingDir, {
         query: userMessage.slice(0, 200),
@@ -1861,6 +1864,8 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
     const priority = Math.max(ext.score, PRIORITY_WEIGHTS[ext.category] ?? 2);
     scoredItems.push({ priority, category: ext.category, text: ext.content });
   }
+  if (sessionForgotten(db.path, sessionId))
+    return "";
   scoredItems.reverse().sort((a, b) => b.priority - a.priority);
   const seen = new Set;
   const uniqueItems = [];
@@ -1937,6 +1942,8 @@ async function storeHighValue(items, project, sessionId, db) {
         }
       });
     } catch (err) {
+      if (isRefusedAsForgotten(err))
+        break;
       logError("store", err);
       if (isBusy(err))
         break;
@@ -2153,6 +2160,8 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
       }
     }
   }
+  if (sessionForgotten(db.path, sessionId))
+    return;
   const summaryLines = [];
   summaryLines.push(`# Session Summary (${new Date().toISOString().slice(0, 10)})`);
   summaryLines.push(`Project: ${project} | Session: ${sessionId}`);
@@ -2247,6 +2256,8 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
         }
       });
     } catch (err) {
+      if (isRefusedAsForgotten(err))
+        break;
       logError("store", err);
       if (isBusy(err))
         break;
@@ -2433,7 +2444,7 @@ ${text}`;
       const userText = typed.map((p) => p.text).join(" ").trim();
       if (!shouldAttemptMessageRetrieval(userText))
         return;
-      const memoryContext = await messageRetrieval(userText, projectName, state.db, exports_daemon, sessionForgotten(dbPath, state.sessionId) ? null : state.sessionId);
+      const memoryContext = await messageRetrieval(userText, projectName, state.db, exports_daemon, state.sessionId);
       if (!memoryContext)
         return;
       const last = output.parts[output.parts.length - 1];

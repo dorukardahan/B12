@@ -2,7 +2,7 @@ import { join, basename, dirname } from "path"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import { isBusy, sessionForgotten, type B12Database } from "../lib/db.js"
+import { isBusy, isRefusedAsForgotten, sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractMacroVerbs, summaryFilter, dedup } from "../lib/patterns.js"
 import { extractStatements, type Statement } from "../lib/statements.js"
 import { logError } from "../lib/python.js"
@@ -116,6 +116,8 @@ export async function sessionEnd(
     }
   }
 
+  if (sessionForgotten(db.path, sessionId)) return   // meanwhile: Python may have taken seconds
+
   const summaryLines: string[] = []
   summaryLines.push(`# Session Summary (${new Date().toISOString().slice(0, 10)})`)
   summaryLines.push(`Project: ${project} | Session: ${sessionId}`)
@@ -219,6 +221,7 @@ export async function sessionEnd(
         },
       })
     } catch (err) {
+      if (isRefusedAsForgotten(err)) break
       logError("store", err)
       if (isBusy(err)) break   // the next ones would wait as long; the next turn stores them all
     }

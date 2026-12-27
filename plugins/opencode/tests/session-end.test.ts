@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
+import { B12Database } from "../src/lib/db"
 import { buildAtomicTempPath, extractModifiedFileTokens, sessionEnd } from "../src/hooks/session-end"
 
 const tempDirs: string[] = []
@@ -252,4 +253,51 @@ test("sessionEnd finds file names beside a very long word in no time", () => {
 
   expect(extractModifiedFileTokens(`changed src/a.ts and ${long}= then docs/b.md`)).toEqual(["src/a.ts", "docs/b.md"])
   expect(Date.now() - start).toBeLessThan(200)
+})
+
+/** Hooks whose extraction finds one decision, and during which memory_forget lists the session. */
+function forgottenMeanwhile(base: string): void {
+  mkdirSync(join(base, "scripts"))
+  writeFileSync(join(base, "scripts", "opencode_extract.py"), `import json, os, sys
+texts = json.load(sys.stdin)["texts"]
+with open(os.path.join(os.path.dirname(__file__), "..", "forgotten-sessions"), "w") as f:
+    f.write("ses_0123456789abcdef\\n")
+print(json.dumps([[{"content": t, "category": "decision", "score": 8}] for t in texts]))`)
+  process.env.B12_HOOK_DIR = base
+}
+
+test("sessionEnd writes nothing when the session is forgotten during the extraction", async () => {
+  const base = makeBase(), scripts = process.env.B12_HOOK_DIR
+  let stores = 0
+  forgottenMeanwhile(base)
+  try {
+    await sessionEnd([{ role: "assistant", content: "We decided to forget this session while its sentences are read." }],
+      "ses_0123456789abcdef", "demo", base, { path: join(base, "store.db"), store: () => ({ id: ++stores }) } as any)
+  } finally {
+    process.env.B12_HOOK_DIR = scripts
+  }
+
+  expect(existsSync(join(base, "forgotten-sessions"))).toBe(true)
+  expect(stores).toBe(0)
+  expect(existsSync(join(base, "memory-summaries", "demo-latest.md"))).toBe(false)
+})
+
+test("sessionEnd stops without an error in the log when the store refuses a forgotten session", async () => {
+  const base = makeBase(), db = new B12Database(join(base, "store.db"))
+  db.raw.exec(`CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, content_hash TEXT UNIQUE, memory_type TEXT, tags TEXT, metadata TEXT, created_at REAL, updated_at REAL, created_at_iso TEXT, updated_at_iso TEXT, deleted_at REAL, strength REAL, valid_until TEXT);
+    CREATE TRIGGER b12_forgotten_sessions_stay_out BEFORE INSERT ON memories WHEN json_extract(NEW.metadata, '$.session_id') = 'ses_0123456789abcdef'
+    BEGIN SELECT RAISE(ABORT, 'B12: memory_forget was told to forget this session'); END`)
+  let calls = 0
+  const store = db.store.bind(db)
+  db.store = (options) => { calls++; return store(options) }
+  const end = (id: string) => sessionEnd(
+    [{ role: "assistant", content: "We decided to paint the first door green. We decided to paint the second door blue." }], id, "demo", base, db)
+
+  await end("ses_0123456789abcdef")
+  expect(calls).toBe(1)
+  expect(existsSync(join(base, "memory-logs", "memory-errors.log"))).toBe(false)
+
+  await end("ses_9876543210abcdef")   // the store takes rows of other sessions
+  expect(db.raw.prepare("SELECT count(*) AS n FROM memories").get().n).toBe(2)
+  db.close()
 })

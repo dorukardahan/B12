@@ -1,7 +1,7 @@
 import { join } from "path"
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync, renameSync } from "fs"
 import { homedir } from "os"
-import { isBusy, sessionForgotten, type B12Database } from "../lib/db.js"
+import { isBusy, isRefusedAsForgotten, sessionForgotten, type B12Database } from "../lib/db.js"
 import { extractStatements } from "../lib/statements.js"
 import { logError } from "../lib/python.js"
 import { scrubSecrets } from "../lib/scrubber.js"
@@ -70,6 +70,8 @@ export async function preCompact(
     const priority = Math.max(ext.score, PRIORITY_WEIGHTS[ext.category] ?? 2)
     scoredItems.push({ priority, category: ext.category, text: ext.content })
   }
+
+  if (sessionForgotten(db.path, sessionId)) return ""   // meanwhile: Python may have taken seconds
 
   // The latest first among those of equal weight: the sort keeps their order.
   scoredItems.reverse().sort((a, b) => b.priority - a.priority)
@@ -159,6 +161,7 @@ async function storeHighValue(
         },
       })
     } catch (err) {
+      if (isRefusedAsForgotten(err)) break
       logError("store", err)
       if (isBusy(err)) break   // the next ones would wait as long; the next turn stores them all
     }

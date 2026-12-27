@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { preCompact } from "../src/hooks/pre-compact"
@@ -133,4 +133,43 @@ test("preCompact leaves no piece of a pasted password where a request is cut", a
 
   expect(summary).toContain("USER REQUESTS:\n  - xxx")
   expect(summary).not.toContain("Ze")
+})
+
+/** Hooks whose extraction finds one decision, and during which memory_forget lists the session. */
+function forgottenMeanwhile(base: string): void {
+  mkdirSync(join(base, "scripts"))
+  writeFileSync(join(base, "scripts", "opencode_extract.py"), `import json, os, sys
+texts = json.load(sys.stdin)["texts"]
+with open(os.path.join(os.path.dirname(__file__), "..", "forgotten-sessions"), "w") as f:
+    f.write("ses_0123456789abcdef\\n")
+print(json.dumps([[{"content": t, "category": "decision", "score": 8}] for t in texts]))`)
+  process.env.B12_HOOK_DIR = base
+}
+
+test("preCompact writes nothing when the session is forgotten during the extraction", async () => {
+  const base = makeBase(), scripts = process.env.B12_HOOK_DIR
+  let stores = 0, summary = "?"
+  forgottenMeanwhile(base)
+  try {
+    summary = await preCompact([{ role: "assistant", content: "We decided to forget this session while its sentences are read, and that takes longer than the user needs to say so." }],
+      "ses_0123456789abcdef", "demo", base, { path: join(base, "store.db"), store: () => ({ id: ++stores }) } as any)
+  } finally {
+    process.env.B12_HOOK_DIR = scripts
+  }
+
+  expect(existsSync(join(base, "forgotten-sessions"))).toBe(true)
+  expect([summary, stores]).toEqual(["", 0])
+  expect(readdirSync(join(base, "memory-staging"))).toEqual([])
+})
+
+test("preCompact stops without an error in the log when the store refuses a forgotten session", async () => {
+  const base = makeBase()
+  let calls = 0
+  const db = { path: join(base, "store.db"), store: () => { calls++; throw new Error("B12: memory_forget was told to forget this session") } }
+
+  await preCompact([{ role: "assistant", content: "We decided to paint the third door green, because the old colour was hard to see. We decided to paint the fourth door blue on the same day." }],
+    "ses_0123456789abcdef", "demo", base, db as any)
+
+  expect(calls).toBe(1)
+  expect(existsSync(join(base, "memory-logs", "memory-errors.log"))).toBe(false)
 })

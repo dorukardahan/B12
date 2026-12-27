@@ -171,7 +171,7 @@ export const B12Plugin = async (ctx: PluginContext) => {
       if (!shouldAttemptMessageRetrieval(userText)) return
 
       const memoryContext = await messageRetrieval(
-        userText, projectName, state.db, daemon, sessionForgotten(dbPath, state.sessionId) ? null : state.sessionId,
+        userText, projectName, state.db, daemon, state.sessionId,
       )
       if (!memoryContext) return
       // OpenCode takes only ids that begin with "prt" and sorts the parts by them: this one comes last.
