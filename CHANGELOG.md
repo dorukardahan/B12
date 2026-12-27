@@ -8,7 +8,7 @@ One text could keep the scrubber busy for ever.
 
 ### Fixed
 - The scrubber comes to an end on every text. Since v11.89.1 it ran on without end when a text held the first line of a private key file and a word with a long row of digits, such as a checksum in capitals or a file name with a time stamp. Then the end of a session wrote no notes, and the server that all open sessions share answered nobody. In the OpenCode plugin the rule was given up instead, and a key that was cut off could stay readable. (#282)
-- An address of `0x` and 40 hex characters is covered again after a name that holds "secret", "private key" or "API key", since a wallet key that was wrapped there showed all of it. After `Token:`, `contract` and `address` it stays readable. (#282)
+- A name with "secret", "private key" or "API key" in it hides `0x` and 40 hex characters again. A wallet key that was wrapped at that place could be read as a whole. The public address of a contract still shows behind names such as `Token:` or `token_address`. (#282)
 
 **Update from v11.89.1 soon: run the installer again with the flags of the tools you use**, with OpenCode also `--opencode`.
 
