@@ -925,6 +925,8 @@ def merge_or_insert(
             """,
             (content, tags_str, memory_type, metadata_str, now_ts, now_iso, int(dup[0])),
         )
+        if "last_accessed_at" in cols:   # counts as use, or the weekly job hides it again
+            conn.execute("UPDATE memories SET last_accessed_at = ? WHERE id = ?", (now_ts, int(dup[0])))
         _upsert_embedding(conn, int(dup[0]), embedding_blob)
         return MergeResult(
             action="merged",

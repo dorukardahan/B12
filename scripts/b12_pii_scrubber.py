@@ -11,6 +11,8 @@ want raw capture (debugging the daemon, etc).
 
 Public API:
     scrub(content: str) -> str
+    scrub_all(value) -> value     every text in a list or a dict
+    b12_pii_scrubber.py < text    for the hooks (b12_scrub in hooks/_b12_common.sh)
 """
 import os
 import re
@@ -124,3 +126,24 @@ def scrub(content: str) -> str:
     for label, pat in _PATTERNS:
         out = pat.sub(_replace(label), out)
     return out
+
+
+def scrub_all(value):
+    """The same value with every text in it scrubbed, however deep it lies in lists and dicts. In a dict the name of a field
+    counts too: {"password": "..."}."""
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, (list, tuple, set)):
+        return [scrub_all(item) for item in value]
+    if isinstance(value, dict):
+        out = {}
+        for name, item in value.items():
+            named = scrub(f"{name}: {item}") if isinstance(item, str) else ""
+            out[scrub(str(name))] = named[len(str(name)) + 2:] if named.startswith(f"{name}: ") else scrub_all(item)
+        return out
+    return value
+
+
+if __name__ == "__main__":
+    import sys
+    sys.stdout.buffer.write(scrub(sys.stdin.buffer.read().decode("utf-8", "replace")).encode("utf-8", "replace"))

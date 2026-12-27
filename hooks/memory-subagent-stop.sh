@@ -58,21 +58,18 @@ mkdir -p "$CHECKPOINT_DIR" 2>/dev/null
 
 SESSION_ID12="${SESSION_ID:0:12}"
 BUFFER_FILE="$CHECKPOINT_DIR/.buffer-${SESSION_ID12}.jsonl"
+CWD=$(echo "$INPUT" | jq -r '.cwd // ""')
+PROJECT_NAME=$(basename "${CWD:-${PWD:-/tmp}}")
 
 {
-python3 - "$RESPONSE" "$AGENT_TYPE" "$BUFFER_FILE" "$_B12_HOOK_DIR/scripts" << 'PYEOF'
-import sys, os, json, fcntl
+python3 - "$RESPONSE" "$AGENT_TYPE" "$BUFFER_FILE" "$_B12_HOOK_DIR/scripts" "$PROJECT_NAME" "$SESSION_ID" << 'PYEOF'
+import sys
 
-response_text, agent_type, buffer_file, scripts_dir = sys.argv[1:5]
+response_text, agent_type, buffer_file, scripts_dir, project_name, session_id = sys.argv[1:7]
 
 sys.path.insert(0, scripts_dir)
-try:
-    from shared_patterns import (
-        DECISION_RE, ERROR_RE, LEARNING_RE, REASON_RE, BLOCKER_RE,
-        content_hash, summary_filter, extract_statements,
-    )
-except ImportError:
-    sys.exit(0)
+from capture_buffer import add
+from shared_patterns import DECISION_RE, ERROR_RE, LEARNING_RE, REASON_RE, BLOCKER_RE, summary_filter, extract_statements
 
 # Subagent responses are typically structured summaries — skip them
 # wholesale if they look like a session recap (Phase X recap, etc.)
@@ -95,25 +92,11 @@ PATTERNS = [
 ]
 
 # The latest first: a subagent puts its findings at the end.
-candidates = [{"content": prefix + text_, "whole": True, "category": category, "score": score, "hash": content_hash(prefix + text_),
+candidates = [{"content": prefix + text_, "whole": True, "category": category, "score": score,
                "source": f"subagent_stop:{agent_type}"}
               for text_, category, score in extract_statements(response_text, PATTERNS, limit=4, latest=True)]
 
-if not candidates:
-    sys.exit(0)
-
-lock_path = buffer_file + ".lock"
-try:
-    lock_fh = open(lock_path, "a+")
-    try:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-    except OSError:
-        pass
-    with open(buffer_file, "a") as f:
-        for c in candidates:
-            f.write(json.dumps(c, ensure_ascii=False) + "\n")
-except OSError:
-    pass
+add(buffer_file, candidates, project_name, session_id)
 PYEOF
 b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
 } >/dev/null 2>&1 &

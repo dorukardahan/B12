@@ -120,6 +120,8 @@ def upsert_session_summary(conn, *, session_id, content, tags, metadata, embeddi
         (cur.lastrowid, embedding_bytes),
     )
     return cur.lastrowid
+
+merge_or_insert = None
 """,
         encoding="utf-8",
     )
@@ -136,6 +138,9 @@ def is_usable_session_id(value):
         and value == value.strip()
         and value.lower() not in UNUSABLE
     )
+
+session_forgotten = lambda session_id: False
+statement_is_known = without_label = None
 """,
         encoding="utf-8",
     )
@@ -153,6 +158,7 @@ def test_session_end_does_not_apply_unreviewed_summary_deletion(tmp_path: Path) 
     home = tmp_path / "home"
     summary_file = tmp_path / "project-latest.md"
     summary_file.write_text(
+        "# Session Summary: project\n- **Setup**: personal\n- **Session**: current-session\n"
         "This is a non-trivial session summary used to exercise the detached storage path. "
         "It deliberately contains no extraction section headings, so the test isolates summary retention.\n",
         encoding="utf-8",
@@ -182,9 +188,6 @@ def test_session_end_does_not_apply_unreviewed_summary_deletion(tmp_path: Path) 
             sys.executable,
             str(embed_script),
             str(summary_file),
-            "project",
-            "personal",
-            "current-session",
         ],
         capture_output=True,
         text=True,
@@ -214,12 +217,6 @@ def test_session_end_skips_database_summary_without_usable_session_id(
     tmp_path: Path,
 ) -> None:
     summary_file = tmp_path / "project-latest.md"
-    summary_file.write_text(
-        "This is a non-trivial session summary that must not enter the database "
-        "without a stable usable session identity. It remains available in the "
-        "on-disk summary file for later inspection.\n",
-        encoding="utf-8",
-    )
     hook_dir = tmp_path / "hook-runtime"
     _install_embed_stubs(hook_dir)
     hook_source = (ROOT / "hooks" / "memory-session-end.sh").read_text(
@@ -244,6 +241,7 @@ def test_session_end_skips_database_summary_without_usable_session_id(
         before = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
         conn.close()
 
+        summary_file.write_text(f"# Session Summary: project\n- **Session**: {session_id}\n{'A long text about nothing. ' * 9}\n", encoding="utf-8")
         env = os.environ.copy()
         env.update({"HOME": str(home), "B12_HOOK_DIR": str(hook_dir)})
         result = subprocess.run(
@@ -251,9 +249,6 @@ def test_session_end_skips_database_summary_without_usable_session_id(
                 sys.executable,
                 str(embed_script),
                 str(summary_file),
-                "project",
-                "personal",
-                session_id,
             ],
             capture_output=True,
             text=True,

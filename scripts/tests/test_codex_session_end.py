@@ -422,3 +422,26 @@ def test_codex_installer_splits_turn_and_session_end_responsibilities():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def test_the_last_decisions_of_a_session_are_stored(tmp_path, monkeypatch):
+    """A plan can change. The first five went into the summary and the first three into the store."""
+    plans = [f"We decided to use plan {n} for the release instead of plan {n - 1}." for n in (1, 2, 3, 4, 5, 6, 7, 8, 7)]
+    text = lambda role, words: {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "output_text", "text": words}]}}
+    rollout = tmp_path / "rollout-plans.jsonl"
+    rollout.write_text("".join(json.dumps(line) + "\n" for line in [
+        {"type": "session_meta", "payload": {"id": "a-session-with-plans", "cwd": "/w/demo", "timestamp": "2026-01-01T00:00:00Z"}},
+        text("user", "Make a plan."), *(text("assistant", plan) for plan in plans)]))
+    db = tmp_path / "memory.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, metadata TEXT, tags TEXT, content_hash TEXT UNIQUE, memory_type TEXT, created_at REAL,"
+                     " updated_at REAL, created_at_iso TEXT, updated_at_iso TEXT, strength REAL, deleted_at REAL, valid_until TEXT)")
+        conn.execute("INSERT INTO memories (content, memory_type) VALUES (?, 'decision')", (f"[decision] {plans[7]}",))   # from the hook before a compaction
+    monkeypatch.setenv("B12_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(cse, "get_db_path", lambda: str(db))
+    monkeypatch.setattr(cse, "get_embedding", lambda text: None)
+    for _ in range(2):   # it may end twice
+        assert cse.process_rollout(str(rollout), force=True)["status"] == "ok"
+    summary, *stored = [row[0] for row in sqlite3.connect(db).execute("SELECT content FROM memories ORDER BY memory_type = 'session_summary' DESC, id")]
+    numbers = [line.split("plan ")[1].split()[0] for line in summary.split("\n") if line.startswith("- We decided")]
+    assert numbers == ["4", "5", "6", "8", "7"] and stored == [f"[decision] {plans[7]}", plans[5], plans[6]]

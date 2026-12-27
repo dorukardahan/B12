@@ -113,8 +113,8 @@ if ! b12_session_forgotten "$SESSION_ID" && mkdir -p "$FEEDBACK_DIR" 2>/dev/null
   _LATENCY_MS=0
   [ "$_START_MS" -gt 0 ] && [ "$_END_MS" -gt 0 ] && _LATENCY_MS=$((_END_MS - _START_MS))
   printf '%s' "$_RESP" | jq -c \
-    --arg q "$(echo "$PROMPT" | head -c 100)" --argjson rc "$RESULT_COUNT" --argjson lat "$_LATENCY_MS" --arg proj "$PROJECT_NAME" --arg sid "$SESSION_ID" \
-    '{ts: (now|floor), type: "hook_retrieval", session_id: $sid, query: $q, result_count: $rc, latency_ms: $lat, project: $proj,
+    --argjson rc "$RESULT_COUNT" --argjson lat "$_LATENCY_MS" --arg proj "$PROJECT_NAME" --arg sid "$SESSION_ID" \
+    '{ts: (now|floor), type: "hook_retrieval", session_id: $sid, result_count: $rc, latency_ms: $lat, project: $proj,
       search_source: (if .ok then "prompt_recall" else "none: " + (.error // "daemon not ready") end)}' \
     >> "$FEEDBACK_DIR/feedback.jsonl" 2>/dev/null
 fi

@@ -201,14 +201,14 @@ That's it. The `--full` flag creates the Python venv, installs all dependencies,
 - **Contradiction detection** — an ONNX NLI model links memories that may contradict each other, for the dashboard. Most of these links are wrong so far, so no session is shown them
 - **Vector safety net** — every memory should be semantically searchable; SessionStart backfills up to 200 rows that have no vector (hourly, detached, waits for the embed daemon), and the checkpoint hook embeds what it stores
 - **Near-duplicate folding in search** — near-identical hits (cosine ≥ 0.95, same type and project) are folded under the best-ranked one with their ids, instead of filling the result list
-- **PII / secret scrubber** — regex sweep on **every write path** (MCP `memory_store`, SessionEnd, PreCompact, checkpoint, write-time merge, Codex) redacts keys of Anthropic, OpenAI, GitHub, GitLab, Slack, Telegram, AWS, Google, Stripe, xAI, Groq, Perplexity, Hugging Face and npm, Bearer/JWT, PEM private-key blocks, addresses with a password in them, and values after a name such as `password:`, `DB_PASSWORD=`, `client_secret=` or `parola=` (EN + TR) before content hits SQLite or the embedding daemon. Escape hatch: `B12_DISABLE_PII_SCRUB=1`. See [SECURITY.md](SECURITY.md).
+- **PII / secret scrubber** — regex sweep on **every write path** (all tools of the MCP server with their tags, metadata and reasons, every hook, write-time merge, Codex), and on what the hooks write into their own files and logs. It redacts keys of Anthropic, OpenAI, GitHub, GitLab, Slack, Telegram, AWS, Google, Stripe, xAI, Groq, Perplexity, Hugging Face and npm, Bearer/JWT, PEM private-key blocks, addresses with a password in them, and values after a name such as `password:`, `DB_PASSWORD=`, `client_secret=` or `parola=` (EN + TR) before content hits SQLite or the embedding daemon. Escape hatch: `B12_DISABLE_PII_SCRUB=1`. See [SECURITY.md](SECURITY.md).
 - **Whole-statement capture** — the hooks store complete sentences (EN + TR) that match a decision, fix, learning or reason pattern, never the piece around the matched word
 - **Write-time fragment gate** — short / incomplete utterances (`ok.`, `evet.`, lowercase one-liners, unbalanced quotes) are rejected at `memory_store` and `merge_or_insert` before they pollute the corpus. Turkish-aware (casefold + `İŞÇÖÜĞ`). Escape hatch: `B12_DISABLE_FRAGMENT_FILTER=1`.
 - **Memory graph** — related/follows/contradicts edges between memories
 - **Scope system** — 4 scopes (project, universal, preference, setup) with automatic tagging
 - **Working Memory** — tracks active files and search patterns, restored after context compaction
 - **B12 pill notifications** — visible inline indicators when memories are stored or retrieved
-- **Proactive surfacing** — automatically injects relevant past memories when you open files or hit errors
+- **Proactive surfacing** — automatically injects relevant past memories when you open files
 - **Prompt recall that stays on the topic** — with each prompt the hook shows up to three memories that share a name with it (a project, a person, a tool) and mean something similar, and nothing when none fits
 - **Token budget guardrails** — per-turn char-based cap (~800 tokens) + cumulative session cap (~80K tokens) with skip-event logging to `~/.B12/memory-logs/token-budget-skips.jsonl`
 - **Smart consolidation + operator cleanup** — merge groups and NLI contradiction checks; the read-only session-summary identity audit classifies bound, intentionally unbound, recoverable legacy, and ambiguous legacy rows without exposing content or session IDs; legacy dedupe remains dry-run by default and soft-deletes only with explicit `--execute`
@@ -384,10 +384,9 @@ B12/
 │   ├── memory-codex-pre-tool.sh    #   Codex PreToolUse — reminder when a memory has no project tag
 │   ├── memory-codex-post-tool.sh   #   Codex PostToolUse — file-modification telemetry
 │   ├── memory-codex-pre-compact.sh #   Codex PreCompact — store the best statements
-│   ├── memory-proactive-surface.sh #   PostToolUse — proactive memory surfacing
+│   ├── memory-proactive-surface.sh #   PreToolUse — memories about a file before it is read or edited
 │   ├── memory-checkpoint.sh        #   PostToolUse — mid-session memory capture (rate-limited)
 │   ├── memory-instructions-loaded.sh # InstructionsLoaded — CLAUDE.md / rules load telemetry
-│   ├── memory-file-changed.sh      #   FileChanged — capture user edits to CLAUDE.md/MEMORY.md
 │   ├── memory-turn-end.sh          #   Stop — end-of-turn response scan
 │   ├── memory-prompt-expansion.sh  #   UserPromptExpansion — /goal lifecycle + slash log
 │   ├── memory-subagent-stop.sh     #   SubagentStop — capture subagent findings
@@ -415,6 +414,7 @@ B12/
 │   ├── consolidation_engine.py     #   Smart consolidation (dedup, merge, contradictions)
 │   ├── surfacing_engine.py         #   Proactive memory surfacing engine
 │   ├── prompt_recall.py            #   Which memories belong to a prompt (UserPromptSubmit)
+│   ├── capture_buffer.py           #   Brings what the hooks pick up during a session to the store
 │   ├── b12_token_budget.py         #   T1/T2/T3 token budget guardrails (per-turn cap + cumulative + dedup ledger)
 │   ├── b12_embed_quant_eval.py     #   S5 BGE-M3 quantization mini-bench (FP32 / Q8_0 / Q4_K_M)
 │   ├── migrate_embed_to_bge_m3.py  #   384→1024 dim migration with .bak snapshot + WAL-safe rollback
@@ -500,7 +500,7 @@ Environment variables:
 
 ### Hooks (Claude Code `settings.json`)
 
-All 11 lifecycle hook events plus 2 telemetry/observability hooks (InstructionsLoaded, FileChanged) are configured via `config/settings-template.json`. The installer merges this into your `settings.json` automatically: it replaces only B12's own hook entries and keeps hooks that other tools added. See `docs/setup.md` for manual configuration.
+Ten lifecycle hook events and one for telemetry (InstructionsLoaded) are configured via `config/settings-template.json`. The installer merges this into your `settings.json` automatically: it replaces only B12's own hook entries and keeps hooks that other tools added. See `docs/setup.md` for manual configuration.
 
 ### Multi-setup
 

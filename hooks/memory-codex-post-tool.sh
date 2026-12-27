@@ -73,9 +73,11 @@ exec 2>/dev/null
   # this hook), so backgrounding loses nothing. Mirrors the disown pattern used
   # by memory-checkpoint.sh / b12_async_fork. The heredoc supplies the Python
   # source on stdin; the group is backgrounded after that stdin is set up.
-  { python3 - "$INPUT" "$TELE_LOG" "$SID" "$TOOL_NAME" << 'PYEOF'
+  { python3 - "$INPUT" "$TELE_LOG" "$SID" "$TOOL_NAME" "$_B12_HOOK_DIR/scripts" << 'PYEOF'
 import json, sys, time
-raw, tele_log, sid, tool_name = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+raw, tele_log, sid, tool_name, scripts_dir = sys.argv[1:6]
+sys.path.insert(0, scripts_dir)
+from b12_pii_scrubber import scrub
 try:
     data = json.loads(raw)
 except json.JSONDecodeError:
@@ -105,7 +107,7 @@ elif tool_name in ("shell", "unified_exec"):
             cmd = " ".join(str(c) for c in cmd)
         elif cmd is None:
             cmd = ""
-    summary = f"{tool_name} cmd={' '.join(str(cmd).split())[:200]}"
+    summary = f"{tool_name} cmd={' '.join(scrub(str(cmd)).split())[:200]}"   # a command can hold a key
 else:
     sys.exit(0)
 try:

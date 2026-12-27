@@ -53,31 +53,30 @@ mkdir -p "$CHECKPOINT_DIR" 2>/dev/null
 
 SESSION_ID12="${SESSION_ID:0:12}"
 BUFFER_FILE="$CHECKPOINT_DIR/.buffer-${SESSION_ID12}.jsonl"
-PROJECT_NAME=$(basename "${PWD:-/tmp}")
+CWD=$(echo "$INPUT" | jq -r '.cwd // ""')
+PROJECT_NAME=$(basename "${CWD:-${PWD:-/tmp}}")
 
 # Async scan + append. Reuses shared_patterns.py — identical scoring
 # and dedup semantics to the checkpoint hook, so a decision sentence
 # Claude wrote in the response is treated the same as one Claude
-# wrote in a tool result.
+# wrote in a file.
 #
 # Inline `{ … } &; disown` instead of b12_async_fork: that helper
 # redirects stdin to /dev/null, which would swallow the PYEOF heredoc
 # before python3 saw it. Matches the pattern memory-checkpoint.sh uses.
 {
-python3 - "$RESPONSE" "$BUFFER_FILE" "$_B12_HOOK_DIR/scripts" "$PROJECT_NAME" << 'PYEOF'
-import sys, os, json, fcntl
+python3 - "$RESPONSE" "$BUFFER_FILE" "$_B12_HOOK_DIR/scripts" "$PROJECT_NAME" "$SESSION_ID" << 'PYEOF'
+import sys
 
-text, buffer_file, scripts_dir, project_name = sys.argv[1:5]
+text, buffer_file, scripts_dir, project_name, session_id = sys.argv[1:6]
 
 sys.path.insert(0, scripts_dir)
-try:
-    from shared_patterns import (
-        DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
-        CORRECTION_RE, REASON_RE, BLOCKER_RE, content_hash,
-        summary_filter, classify_by_prefix, extract_statements, leading_sentences,
-    )
-except ImportError:
-    sys.exit(0)
+from capture_buffer import add
+from shared_patterns import (
+    DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
+    CORRECTION_RE, REASON_RE, BLOCKER_RE,
+    summary_filter, classify_by_prefix, extract_statements, leading_sentences,
+)
 
 # Skip "this is a summary of what I just did" recitations — the
 # session-end pipeline already handles those.
@@ -104,24 +103,10 @@ PATTERNS = [
 # Cap of 5: a single response shouldn't flood the buffer. The latest first, since the
 # conclusion stands at the end of a reply.
 found += [s for s in extract_statements(text, PATTERNS, latest=True) if s[0] not in labelled]
-candidates = [{"content": c, "whole": True, "category": category, "score": score, "hash": content_hash(c), "source": "turn_end"}
+candidates = [{"content": c, "whole": True, "category": category, "score": score, "source": "turn_end"}
               for c, category, score in found[:5]]
 
-if not candidates:
-    sys.exit(0)
-
-lock_path = buffer_file + ".lock"
-try:
-    lock_fh = open(lock_path, "a+")
-    try:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-    except OSError:
-        pass
-    with open(buffer_file, "a") as f:
-        for c in candidates:
-            f.write(json.dumps(c, ensure_ascii=False) + "\n")
-except OSError:
-    pass
+add(buffer_file, candidates, project_name, session_id)
 PYEOF
 b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
 } >/dev/null 2>&1 &

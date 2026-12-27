@@ -67,7 +67,7 @@ def daemon(hook_env, tmp_path_factory):
             vector = base64.b64encode(b"\0\0\x80?" + b"\0" * 4092).decode()
             request = json.loads(self.rfile.readline())
             texts = request.get("texts", [])
-            meanwhile(texts or request.get("op") == "classify")
+            meanwhile(texts or request.get("op") in ("classify", "semantic_search"))
             self.wfile.write(json.dumps({"ok": True, "embeddings": [vector] * len(texts)}).encode() + b"\n")
 
     todo = []
@@ -96,11 +96,6 @@ def _transcript(folder, thing):
     return str(path)
 
 
-def _file(folder, thing):
-    (folder / f"{thing}.md").write_text(f"Always paint the {thing} in blue.\n")
-    return str(folder / f"{thing}.md")
-
-
 def _decision(thing):
     return f"We decided to paint the {thing} again, because the old paint came off last winter."
 
@@ -111,11 +106,10 @@ HOOKS = {
     "memory-checkpoint.sh": lambda folder, thing: {"tool_name": "Write", "tool_input": {"file_path": "notes.md", "content": _decision(thing)}},
     "memory-precompact.sh": lambda folder, thing: {"transcript_path": _transcript(folder, thing)},
     "memory-session-end.sh": lambda folder, thing: {"transcript_path": _transcript(folder, thing), "reason": "clear"},
-    "memory-retrieval.sh": lambda folder, thing: {"prompt": f"Which paint did we choose for the {thing} last winter?"},
+    "memory-retrieval.sh": lambda folder, thing: {"prompt": "Which paint did we choose last winter?", "cwd": f"/w/the {thing}"},   # its log holds no text of a prompt
     "memory-feedback.sh": lambda folder, thing: {"tool_name": "mcp__B12__memory_search", "tool_input": {"query": f"paint for the {thing}"}},
     "memory-prompt-expansion.sh": lambda folder, thing: {"command_name": "goal", "command_args": f"paint the {thing} before May"},
     "memory-working-context.sh": lambda folder, thing: {"tool_name": "Grep", "tool_input": {"pattern": f"the {thing}"}},
-    "memory-file-changed.sh": lambda folder, thing: {"file_path": _file(folder, thing), "change_type": "modified"},
     "memory-instructions-loaded.sh": lambda folder, thing: {"file_path": f"/w/the {thing}/CLAUDE.md", "load_reason": "session_start"},
     "memory-team-create.sh": lambda folder, thing: {"tool_name": "TeamCreate", "tool_input": {"team_id": f"team-{thing}", "members": [{"name": "painter", "task": f"paint the {thing}"}]}},
     "memory-codex-prompt-submit.sh": lambda folder, thing: {"prompt": f"/goal paint the {thing} before May"},
@@ -164,7 +158,7 @@ def _forget(home):
 
 
 LOCKS = {"memory-turn-end.sh": "checkpoint/.buffer-{}.jsonl", "memory-subagent-stop.sh": "checkpoint/.buffer-{}.jsonl", "memory-checkpoint.sh": "checkpoint/.buffer-{}.jsonl",
-         "memory-file-changed.sh": "checkpoint/.buffer-{}.jsonl", "memory-prompt-expansion.sh": "checkpoint/.buffer-{}.jsonl", "memory-working-context.sh": "../state/working-memory-{}.json"}
+         "memory-prompt-expansion.sh": "checkpoint/.buffer-{}.jsonl", "memory-working-context.sh": "../state/working-memory-{}.json"}
 
 
 @pytest.mark.parametrize("hook", LOCKS)

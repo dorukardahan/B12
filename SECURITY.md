@@ -52,10 +52,11 @@ itself is trusted, but acknowledges three realistic risks:
    after `api_key=`, `password=`, `secret=`, `token=`, `DB_PASSWORD=` and
    names like these — including Turkish `parola=` / `şifre=` /
    `gizli anahtar=`) and rewrites matches to
-   `[REDACTED:<type>]` **before INSERT on every write path** — the MCP
-   `memory_store` tool, the SessionEnd / PreCompact / checkpoint hooks, the
-   write-time merge path, and Codex session-end. The scrubber can be
-   disabled with `B12_DISABLE_PII_SCRUB=1` (not recommended).
+   `[REDACTED:<type>]` **before INSERT on every write path** — the tools of
+   the MCP server (text, tags, metadata, reasons), all hooks, the write-time
+   merge path, and Codex session-end. The files and logs that the hooks keep
+   under `~/.B12` get the same treatment. The scrubber can be disabled with
+   `B12_DISABLE_PII_SCRUB=1` (not recommended).
 2. **Supply-chain attack on Python deps.** B12 honors the
    "Mini Shai-Hulud" rule from the user's global Claude Code config:
    global `npm config set ignore-scripts true`, `resolution-mode=time-based`
