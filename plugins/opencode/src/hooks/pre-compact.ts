@@ -85,7 +85,7 @@ export async function preCompact(
 
   const lines: string[] = []
   lines.push(`Project: ${project}`)
-  lines.push(`Session: ${sessionId.slice(0, 12)}`)
+  lines.push(`Session: ${sessionId}`)
   lines.push(`User messages: ${userMessages.length}`)
   lines.push("")
   lines.push("USER REQUESTS:")

@@ -1057,6 +1057,7 @@ export class B12Database {
       searchSource: string;
       latencyMs: number;
       project: string;
+      session_id: string;   // memory_forget drops the lines of a session
     },
   ): void {
     if (!existsSync(feedbackDir)) mkdirSync(feedbackDir, { recursive: true });

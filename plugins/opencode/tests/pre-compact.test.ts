@@ -120,6 +120,6 @@ test("preCompact writes nothing about a forgotten session, and its rows name the
   expect(existsSync(join(base, "memory-staging"))).toBe(false)
 
   rmSync(join(base, "forgotten-sessions"))
-  expect(await compact()).toContain("Session: ses_01234567\n")
+  expect(await compact()).toContain("Session: ses_0123456789abcdef\n")
   expect(sessions).toEqual(["ses_0123456789abcdef"])
 })

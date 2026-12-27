@@ -160,7 +160,7 @@ export async function messageRetrieval(
   project: string,
   db: B12Database,
   semanticClient: SemanticClient = daemon,
-  log: boolean = true,
+  sessionId: string | null = null,   // null: the search is not logged
 ): Promise<string> {
   const startTime = Date.now()
 
@@ -245,7 +245,7 @@ export async function messageRetrieval(
 
   const latencyMs = Date.now() - startTime
   const stagingDir = join(B12_BASE, "memory-staging")
-  if (log) try {
+  if (sessionId) try {
     db.logFeedback(stagingDir, {
       query: userMessage.slice(0, 200),
       keywords: keywords.join(","),
@@ -256,6 +256,7 @@ export async function messageRetrieval(
       searchSource: "plugin",
       latencyMs,
       project,
+      session_id: sessionId,
     })
   } catch {}
 

@@ -202,4 +202,7 @@ test("sessionEnd writes nothing about a forgotten session, and its rows name the
   writeFileSync(join(base, "forgotten-sessions"), "ses_another_one\n\nses_0123456\noc-ses_0123456\nses_\n")   // under twelve characters: no entry
   await end()
   expect(sessions).toEqual(["ses_0123456789abcdef"])
+  for (const name of ["demo-latest.md", "demo-handoff.md", "global-latest.md"]) {
+    expect(readFileSync(join(base, "memory-summaries", name), "utf-8")).toContain("| Session: ses_0123456789abcdef\n")
+  }
 })

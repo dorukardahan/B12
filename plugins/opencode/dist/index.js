@@ -1451,7 +1451,7 @@ function shouldAttemptMessageRetrieval(text) {
     return false;
   return !isGreeting(userMessage) && !isSlashCommand(userMessage) && !isShortCommand(userMessage);
 }
-async function messageRetrieval(userMessage, project, db, semanticClient = exports_daemon, log = true) {
+async function messageRetrieval(userMessage, project, db, semanticClient = exports_daemon, sessionId = null) {
   const startTime = Date.now();
   if (!shouldAttemptMessageRetrieval(userMessage)) {
     return "";
@@ -1512,7 +1512,7 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
   db.boostStrength(merged.map((m) => m.id));
   const latencyMs = Date.now() - startTime;
   const stagingDir = join5(B12_BASE, "memory-staging");
-  if (log)
+  if (sessionId)
     try {
       db.logFeedback(stagingDir, {
         query: userMessage.slice(0, 200),
@@ -1523,7 +1523,8 @@ async function messageRetrieval(userMessage, project, db, semanticClient = expor
         skipReason: "",
         searchSource: "plugin",
         latencyMs,
-        project
+        project,
+        session_id: sessionId
       });
     } catch {}
   const lines = merged.map((m) => `${m.display} (score: ${m.score.toFixed(2)})`);
@@ -1868,7 +1869,7 @@ async function preCompact(messages, sessionId, project, cwd, db, modifiedFiles =
   }
   const lines = [];
   lines.push(`Project: ${project}`);
-  lines.push(`Session: ${sessionId.slice(0, 12)}`);
+  lines.push(`Session: ${sessionId}`);
   lines.push(`User messages: ${userMessages.length}`);
   lines.push("");
   lines.push("USER REQUESTS:");
@@ -2149,7 +2150,7 @@ async function sessionEnd(messages, sessionId, project, cwd, db) {
   }
   const summaryLines = [];
   summaryLines.push(`# Session Summary (${new Date().toISOString().slice(0, 10)})`);
-  summaryLines.push(`Project: ${project} | Session: ${sessionId.slice(0, 12)}`);
+  summaryLines.push(`Project: ${project} | Session: ${sessionId}`);
   summaryLines.push("");
   if (decisions.length > 0) {
     summaryLines.push("## Decisions Made");
@@ -2418,7 +2419,7 @@ var B12Plugin = async (ctx) => {
       const userText = typed.map((p) => p.text).join(" ").trim();
       if (!shouldAttemptMessageRetrieval(userText))
         return;
-      const memoryContext = await messageRetrieval(userText, projectName, state.db, exports_daemon, !sessionForgotten(dbPath, state.sessionId));
+      const memoryContext = await messageRetrieval(userText, projectName, state.db, exports_daemon, sessionForgotten(dbPath, state.sessionId) ? null : state.sessionId);
       if (!memoryContext)
         return;
       const last = output.parts[output.parts.length - 1];

@@ -115,7 +115,7 @@ export async function sessionEnd(
 
   const summaryLines: string[] = []
   summaryLines.push(`# Session Summary (${new Date().toISOString().slice(0, 10)})`)
-  summaryLines.push(`Project: ${project} | Session: ${sessionId.slice(0, 12)}`)
+  summaryLines.push(`Project: ${project} | Session: ${sessionId}`)
   summaryLines.push("")
 
   if (decisions.length > 0) {

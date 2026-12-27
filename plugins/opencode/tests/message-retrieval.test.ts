@@ -90,3 +90,19 @@ test("messageRetrieval shows what the keywords found when the daemon hangs, and 
   expect(context).toContain("first")
   expect(query.split(" ").length).toBeLessThanOrEqual(30)
 })
+
+test("messageRetrieval logs a search with the whole id of its session, and not at all without one", async () => {
+  const logged: any[] = []
+  const db = {
+    search: () => [{ id: 1, display: "[fact] first", score: 0.9 }],
+    filterSearchResultsByTags: (rows: any[]) => rows,
+    boostStrength: () => {},
+    logFeedback: (_dir: string, data: any) => logged.push(data),
+  }
+  const daemon = { health: async () => ({ alive: false }), semanticSearch: async () => [], rerank: async () => [] }
+
+  await messageRetrieval("auth bug", "demo", db as any, daemon, null)
+  await messageRetrieval("auth bug", "demo", db as any, daemon, "ses_0123456789abcdef")
+
+  expect(logged.map((data) => data.session_id)).toEqual(["ses_0123456789abcdef"])
+})
