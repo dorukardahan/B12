@@ -10,6 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -174,6 +175,86 @@ def test_new_memories_get_their_vectors(home, folder, monkeypatch):  # noqa: F81
     (python, script, *options), = seen
     assert python == str(home / ".local/b12-venv/bin/python3") and script.endswith("/scripts/embedding_backfill.py")
     assert options == ["--hashes", ",".join(row[7] for row in _rows(home)), "--quiet"]
+
+
+def test_a_lock_in_use_is_not_swept_away(home, folder, hooks_dir, hook_env, tmp_path):  # noqa: F811
+    """Locks are deleted after a week, and the time of the file was that of its creation. In a session that was older, a
+    second hook then locked a new file, and what it wrote was deleted together with what the first had stored."""
+    path, old = _buffer(folder, BLUE), time.time() - 8 * 86400
+    lock, unused, counter = Path(f"{path}.lock"), folder / ".buffer-long-gone.jsonl.lock", folder / ".call-counter-long-gone"
+    for file in (lock, unused, counter):
+        file.write_text("")
+        os.utime(file, (old, old))
+    script = ("import os, sys, time; sys.path.insert(0, sys.argv[1]); import capture_buffer as cb; insert = cb._insert; cb._embed = lambda hashes: None; cb.DB_PATH = sys.argv[4]\n"
+              "def slowly(*args):\n    done = insert(*args); open(sys.argv[3] + '/stored', 'w').close()\n"
+              "    end = time.time() + 60\n    while not os.path.exists(sys.argv[3] + '/go on') and time.time() < end: time.sleep(0.02)\n    return done\n"
+              "cb._insert = slowly; cb.store(sys.argv[2], 'demo', 's') if sys.argv[5] == 'store' else cb.add(sys.argv[2], [{'content': sys.argv[5]}], 'demo', 's')")
+    start = lambda what: subprocess.Popen([sys.executable, "-c", script, str(Path(capture_buffer.__file__).parent), str(path), str(tmp_path), str(next(home.rglob("sqlite_vec.db"))), what])
+    first = start("store")
+    assert _until((tmp_path / "stored").exists)
+    _run(hooks_dir, hook_env, "memory-checkpoint.sh", session="another-session", tool_name="Write", tool_input={"file_path": "notes.md", "content": "Nothing here is a decision. " * 4})
+    assert _until(lambda: not counter.exists() and not unused.exists())   # it has swept
+    kept, second = lock.exists(), start(RED)
+    time.sleep(0.5)
+    (tmp_path / "go on").touch()
+    assert (first.wait(30), second.wait(30)) == (0, 0) and kept
+    assert [json.loads(line)["content"] for line in path.read_text().splitlines()] == [RED] and [r[0] for r in _rows(home)] == [BLUE]
+
+
+def test_the_sweep_leaves_a_lock_that_was_just_taken(folder, monkeypatch):
+    """Between the look at its time and the deletion a hook can take it."""
+    lock, old = folder / ".buffer-a.jsonl.lock", time.time() - 8 * 86400
+    monkeypatch.setattr(capture_buffer.os.path, "getmtime", lambda path: old)   # the look
+    with capture_buffer._locked(str(folder / ".buffer-a.jsonl")):
+        assert time.time() - lock.stat().st_mtime < 60
+        os.utime(lock, (old, old))
+        capture_buffer._sweep_locks(str(folder))
+        assert lock.exists()   # somebody holds it
+    os.utime(lock)
+    capture_buffer._sweep_locks(str(folder))
+    assert lock.exists()   # it was used a moment ago
+    os.utime(lock, (old, old))
+    capture_buffer._sweep_locks(str(folder))
+    assert not lock.exists()
+
+
+def test_two_sweeps_do_not_delete_the_lock_of_a_hook(folder, monkeypatch):
+    """The second one waits with the file that the first has deleted, and a hook has made a new one by then."""
+    lock, old, flock = folder / ".buffer-a.jsonl.lock", time.time() - 8 * 86400, capture_buffer.fcntl.flock
+    lock.write_text("")
+    os.utime(lock, (old, old))
+
+    def first_and_a_hook(file, how):
+        monkeypatch.setattr(capture_buffer.fcntl, "flock", flock)
+        capture_buffer._sweep_locks(str(folder))
+        assert not lock.exists()
+        lock.write_text("")
+        flock(file, how)
+    monkeypatch.setattr(capture_buffer.fcntl, "flock", first_and_a_hook)
+    capture_buffer._sweep_locks(str(folder))
+    assert lock.exists()
+
+
+def test_a_lock_that_was_deleted_is_no_lock(folder):
+    """A hook that waited for it would hold a file that no other hook can see."""
+    path, entered = _buffer(folder, BLUE), []
+
+    def wait():
+        with capture_buffer._locked(str(path)):
+            entered.append(os.stat(f"{path}.lock").st_ino)
+
+    with capture_buffer._locked(str(path)):
+        waiting = threading.Thread(target=wait)
+        waiting.start()
+        time.sleep(0.3)
+        os.remove(f"{path}.lock")
+        new = open(f"{path}.lock", "a+")
+        capture_buffer.fcntl.flock(new, capture_buffer.fcntl.LOCK_EX)
+    waiting.join(0.5)
+    assert waiting.is_alive() and entered == []   # it waits for the new one
+    new.close()
+    waiting.join(10)
+    assert entered == [os.stat(f"{path}.lock").st_ino]
 
 
 def test_what_hooks_of_older_versions_left_is_dropped(home, folder, store):  # noqa: F811

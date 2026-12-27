@@ -611,6 +611,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.89.1 (2026-12-28)
+
+- Small gaps of v11.89.0: a sentence about the first line of a key file no longer cuts the summary of its session, a key in italics is covered, and the address of a contract stays readable. Of two copies of a memory the one that is still in the search is kept. Run the installer again; with OpenCode, add `--opencode`. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.89.0 (2026-12-27)
 
 - What you mark as important stays in the search for good and is found when it is old; everything else leaves the search after about 14 weeks without use. What a session has worked out reaches the store also when several end together, and each sentence once. A session keeps B12 while its server starts anew. Run the installer again with the flags of the tools you use. See [CHANGELOG.md](CHANGELOG.md) for details.

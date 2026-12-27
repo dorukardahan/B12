@@ -432,18 +432,26 @@ def _all_visible(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> bool
     return conn.execute(f"SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL AND id IN ({','.join('?' * len(ids))})", ids).fetchone()[0] == len(ids)
 
 
+def _kept_of(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> int:
+    """The ID of the copy that stays. When only one of them is still in the search,
+    that one, or the fact would be gone from there. Then the one that is marked as
+    important, then the older one: its id and timestamps are the original record."""
+    row = conn.execute(
+        f"""SELECT id FROM memories WHERE id IN (?, ?)
+            ORDER BY valid_until IS NULL OR valid_until > datetime('now') DESC, COALESCE({IS_IMPORTANT}, 0) DESC, id LIMIT 1""",
+        (a.id, b.id)).fetchone()
+    return row[0] if row else min(a.id, b.id)   # both erased since the run began
+
+
 def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> int:
-    """Deduplicate: keep the older memory (its id and timestamps are the
-    original record), soft-delete the newer one with a pointer to the kept row.
-    When only the newer one is marked as important, that one is kept.
-    Returns the kept memory's ID."""
+    """Deduplicate: keep one memory (_kept_of) and soft-delete the other one with
+    a pointer to the kept row. Returns the kept memory's ID."""
     if not _all_visible(conn, [a, b]):
         return min(a.id, b.id)
-    marked = [row[0] for row in conn.execute(f"SELECT id FROM memories WHERE id IN (?, ?) AND {IS_IMPORTANT}", (a.id, b.id))]
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
 
-    keep, remove = (a, b) if a.id == min(marked or (a.id, b.id)) else (b, a)
+    keep, remove = (a, b) if a.id == _kept_of(conn, a, b) else (b, a)
 
     # Increment access_count on kept memory
     meta = keep.metadata
@@ -752,10 +760,10 @@ def consolidate(
                     # pair, or a large duplicate cluster looks like an anomaly.
                     if a.id in deferred_ids or b.id in deferred_ids:
                         continue
-                    deferred_ids.add(max(a.id, b.id))
+                    deferred_ids.add(b.id if _kept_of(conn, a, b) == a.id else a.id)
                     result.dedup_deferred += 1
                     continue
-                kept_id = min(a.id, b.id) if dry_run else _apply_dedup(conn, a, b)
+                kept_id = (_kept_of if dry_run else _apply_dedup)(conn, a, b)
                 consumed_ids.add(a.id if kept_id != a.id else b.id)
                 result.memories_deduplicated += 1
 

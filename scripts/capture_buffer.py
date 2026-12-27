@@ -30,13 +30,42 @@ DAY = 86400
 
 @contextmanager
 def _locked(buffer):
-    """One process at a time: the hooks of a session run side by side. The lock ends with the process, also when it is killed."""
-    with open(buffer + ".lock", "a+") as lock:
+    """One process at a time: the hooks of a session run side by side. The lock ends with the process, also when it is killed.
+
+    _sweep_locks goes by the time of the file, which does not change when a file is opened. Who waited for a lock file that
+    is gone by now holds nothing: the next process would lock another one."""
+    path = buffer + ".lock"
+    for _ in range(20):
+        lock = open(path, "a+")
         try:
+            os.utime(path)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        except OSError:
-            pass   # a file system without locks
+            if os.path.samestat(os.fstat(lock.fileno()), os.stat(path)):
+                break
+        except FileNotFoundError:
+            pass
+        except OSError:   # a file system without locks
+            break
+        lock.close()
+    try:
         yield
+    finally:
+        lock.close()
+
+
+def _sweep_locks(folder):
+    """Deletes the lock files that nobody has used for a week, and only while it holds the lock itself."""
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        try:
+            if name.endswith(".lock") and time.time() - os.path.getmtime(path) > 7 * DAY:
+                with open(path, "a+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    mine = os.fstat(lock.fileno())   # another sweep can have deleted it, and a hook made a new one
+                    if time.time() - mine.st_mtime > 7 * DAY and os.path.samestat(mine, os.stat(path)):
+                        os.remove(path)
+        except OSError:   # another hook holds it, or has deleted it
+            pass
 
 
 def add(buffer, items, project, session_id):
@@ -168,6 +197,7 @@ def store_old(folder):
                     store(buffer, session_id=session)
         except Exception as e:   # another session was faster, or this file is damaged; the others can still be stored
             log(buffer, "failed", error=str(e)[:120])
+    _sweep_locks(folder)
 
 
 if __name__ == "__main__":

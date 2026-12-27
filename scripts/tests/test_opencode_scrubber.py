@@ -28,7 +28,7 @@ TOKENS = ["sk-ant-" + Z, "sk-proj-" + Z, "ghp_" + Z, "github_pat_" + Z, "xoxb-" 
           "MTIz" * 6 + ".z7z-_z." + "z7" * 19, "https://hooks.slack.com/" + "services/T0ZEBRA00/B0ZEBRA00/" + "z7" * 12, "https://discord.com/api/" + "webhooks/123456789012345678/" + "z7" * 34,
           "zZ~8Q~" + "z.7-" * 8 + "zz", "Authorization: Basic " + "emVicmE6emVicmE3", "Basic " + "emVicmE6emVicmE3IQ==", *(f"-----BEGIN {kind}-----\nzz7\nzz" for kind in ("PRIVATE KEY", "OPENSSH PRIVATE KEY"))]
 NAMES = ["api_key", "API-KEY", "password", "Passwd", "secret", "TOKEN", "parola", "şifre", "ŞİFRE", "ŞIFRE", "Şıfre", "sifre", "gizli anahtar", "GİZLİ ANAHTAR", "gızlı-anahtar"]
-FORMS = ["{}={}", "{}: {}", "**{}:** {}", "**{}**: `{}`", "`{}`: `{}`", '{{"{}": "{}"}}', "{} = '{}'"]
+FORMS = ["{}={}", "{}: {}", "{}: *{}*", "**{}:** {}", "**{}**: `{}`", "`{}`: `{}`", '{{"{}": "{}"}}', "{} = '{}'"]
 VALUES = ["zebrazebra77zebra", "ZEBRA/zebra+zebra=", "kırmızıkırmızı77", "İkiİkiİkiİki77"]
 LONGER_NAMES = ["DB_PASSWORD", "XAI_API_KEY", "client_secret", "ACCESS_TOKEN", "SECRET_KEY", "api-key-prod", "X-Api-Key", "myToken", "private key", "aws_access_key_id"]
 WITH_A_DIGIT = ["zebra77zebra77", "ZEBRA/zebra7zebra="]
@@ -60,7 +60,17 @@ SECRETS += [(form.format(value), value) for form in HEX_NAMES for value in ["0x"
 SEED = "zebra tiger maple ocean river candle basket window garden silver rocket anchor".split()
 PHRASES = [" ".join(SEED), " ".join(SEED * 2), ", ".join(SEED), "\n".join(f"{n}. {word}" for n, word in enumerate(SEED, 1)), "- " + "\n- ".join(SEED), '", "'.join(SEED), '\\", \\"'.join(SEED)]
 SECRETS += [(form.format(phrase), phrase) for form in ["seed phrase: {}", "The recovery phrase is {}", "Secret phrase:\n{}", "seed_phrase: >\n  {}", "Kurtarma ifadesi: {}", 'MNEMONIC="{}"', '{{"mnemonic": ["{}"]}}', "Kurtarma kelimeleri: {}", "GİZLİ KELİMELER: {}"] for phrase in PHRASES]
-PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
+# A private key without its last line, written in many ways, and a sentence that only names the first line of one
+HEADER, ROWS = "-----BEGIN " + "PRIVATE KEY-----", ["MIIEvQIBADAN" + _made_of(SMALL + SMALL.upper(), 48) + "zeB7", *(_made_of(SMALL + SMALL.upper(), 60) + "zeB7" for _ in range(2)), "zeB7zebra="]
+JOINTS = ["\n", "\r\n", "\\n", "\\\\n", "\n    ", "\n> ", "\n| ", "\n+", "\n-", "\n- ", '\\n" +\n  "', '", "', " ", "|", "%0A", "\n12:", "\n2026-12-27T10:00:00Z app: ", "$\n", "'\necho '", '\\n"}\n{"log":"', "\\/", "\\u002B", "%2B"]
+SECRETS += [(f"{HEADER}{first}{joint}{joint.join(ROWS)}{behind}", ROWS[-1]) for joint in JOINTS for first in ("", "\nVersion: GnuPG v2\n", " (the old one)") for behind in ("", "...", "\nThe next line.", '"}')]
+SECRETS += [(f"{HEADER}\n{ROWS[0]}" + "".join(between + row for row in ROWS[:3] * (250_000 // 3 // len(between + ROWS[0]))), ROWS[1])
+            for between in ("\n", '"}\n{"ctx":"' + "the reader waits " * 70 + '","msg":"', "\nthe reader calls scrubPrivateKeyBlock2 and waits" * 20 + "\n", '\n  "integrity": "sha512-' + "aB3dE/7hJ+" * 8 + 'zebra=="' * 9 + "\n")]
+SENTENCES = [f"{HEADER}{behind}" for behind in (" is the first line.", "\nThis file was empty.", " satırı yok.\n\n## Dosyalar\n- a2.py", '", "a": "b c"}', "\n\nReader\n\nIt stops there.", " is missing.\n- The contract 0x" + "a1B2c3D4e5" * 4 + " is live.\n- See https://example.org/Zebra/Reader2/commit/" + "0a1b2c3d4e" * 4, "\\nIt was empty.\\n## Files\\n- a2.py")]
+ADDRESS = "0x" + "a1B2c3D4e5" * 4
+SECRETS += [(f"{name}: {value}", value) for name in ("Token", "Secret", "API key", "private_key") for value in (ADDRESS[:-1] + "zebra", ADDRESS + "f7f7", "0x" + "0a" * 32)]
+PLAIN = [*(form.format(ADDRESS) for form in ("Token: {}", "token={}", "**Token:** `{}`", '{{"token": "{}", "n": 1}}', "Token: [{}](https://example.org/a)", "https://example.org/?token={}&chain=1", "Secret: {}.")), "secret: *default_secret", "API_KEY: *key2, next: 1",
+         "The `password` field: see `docs`.", "token: short", "postgres://host/app", "upgraded to version=1.2.3", "my_password=" + "z" * 20, "Şifre politikası değişti.",
          "password: required", "password: required!", "password=$DB_PASSWORD", "password=$DB_PASSWORD;", "password: !vault |", "password: &default_pw", "export PGPASSWORD=$PGPASS psql", "password: !secret db_password", "password: *default_pw", "Reset password: http://localhost:3000/reset?step=2",
          "token_expires_at: 2026-12-27T10:00:00Z", "API_KEY_ENV=OPENAI_API_KEY_V2", "secret_name: prod-db-credentials-v2", "token_model: some-model-4-5-20251101",
          '{"url":"http://localhost:3000","email":"me@example.org","ok":1}', '<a href="http://localhost:3000">me@example.org</a>', "origin=https://app.example.org:8443,contact=ops@example.org", "http://localhost:8080?mail=a@example.org", "http://localhost:3000|me@example.org",
@@ -78,7 +88,7 @@ PLAIN = ["The `password` field: see `docs`.", "token: short", "postgres://host/a
          "token=$API_TOKEN_2", "DB_PASS=$ADMIN_PASS_2", "${DB_PASSWORD:-zebra7}", "${API_TOKEN:-zebra77z}", "token: ${{ secrets.API_TOKEN_2 }}", "token={{ api_token_2 }}", "token: {token_1}", 'token = f"{user_1}-abc"', "token=%API_TOKEN_2%", "token: $(cat token2.txt)", "api_key: !Ref ApiKey2", "token: !vault |", "token: *default_token_1", "token: process.env.API_TOKEN_2",
          "token = get_token(1)", "secret = os.environ['KEY_1']", 'token = os.environ["KEY_1"]', "token = self.client.read_v2(user_1, name='a b').strip()", "token: Map<string,int32>", "token: string|null", "token: <your-token-1>", "token: **required**", "token => fetch(token_1)", "spl_token::Token2022", '{"token":"","user":"zebra77"}', '{"password":null,"user":"zebra77"}',
          "password = hash_password(user_1, rounds=12)", "password={password_1}", "password = bcrypt.hash('zebra7')", "Password:</label><input name=\"p1\">", "?token=abc&user=zebra77"]
-EXAMPLES = [f"Use {text} for it." for text in [*TOKENS, *(text for text, _ in SECRETS)]] + PLAIN
+EXAMPLES = [f"Use {text} for it." for text in [*TOKENS, *SENTENCES, *(text for text, _ in SECRETS)]] + PLAIN
 
 
 def _in_the_plugin(runtime: str) -> list[str]:
@@ -100,7 +110,7 @@ def test_nothing_of_the_value_is_left():
 def test_the_rules_need_no_time_for_a_long_text_without_blanks():
     start = time.monotonic()
     for text in ("password:", "token=", "token:", "a_secret_key-", "12345678:", "http://a:", "*", " ", "`", "'\"", "\\", "(", "a(", "a.", "a-", "a1", "token=a(", "token=a.b(", "token={", "x_pass=<", "curl ", "curl -u a:", "Basic ", "SG.", "MTIz", "zebra ", "1. zebra ",
-                 "password is ", "password of ", "şifre ", "şifre a1", "seed phrase: ", "mnemonic zebra ", "private key ", ',"a":', "-", "-----BEGIN PRIVATE KEY-----"):
+                 "password is ", "password of ", "şifre ", "şifre a1", "seed phrase: ", "mnemonic zebra ", "private key ", ',"a":', "-", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----" + "z7Z" * 30 + "\n", HEADER + " is it.\n" + " " * 79 + "\n" + " " * 40 + "MIIEvQIBADANBgkqhkiG9w0B" + "+" * 1000 + "<", "token: *a", "token: 0x"):
         scrub("db_password=" + text * (100_000 // len(text)))
         scrub(text * (100_000 // len(text)))
     assert time.monotonic() - start < 30
@@ -117,7 +127,7 @@ def test_no_short_text_keeps_the_rules_busy():
         for text in ("token = values(" + "?, " * 40 + "?)::text", "token = tensor([" + "-0.1234, " * 60 + "-1])", "token = parse(" + "&arg, " * 40 + ")->next", "token = a" + "[x]" * 150 + "!x"):
             scrub(text)
         for _ in range(4000):
-            scrub(made.choice(["token = ", "password: ", "DB_PASS=", "secret=f(", "token={", "pwd=a.b([", "The password is ", "curl -u a:", "seed phrase: "])
+            scrub(made.choice(["token = ", "password: ", "DB_PASS=", "secret=f(", "token={", "pwd=a.b([", "The password is ", "curl -u a:", "seed phrase: ", HEADER, f"{HEADER}\n{ROWS[0]}\n", "token: *"])
                   + "".join(made.choice(parts) for _ in range(made.randrange(1, 7))) * made.choice([8, 60, 150]) + made.choice(["", ")", "]", "}", "!x"]))
     finally:
         signal.alarm(0)

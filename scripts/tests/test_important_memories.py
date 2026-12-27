@@ -45,11 +45,21 @@ def test_a_faded_memory_can_be_brought_back(store):  # noqa: F811
     assert store.rows(faded, time.time() - 60) == [(0,)] and _marked(store) == [PLAIN]
 
 
-@pytest.mark.parametrize("marks, kept", [((None, None), 1), ((None, 1.5), 2), ((1.5, None), 1), ((1.5, 2), 1)])
-def test_the_nightly_job_keeps_the_marked_one_of_two_copies(marks, kept, store):  # noqa: F811
+FADED, LATER = "2026-01-01T03:00:00+00:00", "2099-01-01T03:00:00+00:00"
+
+
+@pytest.mark.parametrize("marks, until, kept", [
+    ((None, None), (None, None), 1), ((None, 1.5), (None, None), 2), ((1.5, None), (None, None), 1), ((1.5, 2), (None, None), 1),
+    # a fact that had left the search and was learned again: the job kept the old row, and nobody found it any more
+    ((None, None), (FADED, None), 2), ((None, None), (None, FADED), 1), ((None, None), (FADED, LATER), 2), ((1.5, None), (FADED, None), 2), ((None, 1.5), (None, FADED), 1),
+    # both are in the search, or neither is
+    ((None, None), (LATER, None), 1), ((None, 1.5), (None, LATER), 2), ((None, None), (FADED, FADED), 1), ((None, 1.5), (FADED, FADED), 2),
+])
+def test_which_of_two_copies_the_nightly_job_keeps(marks, until, kept, store):  # noqa: F811
     for n, mark in enumerate(marks, 1):
         store.add(f"{PLAIN} {n}", "learning", **({"importance_score": mark} if mark else {}))
     with store.opened() as db:
+        db.executemany("UPDATE memories SET valid_until = ? WHERE content LIKE ?", [(end, f"% {n}") for n, end in enumerate(until, 1)])
         pair = [ce.MemoryRecord(id=i, content_hash=h, content=c, tags=t, memory_type="learning", metadata_str=m, strength=1.0, embedding=None)
                 for i, h, c, t, m in db.execute("SELECT id, content_hash, content, tags, metadata FROM memories ORDER BY id")]
         assert ce._apply_dedup(db, *pair) == pair[kept - 1].id
@@ -69,3 +79,21 @@ def test_an_old_important_memory_is_found(daemon, how, store, monkeypatch):  # n
     monkeypatch.setattr(b12_server, "daemon_request", lambda op, *_, **__: hits if daemon and op == "semantic_search" else None)
     answer = store.call("memory_search", query="invoices", **how)
     assert "Found 10 memories" in answer and "in the bank" in answer and "in the attic" not in answer
+
+
+def test_the_preview_of_the_nightly_job_chooses_like_the_job(store, monkeypatch):  # noqa: F811
+    """The first and the second read alike, and the second and the third. The first has left the search, so it goes, and then
+    one of the other two. A preview that keeps the first would say that only the second goes."""
+    np = pytest.importorskip("numpy")
+    for n in (1, 2, 3):
+        store.add(f"{PLAIN} {n}", "learning")
+    with store.opened() as db:
+        db.execute("UPDATE memories SET valid_until = ? WHERE content LIKE '% 1'", (FADED,))
+        rows = db.execute("SELECT id, content_hash, content, metadata FROM memories ORDER BY id").fetchall()
+        path = db.execute("PRAGMA database_list").fetchone()[2]
+    monkeypatch.setattr(ce, "_cluster_memories", lambda memories, min_cluster_size: {0: memories})
+    monkeypatch.setattr(ce, "_load_memories", lambda conn, project=None: [
+        ce.MemoryRecord(id=i, content_hash=h, content=c, tags="proj:demo", memory_type="learning", metadata_str=m, strength=1.0, embedding=np.array([np.cos(n * .2), np.sin(n * .2)], dtype=np.float32))
+        for n, (i, h, c, m) in enumerate(rows)])
+    counts = [ce.consolidate(db_path=path, dry_run=dry_run, use_nli=False, min_cluster_size=2).memories_deduplicated for dry_run in (True, False)]
+    assert counts == [2, 2] and store.rows("SELECT content FROM memories WHERE deleted_at IS NULL") == [(f"{PLAIN} 2",)]
