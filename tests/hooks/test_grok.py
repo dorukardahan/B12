@@ -334,6 +334,10 @@ def test_notes_are_written_where_there_are_no_locks_and_where_one_is_never_relea
     monkeypatch.setitem(sys.modules, "fcntl", None)   # Windows
     with sp.notes_lock(tmp_path):
         assert time.monotonic() - start < 2
+    monkeypatch.undo()
+    (tmp_path / "a-file").write_text("")
+    with sp.notes_lock(tmp_path / "a-file"):   # no lock can be made there
+        assert time.monotonic() - start < 2
 
 
 def test_a_clock_that_ran_ahead_does_not_keep_the_next_notes_out(home, daemon, hook_env):  # noqa: F811
@@ -656,7 +660,13 @@ def test_the_installer_replaces_the_old_plugin_and_switches_it_on(tmp_path):
     old = tmp_path / ".grok" / "plugins" / "b12" / "hooks" / "scripts" / "b12-session-end.py"
     old.parent.mkdir(parents=True)
     old.write_text("old\n")
-    out = _run(tmp_path, "deploy_grok_plugin", first=_function("enable_grok_plugin"))
+    checkout = tmp_path / "checkout"   # one that is old enough to have run the scripts of the old plugin
+    shutil.copytree(PLUGIN, checkout / PLUGIN.relative_to(ROOT))
+    left = checkout / PLUGIN.relative_to(ROOT) / "hooks" / "scripts" / "__pycache__" / "b12-session-end.cpython-314.pyc"
+    left.parent.mkdir(parents=True)
+    left.write_bytes(b"old")
+    (checkout / "scripts").symlink_to(ROOT / "scripts")
+    out = _run(tmp_path, "deploy_grok_plugin", first=_function("enable_grok_plugin"), CHECKOUT=str(checkout))
     files = {str(p.relative_to(tmp_path / ".grok" / "plugins" / "b12")) for p in (tmp_path / ".grok" / "plugins").rglob("*") if p.is_file() and p.name != ".DS_Store"}
     assert files == {"README.md", "hooks/hooks.json"} and tomllib.loads(path.read_text()) == {"plugins": {"enabled": ["b12"]}}, out
 

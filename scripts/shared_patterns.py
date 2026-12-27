@@ -59,12 +59,14 @@ def notes_lock(data_dir, seconds=5):
 
     Without the lock after `seconds`, or where the folder or the system knows none: a note that
     two sessions write in the same moment is better than none."""
-    os.makedirs(data_dir, exist_ok=True)
-    lock = open(os.path.join(data_dir, ".notes.lock"), "w")
     try:
+        os.makedirs(data_dir, exist_ok=True)
+        lock = open(os.path.join(data_dir, ".notes.lock"), "w")
         import fcntl
     except ImportError:
         return lock
+    except OSError:
+        return open(os.devnull, "w")
     end = time.monotonic() + seconds
     while True:
         try:
@@ -83,11 +85,11 @@ def drop_notes(data_dir, names):
     is_of_it = re.compile(r"(?m)^(?:- \*\*Session\*\*|Project: .*\| Session): (?:%s)(?!\S)" % "|".join(map(re.escape, names))).search
     summaries = Path(data_dir) / "memory-summaries"
     with notes_lock(data_dir):   # no session that ends now writes them back
-        for latest in summaries.glob("*-latest.md"):
+        for latest in filter(Path.is_file, summaries.glob("*-latest.md")):
             if is_of_it(latest.read_text(encoding="utf-8", errors="replace")):   # the other two are of the same moment, and do not name the session
                 for part in ("latest", "handoff", "exec"):
                     latest.with_name(latest.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
-        for history in summaries.glob("*-history.md"):
+        for history in filter(Path.is_file, summaries.glob("*-history.md")):
             text = history.read_text(encoding="utf-8", errors="replace")
             end = "<!-- SESSION_BREAK -->" if "<!-- SESSION_BREAK -->" in text else "---"
             entries = []

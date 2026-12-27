@@ -746,6 +746,15 @@ def test_a_nightly_run_with_an_old_copy(hidden, step, store, monkeypatch):
     assert store.live() == texts
 
 
+def test_a_note_that_is_a_dead_link_does_not_keep_the_others(store):
+    for name in ("aaa-latest.md", "aaa-history.md"):
+        (store.notes / name).symlink_to(store.notes / "gone.md")
+    for name in ("shop-latest.md", "shop-history.md"):
+        (store.notes / name).write_text(f"- **Session**: {SESSION}\n")
+    server._drop_notes_of([SESSION])
+    assert not (store.notes / "shop-latest.md").exists() and SESSION not in (store.notes / "shop-history.md").read_text()
+
+
 def test_a_session_that_ends_now_does_not_write_the_notes_back(store):
     """The hook holds the lock while it writes. The notes go when it is done, so what it writes goes too."""
     late = store.notes / "shop-latest.md"
