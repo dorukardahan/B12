@@ -2,6 +2,22 @@
 
 All notable changes to B12 are documented in this file.
 
+## [v11.89.1] — 2026-12-27
+
+Small gaps of v11.89.0.
+
+### Fixed
+- A sentence that names the first line of a private key file (`-----BEGIN ... PRIVATE KEY-----`) no longer takes the rest of the text with it. One such decision cut the learnings, the requests and the list of files out of the summary of its session. Of a key that was cut off before its last line, its own lines are covered, also when their ends are written out as `\n` or when a quote, a listing or a log puts something in front of them. (#281)
+- A key in Markdown italics is covered: ``Token: *key*``, ``Secret: *key*``, ``API key: *key*``. It was taken for an alias of YAML. (#281)
+- The public address of a contract or an account (`0x` and exactly 40 hex characters) stays readable after a name such as `Token:`. The key of a wallet has 64 and is covered as before. (#281)
+- When only one of two copies of a memory is still in the search, the nightly job keeps that one. It kept the older one, so a fact that had faded and was learned again was gone from the search. (#281)
+- In a session that is older than a week, the cleanup of the checkpoint hook could delete a lock file that another hook was using, and a sentence that waited for the store could get lost. (#281)
+
+The scrubber of the OpenCode plugin has the same rules: with OpenCode, run `./install.sh --opencode` once.
+
+### Internal
+- A test now notices when the note about possible contradictions, which v11.89.0 removed from the prompt hook, comes back. (#281)
+
 ## [v11.89.0] — 2026-12-27
 
 Important memories stay findable, and what a session has worked out reaches the store.
