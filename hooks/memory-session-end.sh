@@ -13,6 +13,8 @@
 
 set -o pipefail 2>/dev/null || true
 export PYTHONUTF8=1   # the notes hold letters that not every locale can write
+# shellcheck disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
 
 # ── Self-timeout watchdog ─────────────────────────────────────
 # Kills this script if it exceeds max runtime. Prevents orphan processes.
@@ -91,6 +93,12 @@ fi
 
 # Clean up staging files for this session
 rm -f "$STAGING_DIR/precompact-${SESSION_ID}.txt" 2>/dev/null
+
+if b12_session_forgotten "$SESSION_ID"; then
+  cleanup_antigravity_transcript
+  echo '{}'
+  exit 0
+fi
 
 # ── Idle-timeout heuristic (v6, 2026-05-19) ─────────────────────
 # Claude Code emits SessionEnd with .reason ∈ {clear, logout,

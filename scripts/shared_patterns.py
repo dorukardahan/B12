@@ -127,6 +127,15 @@ def get_db_path() -> str:
                             "mcp-memory", "sqlite_vec.db")
 
 
+def session_forgotten(session_id: str) -> bool:
+    """Was memory_forget told to forget this session? As b12_session_forgotten in hooks/_b12_common.sh."""
+    try:
+        with open(os.path.join(os.path.dirname(get_db_path() or ""), "forgotten-sessions"), encoding="utf-8") as f:
+            return any(session_id.startswith(known) for known in f.read().split())
+    except OSError:
+        return False
+
+
 DB_PATH = get_db_path()
 
 

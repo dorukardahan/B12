@@ -554,6 +554,14 @@ def upsert_session_summary(
     if owns_txn:
         conn.execute("BEGIN IMMEDIATE")
     try:
+        private = conn.execute(
+            """SELECT id FROM memories WHERE memory_type = 'session_summary' AND deleted_at IS NOT NULL
+                 AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.private')
+                     AND json_extract(metadata, '$.session_id') IN (?, ?) END""", (sid, sid[:12])).fetchone()
+        if private:   # by memory_forget; its later versions tell the same
+            if owns_txn:
+                conn.commit()
+            return int(private[0])
         row = select_session_summary_canonical(
             conn, session_id=sid, content_hash=content_hash,
         )

@@ -87,6 +87,11 @@ fi
 # Reset counter (we're processing now)
 echo "0" > "$COUNTER_FILE"
 
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
+
 # ── Extract scannable text ───────────────────────────────────
 # Written prose (not code files) and the tool result, the first 4000 chars. The shell
 # command, search pattern and file path are left out: they are never sentences,
@@ -413,6 +418,7 @@ try:
         metadata = validate_metadata({
             "type": item["category"],
             "source": "checkpoint",
+            "source_session": _q5_sid12,
             "whole": bool(item.get("whole")),   # a sentence, not a raw excerpt (see prompt_recall.py)
             "importance_score": importance_score,
             "project": project_name,

@@ -48,6 +48,21 @@ def test_an_upgrade_keeps_the_index_right(store):
     assert len(ranks) == 35 and None not in ranks
 
 
+def test_erasing_what_is_hidden_keeps_the_index_right(store):
+    """The delete trigger of older versions took a hidden row off the index a second time."""
+    for index, trigger in (("memory_content_fts", "memories_fts_ad"), ("memory_fts", "memory_fts_delete")):
+        columns = "content" if index == "memory_content_fts" else "content, tags"
+        store.execute(f"DROP TRIGGER {trigger}")
+        store.execute(f"""CREATE TRIGGER {trigger} AFTER DELETE ON memories BEGIN
+            INSERT INTO {index}({index}, rowid, {columns}) VALUES('delete', old.id, {", ".join("old." + c for c in columns.split(", "))}); END""")
+    server._ensure_schema(store)
+    assert None not in _hide_some_and_rank(store)
+    store.execute("DELETE FROM memories WHERE deleted_at IS NOT NULL")
+    for index in ("memory_content_fts", "memory_fts", "memory_fts_stemmed"):
+        ranks = [r[0] for r in store.execute(f"SELECT rank FROM {index} WHERE {index} MATCH 'router'")]
+        assert len(ranks) == 35 and None not in ranks
+
+
 def test_the_server_repairs_a_store_with_the_double_trigger(store):
     store.execute("DROP TRIGGER memories_fts_au")
     store.execute("""CREATE TRIGGER memories_fts_au AFTER UPDATE ON memories BEGIN

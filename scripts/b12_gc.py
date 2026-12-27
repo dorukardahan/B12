@@ -95,7 +95,9 @@ def collect(db_path: str, age_days: int, dry_run: bool, vacuum: bool,
     vec_loaded = _load_sqlite_vec(conn, logger)
     try:
         rows = conn.execute(
-            "SELECT id FROM memories WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+            "SELECT id FROM memories WHERE deleted_at IS NOT NULL AND deleted_at < ? "
+            # what memory_forget made private is hidden, not thrown away
+            "AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.private') END IS NOT 1",
             (cutoff_ts,),
         ).fetchall()
         ids = [r[0] for r in rows]

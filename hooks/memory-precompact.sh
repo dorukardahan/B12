@@ -6,6 +6,8 @@
 
 set -o pipefail 2>/dev/null || true
 export PYTHONUTF8=1   # the notes hold letters that not every locale can write
+# shellcheck disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
 
 # ── Self-timeout watchdog ─────────────────────────────────────
 # Kills this script if it exceeds max runtime. Prevents orphan processes.
@@ -27,7 +29,7 @@ mkdir -p "$STAGING_DIR"
 
 # What a subagent finds is stored when it ends (memory-subagent-stop.sh). Codex has no such hook here; there the
 # findings count that the main session takes over into its replies.
-if [ -n "$(echo "$INPUT" | jq -r '.agent_id // ""')" ]; then
+if [ -n "$(echo "$INPUT" | jq -r '.agent_id // ""')" ] || b12_session_forgotten "$SESSION_ID"; then
   exit 0
 fi
 
@@ -84,7 +86,7 @@ _UID=$(id -u 2>/dev/null || echo $$)
 EMBED_SOCK="${B12_EMBED_RUNTIME_DIR:-/tmp}/b12-embed-${_UID}.sock"
 
 if [ -f "$STAGING_DIR/precompact-${SESSION_ID}.txt" ] && [ -x "$VENV_PYTHON" ]; then
-  "$VENV_PYTHON" - "$STAGING_DIR/precompact-${SESSION_ID}.txt" "$PROJECT_NAME" "$CWD" "$EMBED_SOCK" << 'PCPYEOF'
+  "$VENV_PYTHON" - "$STAGING_DIR/precompact-${SESSION_ID}.txt" "$PROJECT_NAME" "$CWD" "$EMBED_SOCK" "${SESSION_ID:0:12}" << 'PCPYEOF'
 import sys, os, json, hashlib, sqlite3, socket as _sock, base64
 
 staging_file = sys.argv[1]
@@ -218,6 +220,7 @@ try:
             "type": category,
             "importance_score": imp_val,
             "source": "precompact",
+            "source_session": sys.argv[5],
             "whole": True,
             "extraction_method": "precompact_v12"
         })

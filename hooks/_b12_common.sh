@@ -194,6 +194,19 @@ subprocess.Popen(
   return 0
 }
 
+# ── b12_session_forgotten SESSION_ID ─────────────────────────
+# memory_forget lists the sessions it was told to forget beside the store, by their id or its beginning.
+# No hook writes anything about them.
+b12_session_forgotten() {
+  local _list _id
+  _list="$(dirname "$(b12_get_db_path)")/forgotten-sessions"
+  [ -s "$_list" ] || return 1
+  while IFS= read -r _id; do
+    [ -n "$_id" ] && [ "${1#"$_id"}" != "$1" ] && return 0
+  done < "$_list"
+  return 1
+}
+
 # ── b12_should_skip_trivial TOOL_NAME TOOL_INPUT_JSON ─────────
 # S4 trivial-call whitelist. Returns 0 (skip the hook) for cheap
 # operations where surfacing memory is more cost than value. Caller

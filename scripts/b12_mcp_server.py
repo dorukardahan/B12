@@ -6,7 +6,7 @@ Replaces the 804MB mcp-memory-service with 4 tools, zero ML deps.
 All embedding/search ops delegated to embed_daemon via Unix socket.
 """
 
-import asyncio, base64, hashlib, json, os, socket, sqlite3, subprocess, threading, time
+import asyncio, base64, hashlib, json, os, re, socket, sqlite3, subprocess, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 try:
@@ -16,6 +16,7 @@ except ImportError:
     _HAS_VEC = False
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 try:
     # MCP Python SDK v2 (2026-07-28 protocol revision) renamed the high-level
@@ -149,13 +150,18 @@ def _reset_session_tracker(tracker: dict | None = None) -> None:
     target.update(_new_session_tracker())
 
 
+# 1 for a row that memory_forget made private; NULL for all others
+IS_PRIVATE = "CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.private') END"
+
+
 def _ensure_fts_sync_triggers(db, table, cols, names):
     """Install/repair the soft-delete-aware sync triggers for external-content FTS5
     `table`.
 
     `cols` is the ordered FTS column tuple (mapped content→new.content,
     tags→COALESCE(new.tags, '')); `names` maps insert/delete/update/softdel/restore to
-    trigger names. insert/delete are idempotent (`CREATE TRIGGER IF NOT EXISTS`).
+    trigger names. Deleting a row that is hidden already must not take it off the index a
+    second time: the row count of the index falls too low, and its ranks turn NULL.
 
     The UPDATE logic is SPLIT by deleted_at transition into three guarded triggers —
     active→active (re-index), active→deleted (remove), deleted→active (re-insert). The
@@ -181,12 +187,16 @@ def _ensure_fts_sync_triggers(db, table, cols, names):
             INSERT INTO {table}(rowid, {col_csv}) VALUES (new.id, {_src('new')});
         END
     """)
-    db.execute(f"""
-        CREATE TRIGGER IF NOT EXISTS {dele} AFTER DELETE ON memories BEGIN
-            INSERT INTO {table}({table}, rowid, {col_csv})
-            VALUES('delete', old.id, {_src('old')});
-        END
-    """)
+    _d = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (dele,)).fetchone()
+    if not _d or "WHEN old.deleted_at IS NULL" not in _d[0]:
+        db.execute(f"DROP TRIGGER IF EXISTS {dele}")
+        db.execute(f"""
+            CREATE TRIGGER {dele} AFTER DELETE ON memories
+            WHEN old.deleted_at IS NULL BEGIN
+                INSERT INTO {table}({table}, rowid, {col_csv})
+                VALUES('delete', old.id, {_src('old')});
+            END
+        """)
     _have = {r[0] for r in db.execute(
         "SELECT name FROM sqlite_master WHERE type='trigger'").fetchall()}
     _u = db.execute(
@@ -400,6 +410,28 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
             SELECT RAISE(ABORT, 'B12: metadata must be valid JSON');
         END
     """)
+    # Whoever stores the text of a deleted memory again brings the memory back: the server, the hooks, an import,
+    # the plugins. Not one that memory_forget made private.
+    db.execute(f"""
+        CREATE TRIGGER IF NOT EXISTS b12_private_stays_hidden
+        BEFORE UPDATE OF deleted_at ON memories
+        WHEN OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL AND {IS_PRIVATE.replace('metadata', 'OLD.metadata')}
+        BEGIN
+            SELECT RAISE(IGNORE);
+        END
+    """)
+    # Up to v11.87 memory_forget only set the tag `private`, and every search still showed the memory.
+    try:
+        db.execute("""
+            UPDATE memories SET deleted_at = COALESCE(updated_at, 0),
+                metadata = json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.private', json('true'))
+            WHERE deleted_at IS NULL AND ',' || replace(tags, ' ', '') || ',' LIKE '%,private,%' AND id IN (
+                SELECT f.value FROM memories a, json_each(a.metadata, '$.affected_ids') f
+                WHERE a.memory_type = 'system' AND a.tags LIKE 'forget-audit%'
+                  AND json_extract(a.metadata, '$.mode') IN ('privatize', 'forget_session'))
+        """)
+    except sqlite3.DatabaseError:
+        pass
     # No search for a tag finds a row that holds the JSON text of a list. What cannot be repaired
     # now (a busy store, an index that is still empty) must not cost the user the server.
     try:
@@ -667,7 +699,7 @@ def _flush_session_tracker(db: sqlite3.Connection | None, tracker: dict | None =
     Claude Code and Gemini CLI have dedicated hooks and don't need this.
     """
     tracker = tracker or _current_session_tracker()
-    if not db or tracker["tool_calls"] < 3:
+    if not db or tracker["tool_calls"] < 3 or tracker.get("forgotten"):
         _reset_session_tracker(tracker)
         return  # Too few calls — not a real session
 
@@ -1359,7 +1391,7 @@ async def memory_store(content: str, metadata: dict | None = None) -> str:
             (content_hash,),
         ).fetchone()
         if existing and existing["deleted_at"] is not None:
-            db.execute(
+            revived = db.execute(
                 """UPDATE memories SET deleted_at = NULL, strength = 1.0,
                    tags = ?, memory_type = ?, metadata = ?,
                    updated_at = ?, updated_at_iso = ?, valid_until = ?
@@ -1367,6 +1399,8 @@ async def memory_store(content: str, metadata: dict | None = None) -> str:
                 (tags, memory_type, meta_json, now_ts, now_iso,
                  valid_until, content_hash),
             )
+            if not revived.rowcount:
+                return 0, content_hash
         else:
             db.execute(
                 """INSERT OR IGNORE INTO memories
@@ -1383,6 +1417,8 @@ async def memory_store(content: str, metadata: dict | None = None) -> str:
         return (row["id"] if row else None), content_hash
 
     mem_id, content_hash = await _write(_store_op)
+    if mem_id == 0:
+        return _still_private(content_hash)
     if mem_id is None:
         return f"Stored (hash: {content_hash[:16]}) but could not retrieve ID"
 
@@ -1793,9 +1829,11 @@ async def memory_update(
         vals.append(now_iso)
 
         vals.append(content_hash)
-        db.execute(
+        updated = db.execute(
             f"UPDATE memories SET {', '.join(sets)} WHERE content_hash = ?", vals
         )
+        if not updated.rowcount:
+            return _still_private(content_hash)
         return f"Updated memory {content_hash[:16]}"
 
     return await _write(_update_op)
@@ -1969,172 +2007,127 @@ async def memory_delete(
 
 # ── Tool: memory_forget ─────────────────────────────────────────
 
+def _still_private(content_hash: str) -> str:
+    return (f"Not stored: memory_forget made this memory private, and it stays hidden. "
+            f"memory_forget('{content_hash}', mode='restore') brings it back.")
+
+
+def _change_forgotten_sessions(add: str = "", remove: str = "") -> bool:
+    """The hooks write nothing about a session that is listed here, one id or its beginning per line (b12_session_forgotten
+    in hooks/_b12_common.sh). The list lies beside the store, which all setups of a user share."""
+    path = Path(DB_PATH).with_name("forgotten-sessions")
+    before = path.read_text(encoding="utf-8").split() if path.exists() else []
+    after = [s for s in before if not (remove and (s.startswith(remove) or remove.startswith(s)))]
+    after += [add] if add and add not in after else []
+    if after != before:
+        path.write_text("".join(f"{s}\n" for s in after), encoding="utf-8")
+    return after != before
+
+
+def _drop_notes_of(session: str) -> None:
+    """The next session of the project would start with the files that the hooks wrote when this one ended."""
+    notes = Path(os.environ.get("B12_DATA_DIR") or Path.home() / ".B12") / "memory-summaries"
+    for file in [*notes.glob("*-latest.md"), *notes.glob("*-history.md")]:
+        text = file.read_text(encoding="utf-8", errors="replace")
+        if session[:12] not in text:
+            continue
+        if file.name.endswith("-latest.md"):   # the other two are of the same moment, and do not name the session
+            for part in ("latest", "handoff", "exec"):
+                file.with_name(file.name.replace("-latest.md", f"-{part}.md")).unlink(missing_ok=True)
+        else:
+            others = [part.strip() for part in text.split("<!-- SESSION_BREAK -->") if session[:12] not in part]
+            file.write_text("\n\n<!-- SESSION_BREAK -->\n\n".join(others), encoding="utf-8")
+
+
 @server.tool()
 async def memory_forget(
     target: str,
     mode: str = "privatize",
     reason: str | None = None,
 ) -> str:
-    """Forget operations — privacy + cleanup.
+    """Make memories private, bring them back, or erase one for good.
 
-    Three modes:
+      privatize (default): hide one memory. No search, hook or export shows it any more, and
+        storing the same text again does not bring it back.
+      forget_session: do the same with all memories of a session, remove its summary files, and
+        let no hook write about it from now on. Works for the running session too. What was
+        stored with memory_store does not name its session: make that private one by one.
+      restore: undo privatize or forget_session.
+      hard_delete: erase one memory and its vector. For a captured secret. No undo.
 
-      privatize (default, soft, reversible)
-        Add the tag `private` to the row. Nothing filters on that tag
-        yet, so searches still show it; memory_delete hides a row.
-        memory_update with tags removal undoes the privatize.
-
-      hard_delete (irreversible)
-        DELETE the row + embedding outright. Use only when the
-        content must be unrecoverable (accidentally captured secret,
-        credential leak). No undo.
-
-      forget_session (bulk, soft)
-        Walks every row whose metadata.session_id == target and
-        privatizes the whole batch. Useful for "this whole exchange
-        was sensitive — keep it local only".
-
-    Every operation writes a single audit row tagged `forget-audit`
-    with memory_type='system' so the trail survives both privatize
-    and hard_delete. Caller-supplied `reason` is stored verbatim in
-    the audit row's metadata.
+    Every call leaves an audit row (memory_type 'system', tag 'forget-audit').
 
     Parameters:
-      target: content_hash for privatize/hard_delete; session_id for
-              forget_session
-      mode:   "privatize" | "hard_delete" | "forget_session"
-      reason: free-text reason recorded in the audit row metadata
+      target: content_hash of a memory, or for forget_session and restore the id of a session,
+              whole or its first 12 characters or more as a summary shows it
+      mode:   "privatize" | "forget_session" | "restore" | "hard_delete"
+      reason: free text for the audit row
     """
     _require_db()
     _current_session_tracker()["tool_calls"] += 1
 
-    valid_modes = {"privatize", "hard_delete", "forget_session"}
-    if mode not in valid_modes:
-        return f"Invalid mode '{mode}'. Use one of: {sorted(valid_modes)}"
-
-    now_ts, now_iso = _now()
-    audit_payload: dict = {
-        "mode": mode,
-        "target": target[:64],  # truncate long session_ids in metadata
-        "reason": reason or "",
-        "ts_iso": now_iso,
+    # What each mode acts on. A row names its session by the whole id or by the first twelve characters.
+    session = ("CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.session_id'), "
+               "json_extract(metadata, '$.source_session')) END")
+    of_session = (f"(instr({session}, :target) = 1 OR length({session}) >= 12 AND instr(:target, {session}) = 1 "
+                  "OR instr(',' || tags || ',', ',session:' || :target || ',') > 0)")
+    chosen = {
+        "privatize": f"content_hash = :target AND {IS_PRIVATE} IS NOT 1",
+        "forget_session": f"{of_session} AND {IS_PRIVATE} IS NOT 1",
+        "restore": f"{IS_PRIVATE} AND (instr(content_hash, :target) = 1 OR {of_session})",
+        "hard_delete": "content_hash = :target",
     }
+    if mode not in chosen:
+        return f"Invalid mode '{mode}'. Use one of: {sorted(chosen)}"
+    target = target.strip()
+    if not re.fullmatch(r"[\w.:-]{12,}", target):
+        return "Nothing done: give the whole content_hash of a memory, or at least 12 characters of the id of a session."
+    now_ts, now_iso = _now()
 
     def _forget_op(db):
-        affected_ids: list[int] = []
-
-        if mode == "hard_delete":
-            row = db.execute(
-                "SELECT id FROM memories WHERE content_hash = ? AND deleted_at IS NULL",
-                (target,),
-            ).fetchone()
-            if not row:
-                return f"Memory not found: {target[:16]}"
-            mem_id = int(row["id"])
-            # Remove embedding first (FK-style cleanup; sqlite-vec
-            # tables don't enforce FKs but consistency matters).
-            try:
-                db.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (mem_id,))
-            except sqlite3.OperationalError:
-                pass  # table may not exist on older installs
-            db.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
-            affected_ids = [mem_id]
-            audit_payload["affected_ids"] = affected_ids
-            audit_payload["target_hash_short"] = target[:16]
-
-        elif mode == "privatize":
-            row = db.execute(
-                "SELECT id, tags FROM memories WHERE content_hash = ? AND deleted_at IS NULL",
-                (target,),
-            ).fetchone()
-            if not row:
-                return f"Memory not found: {target[:16]}"
-            mem_id = int(row["id"])
-            existing_tags = _normalize_tags(row["tags"] or "")
-            tag_list = [t.strip() for t in existing_tags.split(",") if t.strip()]
-            if "private" not in tag_list:
-                tag_list.append("private")
-            new_tags = ",".join(tag_list)
-            db.execute(
-                "UPDATE memories SET tags = ?, updated_at = ?, updated_at_iso = ? WHERE id = ?",
-                (new_tags, now_ts, now_iso, mem_id),
-            )
-            affected_ids = [mem_id]
-            audit_payload["affected_ids"] = affected_ids
-            audit_payload["target_hash_short"] = target[:16]
-
-        elif mode == "forget_session":
-            # session_id can live under metadata.session_id or tags
-            # ("session:<id>"). We search both surfaces.
-            rows = db.execute(
-                """
-                SELECT id, tags FROM memories
-                WHERE deleted_at IS NULL
-                  AND (
-                    (json_valid(metadata) AND json_extract(metadata, '$.session_id') = ?)
-                    OR tags LIKE ?
-                  )
-                """,
-                (target, f"%session:{target}%"),
-            ).fetchall()
-            if not rows:
-                return f"No rows match session_id {target[:16]}"
-            for r in rows:
-                mem_id = int(r["id"])
-                existing_tags = _normalize_tags(r["tags"] or "")
-                tag_list = [t.strip() for t in existing_tags.split(",") if t.strip()]
-                if "private" not in tag_list:
-                    tag_list.append("private")
-                new_tags = ",".join(tag_list)
+        found = db.execute(f"SELECT id, content_hash, tags FROM memories WHERE {chosen[mode]}", {"target": target}).fetchall()
+        listed = _change_forgotten_sessions(add=target if mode == "forget_session" else "",
+                                            remove=target if mode == "restore" else "")
+        if not found and mode != "forget_session" and not listed:
+            return f"Memory not found: {target[:16]}"
+        for row in found:
+            tags = [t for t in _normalize_tags(row["tags"] or "").split(",") if t and t != "private"]
+            if mode == "hard_delete":
+                try:
+                    db.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (row["id"],))
+                except sqlite3.OperationalError:
+                    pass  # table may not exist on older installs
+                db.execute("DELETE FROM memories WHERE id = ?", (row["id"],))
+            elif mode == "restore":
+                db.execute("UPDATE memories SET tags = ?, metadata = json_remove(metadata, '$.private') WHERE id = ?", (",".join(tags), row["id"]))
+                db.execute("UPDATE memories SET deleted_at = NULL, updated_at = ?, updated_at_iso = ? WHERE id = ?", (now_ts, now_iso, row["id"]))
+            else:
                 db.execute(
-                    "UPDATE memories SET tags = ?, updated_at = ?, updated_at_iso = ? WHERE id = ?",
-                    (new_tags, now_ts, now_iso, mem_id),
-                )
-                affected_ids.append(mem_id)
-            audit_payload["affected_ids"] = affected_ids
-            audit_payload["session_id_short"] = target[:16]
+                    "UPDATE memories SET deleted_at = ?, updated_at = ?, updated_at_iso = ?, tags = ?, metadata = "
+                    "json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.private', json('true')) WHERE id = ?",
+                    (now_ts, now_ts, now_iso, ",".join([*tags, "private"]), row["id"]))
+        if mode == "forget_session":
+            _drop_notes_of(target)
+            _current_session_tracker()["forgotten"] = True
 
-        # Audit row — system-type, tagged `forget-audit`. Survives both
-        # privatize (tagged forget-audit, not private — operator can
-        # still see the trail) and hard_delete (the target row is gone
-        # but the audit lives).
-        audit_content = (
-            f"[forget-audit] mode={mode} target={target[:16]} "
-            f"affected={len(affected_ids)} reason={(reason or '').strip()[:120]}"
-        )
-        audit_hash = hashlib.sha256(
-            f"{audit_content}|{now_iso}".encode("utf-8")
-        ).hexdigest()
-        try:
-            db.execute(
-                """
-                INSERT INTO memories (
-                    content, content_hash, tags, memory_type, metadata,
-                    created_at, created_at_iso, updated_at, updated_at_iso,
-                    strength
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    audit_content,
-                    audit_hash,
-                    "forget-audit,system",
-                    "system",
-                    json.dumps(audit_payload, ensure_ascii=False),
-                    now_ts, now_iso,
-                    now_ts, now_iso,
-                    1.0,
-                ),
-            )
-        except sqlite3.IntegrityError:
-            # extremely unlikely — same audit hash within the same
-            # iso-second. Skip the audit row rather than failing the
-            # forget op.
-            pass
-
-        return (
-            f"Forget complete: mode={mode}, affected={len(affected_ids)} row(s), "
-            f"audit recorded as memory_type=system tag=forget-audit"
-        )
+        audit = f"[forget-audit] mode={mode} target={target[:16]} affected={len(found)} reason={(reason or '').strip()[:120]}"
+        db.execute(
+            """INSERT OR IGNORE INTO memories (content, content_hash, tags, memory_type, metadata,
+                   created_at, created_at_iso, updated_at, updated_at_iso, strength)
+               VALUES (?, ?, 'forget-audit,system', 'system', ?, ?, ?, ?, ?, 1.0)""",
+            (audit, hashlib.sha256(f"{audit}|{now_iso}".encode("utf-8")).hexdigest(),
+             json.dumps({"mode": mode, "target": target[:64], "reason": reason or "", "ts_iso": now_iso,
+                         "affected_ids": [row["id"] for row in found]}, ensure_ascii=False),
+             now_ts, now_iso, now_ts, now_iso))
+        count = f"{len(found)} {'memory' if len(found) == 1 else 'memories'}"
+        undo = f"memory_forget('{target}', mode='restore') undoes this."
+        return {
+            "privatize": f"Private now: {count}. No search, hook or export shows it any more. {undo}",
+            "forget_session": f"Session forgotten: {count} private now, its summary files removed, and no hook writes about it "
+                              f"from now on. What was stored with memory_store does not name its session; make that private one by one. {undo}",
+            "restore": f"Restored: {count}." + (" The hooks write about the session again." if listed else ""),
+            "hard_delete": f"Erased for good: {count}.",
+        }[mode]
 
     return await _write(_forget_op)
 

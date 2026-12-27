@@ -330,17 +330,14 @@ if orphaned_edges > 0:
     issues.append("")
 
 # ── Check 8: Tombstone hard-delete (soft-deleted >30 days ago) ──
-old_tombstones = conn.execute("""
-    SELECT COUNT(*) FROM memories
-    WHERE deleted_at IS NOT NULL AND deleted_at < unixepoch('now') - 2592000
-""").fetchone()[0]
+# What memory_forget made private is hidden, not thrown away.
+OLD_TOMBSTONE = """deleted_at < unixepoch('now') - 2592000
+    AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.private') END IS NOT 1"""
+old_tombstones = conn.execute(f"SELECT COUNT(*) FROM memories WHERE {OLD_TOMBSTONE}").fetchone()[0]
 if old_tombstones > 0:
     issues.append(f"### Old tombstones (>30 days): {old_tombstones}")
     if fix_mode:
-        conn.execute("""
-            DELETE FROM memories
-            WHERE deleted_at IS NOT NULL AND deleted_at < unixepoch('now') - 2592000
-        """)
+        conn.execute(f"DELETE FROM memories WHERE {OLD_TOMBSTONE}")
         conn.commit()
         fix_actions.append(f"Hard-deleted {old_tombstones} tombstones (>30 days)")
         issues.append(f"  - **FIXED**: Hard-deleted {old_tombstones} tombstones")

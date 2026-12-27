@@ -52,6 +52,7 @@ def _fake_core(receipts: list[list[tuple]]) -> types.ModuleType:
             "extract_gotchas": lambda _text: ["public fixture gotcha"],
             "extract_learnings": lambda _text: ["public fixture learning"],
             "extract_preferences": lambda _text: ["prefer the public fixture"],
+            "session_forgotten": lambda _session_id: False,
             "store_items": store_items,
         }
     )

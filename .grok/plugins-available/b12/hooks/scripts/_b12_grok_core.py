@@ -61,6 +61,7 @@ try:
         extract_gotchas,
         extract_learnings,
         extract_preferences,
+        session_forgotten,
     )
     from write_time_merge import merge_or_insert  # noqa: E402
     CORE_OK = True
@@ -82,6 +83,9 @@ except Exception as e:  # pragma: no cover
 
     def extract_preferences(_text):
         return []
+
+    def session_forgotten(_session_id):
+        return False
 
 
 # PII/secret scrubber, resolved independently of CORE_OK so the FTS-only

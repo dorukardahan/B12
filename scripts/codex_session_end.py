@@ -36,6 +36,7 @@ from shared_patterns import (
     DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
     IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
     TOOL_PREF_RE, CORRECTION_RE, clip, extract_statements,
+    session_forgotten,
 )
 
 
@@ -410,6 +411,8 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
 
     if not info.session_id:
         return {"status": "skip", "reason": "no session_id"}
+    if session_forgotten(info.session_id):
+        return {"status": "skip", "reason": "forgotten"}
 
     # Round 0 fix #4 — defensive skip for external-agent-sessions imports.
     if _is_imported_from_claude(info):
@@ -574,6 +577,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
             "importance_score": mv["importance"],
             "platform": "codex",
             "extraction_method": "macro_verbs",
+            "source_session": info.session_id[:12],
             "source_role": mv["source"],
             "git_branch": info.git_branch,
             "git_repo_url": info.git_repo_url,
@@ -601,6 +605,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
                 "importance_score": importance,
                 "platform": "codex",
                 "extraction_method": "codex_v2",
+                "source_session": info.session_id[:12],
                 "whole": True,
                 "git_branch": info.git_branch,
                 "git_repo_url": info.git_repo_url,
