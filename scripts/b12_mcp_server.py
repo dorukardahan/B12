@@ -174,6 +174,12 @@ def _copies_of(db, content: str, hidden: bool) -> str:
     return f" {'The same text also stands in' if hidden else 'Still visible with the same text:'} {', '.join(same)}." if same else ""
 
 
+def _can_come_back(session: str | None) -> str:
+    """For the answer after a memory was erased: nothing is left of it that would keep the hooks from storing it again."""
+    goes_on = f" It came from session {session}. If that one goes on, or" if session else " If"
+    return f"{goes_on} the running session talked about it, the hooks store it again; forget_session prevents that."
+
+
 def _drop_edges_of(db, content_hash: str, content: str) -> None:
     """The edges of a memory that is erased. An edge of two that contradict quotes the first words of one, and after an
     update of that one it can still have the hash from before."""
@@ -1926,7 +1932,7 @@ async def memory_delete(
 
     def _delete_op(db):
         row = db.execute(
-            f"SELECT id, content FROM memories WHERE content_hash = ? {'' if hard else 'AND deleted_at IS NULL'}",
+            f"SELECT id, content, {_metadata_value('session_id')} AS session FROM memories WHERE content_hash = ? {'' if hard else 'AND deleted_at IS NULL'}",
             (content_hash,),
         ).fetchone()
         if not row:
@@ -1989,7 +1995,7 @@ async def memory_delete(
                 summary = (
                     f"Hard-deleted memory {content_hash[:16]} "
                     f"(id={mem_id}, embedding={result.get('deleted_embeddings', 0)})"
-                    f"{_copies_of(db, row['content'], hidden=True)}"
+                    f"{_copies_of(db, row['content'], hidden=True)}{_can_come_back(row['session'])}"
                     f"{'' if _wipe_what_was_deleted(db) else _STILL_IN_THE_FILE.replace('this', 'memory_forget(..., mode=hard_delete)')}"
                 )
             else:
@@ -2245,7 +2251,7 @@ async def memory_forget(
             row = found[0]
             if row["session"] and row["memory_type"] == "session_summary":
                 _drop_notes_of(_names_of_session(db, row["session"]), everything=False)
-            more = _copies_of(db, row["content"], hidden=mode == "hard_delete")
+            more = _copies_of(db, row["content"], hidden=mode == "hard_delete") + (_can_come_back(row["session"]) if mode == "hard_delete" else "")
         elif done < len(found):
             more = f" {len(found) - done} had been deleted before and stay deleted.{more}"
 
@@ -2269,8 +2275,7 @@ async def memory_forget(
                               "([Progress] Searched: ...), and what hooks stored or logged before v11.88. Search for such memories and make them "
                               f"private one by one. The daily backups of the last week and the transcript of the host stay too. {undo}",
             "restore": f"Restored: {count}.{more}",
-            "hard_delete": f"Erased: {count}.{more} If the running session talked about it, its hooks store it again; forget_session prevents that. "
-                           "The daily backups of the last week still hold it. A key that was captured has to be replaced in any case.",
+            "hard_delete": f"Erased: {count}.{more} The daily backups of the last week still hold it. A key that was captured has to be replaced in any case.",
         }[mode]
 
     answer = await _write(_forget_op)
