@@ -1028,7 +1028,9 @@ ${profile}`);
       const clipped = summary.slice(0, end > 0 ? end : 1500);
       const section = `## Last Session Summary
 ${clipped}`;
-      if (clipped && totalChars + section.length < CHAR_BUDGET) {
+      const whose = /^(?:Project: .*\| Session|- \*\*Session\*\*): (\S+)/m.exec(summary)?.[1];
+      const forgotten = db !== null && whose !== undefined && sessionForgotten(db.path, whose);
+      if (clipped && !forgotten && totalChars + section.length < CHAR_BUDGET) {
         sections.push(section);
         totalChars += section.length;
       }

@@ -1,7 +1,7 @@
 import { basename, dirname, join } from "path"
 import { existsSync, readFileSync } from "fs"
 import { homedir } from "os"
-import type { B12Database } from "../lib/db.js"
+import { sessionForgotten, type B12Database } from "../lib/db.js"
 import * as daemon from "../lib/daemon.js"
 import { logError, runPython } from "../lib/python.js"
 import { scrubSecrets } from "../lib/scrubber.js"
@@ -59,7 +59,10 @@ export async function sessionStart(
     const end = summary.length > 1500 ? summary.lastIndexOf("\n", 1500) : -1
     const clipped = summary.slice(0, end > 0 ? end : 1500)
     const section = `## Last Session Summary\n${clipped}`
-    if (clipped && totalChars + section.length < CHAR_BUDGET) {
+    // As this plugin and Claude Code write it. Another setup can share the store, and memory_forget cleans only its own notes.
+    const whose = /^(?:Project: .*\| Session|- \*\*Session\*\*): (\S+)/m.exec(summary)?.[1]
+    const forgotten = db !== null && whose !== undefined && sessionForgotten(db.path, whose)
+    if (clipped && !forgotten && totalChars + section.length < CHAR_BUDGET) {
       sections.push(section)
       totalChars += section.length
     }

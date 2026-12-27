@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs"
-import { join } from "path"
+import { dirname, join } from "path"
 import { tmpdir } from "os"
 import { sessionStart } from "../src/hooks/session-start"
 
@@ -138,4 +138,20 @@ test("sessionStart cuts the last summary at the end of a line", async () => {
 
   expect(summary.length).toBeGreaterThan(30)
   expect(new Set(summary)).toEqual(new Set(["- We decided to keep the lamp in the hall."]))
+})
+
+test("sessionStart leaves out the summary of a forgotten session", async () => {
+  // memory_forget cleans the notes of its own setup only, and another one can share the store
+  const { base, db } = makeStore()
+  mkdirSync(join(base, "memory-summaries"))
+  writeFileSync(join(dirname(db.path), "forgotten-sessions"), "ses_0123456789abcdef\n")
+  const shown = []
+  for (const line of ["Project: demo | Session: ", "- **Session**: "]) {
+    for (const session of ["ses_0123456789abcdef", "ses_0123456789abcdef2"]) {
+      writeFileSync(join(base, "memory-summaries", "demo-latest.md"), `# Summary\n${line}${session}\n- The lamp stays.\n`)
+      shown.push((await sessionStart("demo", "ses_1", db)).includes("The lamp stays."))
+    }
+  }
+
+  expect(shown).toEqual([false, true, false, true])
 })
