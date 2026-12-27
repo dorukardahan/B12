@@ -14,7 +14,7 @@ All notable changes to B12 are documented in this file.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
 - Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
 - The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost.
-- The OpenCode plugin did not load, in any version so far: no memory came up in a session and nothing of it was stored, and nothing said so. Now it works in OpenCode 1, in the terminal and with `opencode run`; OpenCode 2 has another plugin interface and does not run it. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too.
+- The OpenCode plugin did not load: no memory came up in a session, nothing of it was stored, and nothing said so. Now it works in OpenCode 1, in the terminal and with `opencode run`; OpenCode 2 has another plugin interface and does not run it. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too.
 - The OpenCode plugin needs neither Bun nor a native module on your machine, writes to `memory-logs/memory-errors.log` when it cannot open the memory store, and leaves the thinking settings of Claude models alone.
 - The health check no longer calls an OpenCode plugin fine whose `package.json` names a file that is not there.
 - Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months.
