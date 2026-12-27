@@ -36,7 +36,7 @@ from shared_patterns import (
     DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
     IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
     TOOL_PREF_RE, CORRECTION_RE, clip, extract_statements,
-    session_forgotten,
+    session_forgotten, IS_PRIVATE,
 )
 
 
@@ -263,6 +263,9 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
         ).fetchone()
         if existing:
             return existing[0]  # Already stored
+        # The hash above has a salt, so the store does not know the text of a private memory by it.
+        if conn.execute(f"SELECT 1 FROM memories WHERE {IS_PRIVATE} AND lower(content) = lower(?)", (content,)).fetchone():
+            return None
 
         cursor = conn.execute(
             """INSERT INTO memories (content, metadata, tags, content_hash, memory_type,
@@ -476,7 +479,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
     summary_lines.append(f"- **Date**: {info.timestamp or 'unknown'}")
     summary_lines.append(f"- **Directory**: {info.cwd}")
     summary_lines.append(f"- **Platform**: Codex CLI ({info.cli_version})")
-    summary_lines.append(f"- **Session**: {info.session_id[:12]}")
+    summary_lines.append(f"- **Session**: {info.session_id}")
     summary_lines.append(f"- **User messages**: {len(user_msgs)}")
     summary_lines.append(f"- **Files modified**: {len(files_modified)}")
     if cloud_tasks:
@@ -556,6 +559,8 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
         "git_repo_url": info.git_repo_url,
     })
     embedding = get_embedding(summary[:1000])
+    if session_forgotten(info.session_id):   # it may have happened while the model was loading
+        return {"status": "skip", "reason": "forgotten"}
     summary_id = store_memory(
         db_path, summary, metadata, tags, embedding,
         memory_type='session_summary', hash_salt=git_tags,
@@ -577,6 +582,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
             "importance_score": mv["importance"],
             "platform": "codex",
             "extraction_method": "macro_verbs",
+            "session_id": info.session_id,
             "source_session": info.session_id[:12],
             "source_role": mv["source"],
             "git_branch": info.git_branch,
@@ -605,6 +611,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
                 "importance_score": importance,
                 "platform": "codex",
                 "extraction_method": "codex_v2",
+                "session_id": info.session_id,
                 "source_session": info.session_id[:12],
                 "whole": True,
                 "git_branch": info.git_branch,

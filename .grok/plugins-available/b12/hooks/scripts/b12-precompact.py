@@ -71,7 +71,7 @@ def main():
 
     project = os.path.basename(cwd.rstrip("/")) or "unknown"
     base_tags = [f"proj:{project}", "source:grok", "hook:precompact"]
-    meta = {"source": "grok-precompact", "source_session": session_id[:12]}
+    meta = {"source": "grok-precompact", "session_id": session_id, "source_session": session_id[:12]}
 
     # (memory_type, content, tags, metadata) — memory_type is a canonical label.
     items = []

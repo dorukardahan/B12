@@ -103,3 +103,4 @@ def test_a_subfolder_shows_the_memories_of_its_project(hook, hooks_dir, hook_env
     r = subprocess.run(["bash", str(hooks_dir / hook)], env=hook_env, check=True, capture_output=True, text=True, timeout=60, input=json.dumps({"session_id": "sub", "source": "startup", "cwd": str(folder)}))
     text = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "- 2001-09-11 [decision] The parser is slow.\n- 2001-09-10 [decision] The backup runs at night." in text
+    assert "Session: sub" in text   # memory_forget needs the id

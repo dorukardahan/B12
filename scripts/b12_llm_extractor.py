@@ -47,6 +47,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from shared_patterns import session_forgotten  # noqa: E402
+
 
 # ── Defaults / env knobs ────────────────────────────────────────────
 
@@ -283,7 +285,8 @@ def extract_and_store(
     if not session_id:
         _log_error("empty session_id; aborting")
         return 0
-    session_short = session_id[:12]
+    if session_forgotten(session_id):
+        return 0
 
     # B12_LLM_MODEL env override (documented in README; previously a dead
     # variable). Explicit CLI/keyword `model` argument still wins.
@@ -337,9 +340,11 @@ def extract_and_store(
             sys.stdout.write(json.dumps(c, ensure_ascii=False) + "\n")
         return len(candidates)
 
+    if session_forgotten(session_id):   # it may have happened while the provider was working
+        return 0
     return _write_candidates(
         candidates,
-        session_short=session_short,
+        session_id=session_id,
         project_name=project_name,
         setup_context=setup_context,
         provider_name=prov.name,
@@ -350,7 +355,7 @@ def extract_and_store(
 def _write_candidates(
     candidates: list[dict],
     *,
-    session_short: str,
+    session_id: str,
     project_name: str,
     setup_context: str,
     provider_name: str,
@@ -398,7 +403,7 @@ def _write_candidates(
 
             h = _content_hash(content)
 
-            if _same_session_exists(conn, session_short, h):
+            if _same_session_exists(conn, session_id[:12], h):
                 continue
 
             emb = _encode_embedding(content)
@@ -420,7 +425,8 @@ def _write_candidates(
                 "setup": setup_context,
                 "scope": "project",
                 "type": mtype,
-                "source_session": session_short,
+                "session_id": session_id,
+                "source_session": session_id[:12],
                 "importance_score": final_imp,
                 "extraction_method": f"llm-{provider_name}",
                 "extraction_model": model_name,

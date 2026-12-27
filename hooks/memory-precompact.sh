@@ -86,7 +86,7 @@ _UID=$(id -u 2>/dev/null || echo $$)
 EMBED_SOCK="${B12_EMBED_RUNTIME_DIR:-/tmp}/b12-embed-${_UID}.sock"
 
 if [ -f "$STAGING_DIR/precompact-${SESSION_ID}.txt" ] && [ -x "$VENV_PYTHON" ]; then
-  "$VENV_PYTHON" - "$STAGING_DIR/precompact-${SESSION_ID}.txt" "$PROJECT_NAME" "$CWD" "$EMBED_SOCK" "${SESSION_ID:0:12}" << 'PCPYEOF'
+  "$VENV_PYTHON" - "$STAGING_DIR/precompact-${SESSION_ID}.txt" "$PROJECT_NAME" "$CWD" "$EMBED_SOCK" "$SESSION_ID" << 'PCPYEOF'
 import sys, os, json, hashlib, sqlite3, socket as _sock, base64
 
 staging_file = sys.argv[1]
@@ -220,7 +220,8 @@ try:
             "type": category,
             "importance_score": imp_val,
             "source": "precompact",
-            "source_session": sys.argv[5],
+            "session_id": sys.argv[5],
+            "source_session": sys.argv[5][:12],
             "whole": True,
             "extraction_method": "precompact_v12"
         })

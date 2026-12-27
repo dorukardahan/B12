@@ -127,11 +127,15 @@ def get_db_path() -> str:
                             "mcp-memory", "sqlite_vec.db")
 
 
+# True for a row that memory_forget made private. It is hidden like a deleted one, and only memory_forget brings it back.
+IS_PRIVATE = "(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.b12_private.by') END IS NOT NULL)"
+
+
 def session_forgotten(session_id: str) -> bool:
     """Was memory_forget told to forget this session? As b12_session_forgotten in hooks/_b12_common.sh."""
     try:
-        with open(os.path.join(os.path.dirname(get_db_path() or ""), "forgotten-sessions"), encoding="utf-8") as f:
-            return any(session_id.startswith(known) for known in f.read().split())
+        with open(os.path.join(os.path.dirname(get_db_path()), "forgotten-sessions"), encoding="utf-8", errors="replace") as f:
+            return any(len(known) >= 12 and session_id.startswith(known) for known in f.read().split())
     except OSError:
         return False
 

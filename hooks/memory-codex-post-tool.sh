@@ -52,6 +52,9 @@
 
   TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
   SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
+  # shellcheck disable=SC1091
+  . "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
+  b12_session_forgotten "$SID" && exit 0
 
   # Tool-name allowlist — defensive guard against matcher widening.
   case "$TOOL_NAME" in

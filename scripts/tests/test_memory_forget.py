@@ -9,18 +9,23 @@ import asyncio
 import gzip
 import json
 import logging
+import os
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import b12_gc  # noqa: E402
+import codex_session_end  # noqa: E402
 import export_import  # noqa: E402
-from write_time_merge import upsert_session_summary  # noqa: E402
+from write_time_merge import merge_or_insert, upsert_session_summary  # noqa: E402
 
 server = pytest.importorskip("b12_mcp_server")
 sqlite_vec = pytest.importorskip("sqlite_vec")
@@ -73,6 +78,7 @@ def test_a_private_memory_is_seen_nowhere(store):
     assert tyre in found and KEY not in found and KEY not in store.call("memory_session_context", "demo")
     assert store.live() == [tyre]
     assert digest in answer and "restore" in answer
+    assert "others" not in store.call("memory_search", query="others")   # the reason tells what it is about
     export_import.export_memories(str(store.path), str(store.path.with_name("all.b12")))
     exported = gzip.decompress(store.path.with_name("all.b12").read_bytes()).decode()
     assert tyre in exported and KEY not in exported
@@ -102,15 +108,105 @@ def test_only_restore_brings_it_back(way, store):
     store.call("memory_forget", digest[:16], mode="restore")   # as the audit row shows it
     assert store.live() == [KEY] and KEY in store.call("memory_search", query="blue pot")
     tags, metadata = store.rows("SELECT tags, metadata FROM memories WHERE content = ?", KEY)[0]
-    assert "private" not in tags and "private" not in json.loads(metadata)
+    assert "private" not in tags and "private" not in metadata
 
 
-def test_a_clean_up_keeps_what_is_private(store):
+def test_the_dashboard_shows_no_text_of_what_is_hidden(store, monkeypatch):
+    """It tells an open page which cards to take away."""
+    monkeypatch.setitem(sys.modules, "flask", MagicMock())
+    monkeypatch.delitem(sys.modules, "dashboard_server", raising=False)
+    import dashboard_server
+    store.call("memory_forget", store.add(KEY))
+    with store.opened() as db:
+        db.row_factory = sqlite3.Row
+        events = {e["event"]: e["preview"] for e in dashboard_server._collect_changed_memory_events(db, 0) if e["memory_type"] != "system"}
+    monkeypatch.delitem(sys.modules, "dashboard_server")
+    assert events == {"deleted": ""}
+
+
+@pytest.mark.parametrize("private", [True, {"by": "me"}, "yes"])
+def test_metadata_of_a_caller_is_no_mark(private, store):
+    digest = store.add(KEY, private=private)
+    assert "Private now" in store.call("memory_forget", digest) and store.live() == []
+    store.call("memory_forget", digest, mode="restore")
+    store.call("memory_delete", digest)
+    store.call("memory_update", digest, {"deleted_at": None})
+    assert store.live() == [KEY]
+
+
+def test_an_update_leaves_a_private_memory_alone(store):
+    digest = store.add(KEY)
+    store.call("memory_forget", digest)
+    assert "stays hidden" in store.call("memory_update", digest, {"deleted_at": 1, "metadata": {"b12_private": None}, "tags": ["proj:demo", "new"]})
+    assert "stays hidden" in store.call("memory_forget", digest)
+    store.call("memory_forget", digest, mode="restore")
+    assert store.rows("SELECT tags FROM memories WHERE content = ?", KEY) == [("proj:demo",)]
+
+
+@pytest.mark.parametrize("hide", ["memory_forget", "memory_delete"])
+def test_a_hidden_sentence_does_not_cost_the_others(hide, store):
+    """The end of a session stores all its sentences in one go. A hidden one among them raised an error."""
+    store.call(hide, store.add(KEY))
+    with store.opened() as db:
+        done = [merge_or_insert(db, text, None, "proj:demo", "decision", {}, b"\0\0\x80?" + b"\0" * 4092, datetime.now(timezone.utc)).action for text in (KEY, "The gate is green.")]
+    assert store.live() == ["The gate is green."] and done == ["noop_duplicate", "inserted"]
+
+
+def test_codex_knows_a_private_text_too(store):
+    """The hash of what Codex stores has a salt, so that the store does not see that it has the text."""
+    store.call("memory_forget", store.add(KEY))
+    for text in (KEY, "The gate is green."):
+        codex_session_end.store_memory(str(store.path), text, "{}", "proj:demo", None, "decision", hash_salt="git:x")
+    assert store.live() == ["The gate is green."]
+
+
+def test_other_memories_with_the_same_text_are_named(store):
+    """Hooks store a sentence again with a label before it, or in a summary."""
+    digest, other = store.add(KEY), store.add(f"[decision] {KEY}")
+    answer = store.call("memory_forget", digest)
+    assert other in answer and digest not in answer.split("Still visible")[1].split(".")[0]
+
+
+def _collect(store):
+    b12_gc.collect(str(store.path), age_days=-1, dry_run=False, vacuum=False, logger=logging.getLogger("test"))
+
+
+def _audit(store):
+    """memory-quality-audit.sh --fix, when it is all a month old"""
+    script = (Path(server.__file__).parents[1] / "hooks" / "memory-quality-audit.sh").read_text()
+    code = script.split("<< 'PYEOF'\n")[1].split("\nPYEOF")[0]
+    home = store.path.parent / "home"
+    for folder in ("Library/Application Support", ".local/share"):
+        (home / folder / "mcp-memory").mkdir(parents=True)
+        (home / folder / "mcp-memory" / "sqlite_vec.db").symlink_to(store.path)
+    with store.opened() as db:
+        db.execute("UPDATE memories SET deleted_at = deleted_at - 40 * 86400")
+    subprocess.run([sys.executable, "-", str(home / "report.md"), "true", "true"], input=code, env={**os.environ, "HOME": str(home)}, check=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("clean_up", [_collect, _audit])
+def test_a_clean_up_keeps_what_is_private(clean_up, store):
     digest, other = store.add(KEY), store.add("The old key was thrown away.")
+    with store.opened() as db:
+        for n in (1, 2):
+            db.execute("INSERT INTO memory_embeddings (rowid, content_embedding) VALUES (?, ?)", (n, b"\0\0\x80?" + b"\0" * 4092))
+        db.execute("INSERT INTO memory_graph (source_hash, target_hash, similarity, relationship_type, created_at) VALUES (?, ?, 0.9, 'related', 1)", (digest, digest))
     store.call("memory_forget", digest)
     store.call("memory_delete", other)
-    b12_gc.collect(str(store.path), age_days=-1, dry_run=False, vacuum=False, logger=logging.getLogger("test"))
+    clean_up(store)
     assert store.rows("SELECT content FROM memories WHERE memory_type != 'system'") == [(KEY,)]
+    assert store.rows("SELECT rowid FROM memory_embeddings") == [(1,)] and store.rows("SELECT COUNT(*) FROM memory_graph") == [(1,)]
+
+
+@pytest.mark.parametrize("tool, options", [("memory_forget", {"mode": "hard_delete"}), ("memory_delete", {"hard": True})])
+def test_what_is_erased_is_out_of_the_file(tool, options, store):
+    """SQLite marks the place of a deleted row as free and leaves the text there, and a text index does so too."""
+    word, digest = "zqxjkvbwpfg", store.add("The captured key is zqxjkvbwpfg.")
+    store.add("The gate is green.")
+    files = lambda: b"".join(p.read_bytes() for p in store.path.parent.glob("store.db*"))
+    assert word.encode() in files()
+    store.call(tool, digest, **options)
+    assert word.encode() not in files() and store.live() == ["The gate is green."] and "The gate" in store.call("memory_search", query="gate")
 
 
 @pytest.mark.parametrize("before", [[], ["memory_forget"], ["memory_delete"]], ids=["visible", "private", "deleted"])
@@ -132,6 +228,7 @@ def _session_rows(store):
     with store.opened() as db:
         upsert_session_summary(db, session_id=SESSION, content="Summary: the pot was painted.", tags="proj:demo", metadata={}, embedding_bytes=None, now=1.0)
     store.add("The pot was painted blue.", source_session=SESSION[:12])
+    store.add("The pot was painted twice.", session=SESSION[:12])   # as the hooks for Grok did
     store.call("memory_store", "The paint is in the shed.", {"tags": ["proj:demo", f"session:{SESSION}"]})
     store.add("The roof is new.", source_session="another-session"[:12])
     store.call("memory_delete", store.add("The pot was painted red.", source_session=SESSION[:12]))   # wrong, and deleted
@@ -145,15 +242,62 @@ def test_a_forgotten_session(name, store):
                        "shop-latest.md": f"- **Session**: another-sess\nIt went on with the work of {SESSION}.", "shop-handoff.md": "**Asked last**: the roof",
                        "demo-history.md": f"# First\n- **Session**: another-sess\n\n<!-- SESSION_BREAK -->\n\n# Second\n{line}"}.items():
         (store.notes / file).write_text(text)
+    data = store.notes.parent
+    for file, session in {"memory-staging/checkpoint/.buffer-{}.jsonl": SESSION[:12], "memory-staging/precompact-{}.txt": SESSION, "state/active-goal-{}.txt": SESSION[:12],
+                          "state/codex-goal-progress-{}.log": SESSION, "memory-staging/checkpoint/.buffer-{}2.jsonl": "another-sess"}.items():
+        (data / file).parent.mkdir(parents=True, exist_ok=True)
+        (data / file.format(session)).write_text("The pot was painted.")
+    (data / "memory-staging" / "working-memory.json").write_text(json.dumps({"session_id": SESSION, "active_files": ["pot.md"]}))
+    (data / "state" / "team-1.json").write_text(json.dumps({"caller_session_id": "another-session"}))
+    log = "".join(json.dumps({"session_id": s, "query": q}, ensure_ascii=False) + "\n" for s, q in ((SESSION, "blue\u2028pot"), ("another-session", "new roof"), (SESSION[:12], "pot")))
+    (data / "memory-logs").mkdir()
+    (data / "memory-logs" / "feedback.jsonl").write_text(log)
     everything = store.live()
     answer = store.call("memory_forget", name, mode="forget_session")
-    visible = [text for text in store.live() if "shed" not in text] if name != SESSION else store.live()   # the tag names the whole id
-    assert visible == ["The roof is new."] and "restore" in answer
+    assert store.live() == ["The roof is new."] and "restore" in answer
     assert sorted(p.name for p in store.notes.iterdir()) == ["demo-history.md", "shop-handoff.md", "shop-latest.md"]
     assert (store.notes / "demo-history.md").read_text() == "# First\n- **Session**: another-sess"
-    assert store.forgotten.read_text().split() == [name]   # the hooks read this
+    assert sorted(p.name for folder in ("memory-staging", "state") for p in (data / folder).rglob("*") if p.is_file()) == [".buffer-another-sess2.jsonl", "team-1.json"]
+    assert (data / "memory-logs" / "feedback.jsonl").read_text() == log.split("\n")[1] + "\n"
+    assert store.forgotten.read_text().split() == [SESSION]   # the hooks read this
     store.call("memory_forget", name, mode="restore")
     assert store.live() == everything and store.forgotten.read_text() == ""   # what was deleted before stays deleted
+
+
+def test_sessions_that_begin_alike(store):
+    """The ids of Codex begin with the time. Sessions that start together share the first twelve characters."""
+    one, two = "019b5f3a-1c2d-7000-aaaa-000000000001", "019b5f3a-1c2e-7000-bbbb-000000000002"
+    for name, thing in ((one, "pot"), (two, "roof")):
+        with store.opened() as db:
+            upsert_session_summary(db, session_id=name, content=f"Summary: the {thing} was painted.", tags="proj:demo", metadata={}, embedding_bytes=None, now=1.0)
+        store.add(f"The {thing} is blue.", session_id=name, source_session=name[:12])
+        (store.notes / f"{thing}-latest.md").write_text(f"- **Session**: {name}")
+    store.add("The gate is green.", source_session=one[:12])   # of an older version: one of the two
+    everything = store.live()
+    answer = store.call("memory_forget", one[:12], mode="forget_session")
+    assert one in answer and two in answer and store.live() == everything and not store.forgotten.exists()
+    for name in (one, two):
+        store.call("memory_forget", name, mode="forget_session")
+        assert store.live() == [text for text in everything if name == one and "pot" not in text or "gate" in text]
+    assert store.forgotten.read_text().split() == [one, two] and not list(store.notes.iterdir())
+    assert "Nothing done" in store.call("memory_forget", one[:12], mode="restore")
+    store.call("memory_forget", two, mode="restore")
+    assert store.live() == [text for text in everything if "pot" not in text] and store.forgotten.read_text().split() == [one]
+
+
+def test_restoring_a_session_leaves_what_was_hidden_before(store):
+    _session_rows(store)
+    painted = store.rows("SELECT content_hash FROM memories WHERE content = 'The pot was painted blue.'")[0][0]
+    deleted = store.rows("SELECT content_hash FROM memories WHERE content = 'The pot was painted red.'")[0][0]
+    for digest in (painted, deleted):
+        store.call("memory_forget", digest)
+    before = store.live()
+    store.call("memory_forget", SESSION, mode="forget_session")
+    store.call("memory_forget", SESSION, mode="restore")
+    assert store.live() == before
+    for digest in (painted, deleted):
+        store.call("memory_forget", digest, mode="restore")
+    assert sorted(store.live()) == sorted([*before, "The pot was painted blue."])   # the other one was deleted
 
 
 def test_a_session_can_be_forgotten_before_anything_is_stored(store):
@@ -188,27 +332,61 @@ def test_no_session_is_named_by_accident(name, store):
     assert store.live() == before and not store.forgotten.exists()
 
 
+def test_the_history_in_its_old_form(store):
+    (store.notes / "demo-history.md").write_text(f"# One\n- **Session**: another-sess\n\n---\n\n# Two\n- **Session**: {SESSION[:12]}\n\n---\n\n# Three\n- **Session**: a-third-one-")
+    store.call("memory_forget", SESSION, mode="forget_session")
+    history = (store.notes / "demo-history.md").read_text()
+    assert "# One" in history and "# Three" in history and "# Two" not in history
+
+
 def test_a_private_summary_is_not_written_again(store):
-    """The hooks write the summary of a session anew each time it ends."""
+    """The hooks write the summary of a session anew each time it ends, and into files from which the next one starts."""
     _session_rows(store)
+    (store.notes / "demo-latest.md").write_text(f"- **Session**: {SESSION}\nThe pot was painted.")
     digest = store.rows("SELECT content_hash FROM memories WHERE memory_type = 'session_summary'")[0][0]
     store.call("memory_forget", digest)
+    assert not list(store.notes.iterdir())
+    answer = store.call("memory_store", "Summary: the pot is dry.", {"type": "session_summary", "session_id": SESSION})
+    assert "stays hidden" in answer
     with store.opened() as db:
         upsert_session_summary(db, session_id=SESSION, content="Summary: the pot was painted. It is dry.", tags="proj:demo", metadata={}, embedding_bytes=None, now=2.0)
     assert not [text for text in store.live() if text.startswith("Summary")]
 
 
-def test_what_the_former_version_marked_is_hidden(store):
+@pytest.mark.parametrize("mode, target", [("privatize", "hash"), ("forget_session", SESSION)])
+def test_what_the_former_version_marked_is_hidden(mode, target, store):
     """It set the tag and wrote an audit row. A tag `private` that somebody chose is no request to hide the memory."""
     marked, chosen = store.add(KEY), store.add("The door of the shed is private.")
+    target = marked if target == "hash" else target
     with store.opened() as db:
-        db.execute("UPDATE memories SET tags = 'proj:demo,private' WHERE content_hash IN (?, ?)", (marked, chosen))
+        db.execute("UPDATE memories SET tags = 'proj:demo, private, key' WHERE content_hash IN (?, ?)", (marked, chosen))
         done = [db.execute("SELECT id FROM memories WHERE content_hash = ?", (marked,)).fetchone()[0]]
-        db.execute("INSERT INTO memories (content, content_hash, tags, memory_type, metadata) VALUES ('[forget-audit] mode=privatize', 'audit', 'forget-audit,system', 'system', ?)",
-                   (json.dumps({"mode": "privatize", "affected_ids": done}),))
+        db.execute("INSERT INTO memories (content, content_hash, tags, memory_type, metadata) VALUES (?, 'audit', 'forget-audit,system', 'system', ?)",
+                   (f"[forget-audit] mode={mode}", json.dumps({"mode": mode, "target": target, "affected_ids": done, "session_id_short" if mode == "forget_session" else "target_hash_short": target[:16]})))
         server._ensure_schema(db)
     assert store.live() == ["The door of the shed is private."]
-    store.call("memory_forget", marked, mode="restore")
+    store.call("memory_forget", target, mode="restore")
+    assert store.rows("SELECT tags FROM memories WHERE content = ?", KEY) == [("proj:demo,key",)]
+    store.call("memory_update", marked, {"tags": ["private"]})
     with store.opened() as db:
         server._ensure_schema(db)   # the next start
+    assert KEY in store.live()
+
+
+def test_a_count_of_what_was_imported_leaves_out_what_stays_hidden(store):
+    store.call("memory_forget", store.add(KEY))
+    archive = store.path.with_name("old.b12")
+    archive.write_text("\n".join(json.dumps(r) for r in ({"_type": "manifest", "count": 1, "schema": 1}, {"_type": "memory", "content": KEY, "tags": "proj:demo", "memory_type": "decision"})))
+    assert [export_import.import_memories(str(store.path), str(archive), mode).memories_imported for mode in ("merge", "replace")] == [0, 0]
+
+
+def test_a_nightly_run_with_an_old_copy_keeps_the_mark(store):
+    consolidation_engine = pytest.importorskip("consolidation_engine")
+    digest, other = store.add(KEY), store.add("The spare key lies under the red pot.")
+    records = [consolidation_engine.MemoryRecord(id=n, content_hash=h, content="", tags="", memory_type="decision", metadata_str="{}", strength=1.0, embedding=None)
+               for n, h in enumerate((digest, other), 1)]
+    store.call("memory_forget", digest)   # after the run has read them
+    with store.opened() as db:
+        consolidation_engine._flag_contradiction(db, *records)
+    store.call("memory_forget", digest, mode="restore")
     assert KEY in store.live()

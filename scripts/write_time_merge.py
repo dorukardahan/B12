@@ -53,6 +53,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from shared_patterns import IS_PRIVATE
+
 
 # Keep hook logs clean and prevent noisy tokenizer warnings.
 warnings.filterwarnings("ignore")
@@ -555,9 +557,8 @@ def upsert_session_summary(
         conn.execute("BEGIN IMMEDIATE")
     try:
         private = conn.execute(
-            """SELECT id FROM memories WHERE memory_type = 'session_summary' AND deleted_at IS NOT NULL
-                 AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.private')
-                     AND json_extract(metadata, '$.session_id') IN (?, ?) END""", (sid, sid[:12])).fetchone()
+            f"""SELECT id FROM memories WHERE memory_type = 'session_summary' AND deleted_at IS NOT NULL AND {IS_PRIVATE}
+                 AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.session_id') END IN (?, ?)""", (sid, sid[:12])).fetchone()
         if private:   # by memory_forget; its later versions tell the same
             if owns_txn:
                 conn.commit()
@@ -887,11 +888,13 @@ def merge_or_insert(
     cols = _get_table_columns(conn, "memories")
     has_valid_until = "valid_until" in cols
     dup_sql = (
-        "SELECT id, valid_until FROM memories WHERE content_hash = ? AND deleted_at IS NULL LIMIT 1"
+        "SELECT id, valid_until, deleted_at FROM memories WHERE content_hash = ? LIMIT 1"
         if has_valid_until
-        else "SELECT id, NULL AS valid_until FROM memories WHERE content_hash = ? AND deleted_at IS NULL LIMIT 1"
+        else "SELECT id, NULL AS valid_until, deleted_at FROM memories WHERE content_hash = ? LIMIT 1"
     )
     dup = conn.execute(dup_sql, (content_hash,)).fetchone()
+    if dup and dup[2] is not None:   # deleted or private: what a hook picks up does not bring it back
+        return MergeResult(action="noop_duplicate", memory_id=int(dup[0]), reason="hidden")
     if dup:
         expired = False
         if has_valid_until and dup[1]:

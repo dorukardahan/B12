@@ -46,7 +46,7 @@ LOAD_REASON=$(echo "$INPUT" | jq -r '.load_reason // ""')
 PARENT_PATH=$(echo "$INPUT" | jq -r '.parent_file_path // .trigger_file_path // ""')
 
 # Skip when essential fields are empty (defensive).
-if [ -z "$FILE_PATH" ]; then
+if [ -z "$FILE_PATH" ] || b12_session_forgotten "$SESSION_ID"; then
   echo '{}'
   exit 0
 fi

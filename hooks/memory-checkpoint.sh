@@ -148,7 +148,7 @@ find "$CHECKPOINT_DIR" \( \
     -o \( -name '*.lock' -mtime +7 \) \
   \) -delete 2>/dev/null || true
 
-python3 - "$SCAN_TEXT" "$BUFFER_FILE" "$B12_SCRIPTS" "$PROJECT_NAME" "$NOW" "$LAST_FLUSH" "$_Q5_TELEMETRY_LOG" "$_Q5_SESSION_ID12" "$TOOL_NAME" << 'PYEOF'
+python3 - "$SCAN_TEXT" "$BUFFER_FILE" "$B12_SCRIPTS" "$PROJECT_NAME" "$NOW" "$LAST_FLUSH" "$_Q5_TELEMETRY_LOG" "$_Q5_SESSION_ID12" "$TOOL_NAME" "$SESSION_ID" << 'PYEOF'
 import sys
 import os
 import json
@@ -418,6 +418,7 @@ try:
         metadata = validate_metadata({
             "type": item["category"],
             "source": "checkpoint",
+            "session_id": sys.argv[10],
             "source_session": _q5_sid12,
             "whole": bool(item.get("whole")),   # a sentence, not a raw excerpt (see prompt_recall.py)
             "importance_score": importance_score,

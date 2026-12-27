@@ -17,6 +17,9 @@
 
 set -o pipefail 2>/dev/null || true
 
+# shellcheck disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
+
 # ── Self-timeout watchdog ─────────────────────────────────────
 ( sleep 5 && kill -TERM $$ 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 _WATCHDOG=$!
@@ -25,6 +28,10 @@ trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 INPUT=$(cat)
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // ""')
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""')
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
 CWD=$(echo "$INPUT" | jq -r '.cwd // ""')
 
 # Central data directory — override with B12_DATA_DIR env var for custom setups

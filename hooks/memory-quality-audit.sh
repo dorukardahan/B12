@@ -188,19 +188,21 @@ lines.append("## Quality Issues")
 issues = []
 
 # ── Check 1: Stale embeddings (for deleted/nonexistent memories) ──
-stale_embeddings = conn.execute("""
+# What memory_forget made private is hidden, not thrown away: its vector and its edges stay too.
+PRIVATE = "(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.b12_private.by') END IS NOT NULL)"
+stale_embeddings = conn.execute(f"""
     SELECT COUNT(*) FROM memory_embeddings
-    WHERE rowid NOT IN (SELECT id FROM memories WHERE deleted_at IS NULL)
+    WHERE rowid NOT IN (SELECT id FROM memories WHERE deleted_at IS NULL OR {PRIVATE})
 """).fetchone()[0]
 if stale_embeddings > 0:
     issues.append(f"### Stale embeddings (orphaned): {stale_embeddings}")
     if fix_mode:
-        conn.execute("""
+        conn.execute(f"""
             DELETE FROM memory_embeddings
             WHERE rowid IN (
                 SELECT m.id FROM memories m
                 WHERE m.deleted_at IS NOT NULL
-                  AND m.deleted_at < unixepoch('now') - 604800
+                  AND m.deleted_at < unixepoch('now') - 604800 AND NOT {PRIVATE}
             )
             OR rowid NOT IN (SELECT id FROM memories)
         """)
@@ -311,28 +313,20 @@ if importance_dist:
     issues.append("")
 
 # ── Check 7: Orphaned graph edges ──
-orphaned_edges = conn.execute("""
-    SELECT COUNT(*) FROM memory_graph
-    WHERE source_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL)
-       OR target_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL)
-""").fetchone()[0]
+ORPHANED = f"""source_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL OR {PRIVATE})
+    OR target_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL OR {PRIVATE})"""
+orphaned_edges = conn.execute(f"SELECT COUNT(*) FROM memory_graph WHERE {ORPHANED}").fetchone()[0]
 if orphaned_edges > 0:
     issues.append(f"### Orphaned graph edges: {orphaned_edges}")
     if fix_mode:
-        conn.execute("""
-            DELETE FROM memory_graph
-            WHERE source_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL)
-               OR target_hash NOT IN (SELECT content_hash FROM memories WHERE deleted_at IS NULL)
-        """)
+        conn.execute(f"DELETE FROM memory_graph WHERE {ORPHANED}")
         conn.commit()
         fix_actions.append(f"Deleted {orphaned_edges} orphaned graph edges")
         issues.append(f"  - **FIXED**: Deleted {orphaned_edges} orphaned graph edges")
     issues.append("")
 
 # ── Check 8: Tombstone hard-delete (soft-deleted >30 days ago) ──
-# What memory_forget made private is hidden, not thrown away.
-OLD_TOMBSTONE = """deleted_at < unixepoch('now') - 2592000
-    AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.private') END IS NOT 1"""
+OLD_TOMBSTONE = f"deleted_at < unixepoch('now') - 2592000 AND NOT {PRIVATE}"
 old_tombstones = conn.execute(f"SELECT COUNT(*) FROM memories WHERE {OLD_TOMBSTONE}").fetchone()[0]
 if old_tombstones > 0:
     issues.append(f"### Old tombstones (>30 days): {old_tombstones}")

@@ -445,7 +445,7 @@ def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> 
     keep.tags = ",".join(tags)
 
     conn.execute(
-        "UPDATE memories SET metadata = ?, tags = ?, updated_at = ?, updated_at_iso = ? WHERE id = ?",
+        "UPDATE memories SET metadata = ?, tags = ?, updated_at = ?, updated_at_iso = ? WHERE id = ? AND deleted_at IS NULL",
         (meta_json, keep.tags, now_ts, now.isoformat(), keep.id),
     )
 
@@ -453,7 +453,7 @@ def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> 
     removed_meta = remove.metadata
     removed_meta["duplicate_of"] = keep.id
     conn.execute(
-        "UPDATE memories SET deleted_at = ?, metadata = ? WHERE id = ?",
+        "UPDATE memories SET deleted_at = ?, metadata = ? WHERE id = ? AND deleted_at IS NULL",
         (now_ts, json.dumps(removed_meta, ensure_ascii=False), remove.id),
     )
 
@@ -528,7 +528,7 @@ def _apply_merge(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> int:
         """UPDATE memories
            SET content = ?, content_hash = ?, tags = ?, metadata = ?,
                strength = ?, updated_at = ?, updated_at_iso = ?
-           WHERE id = ?""",
+           WHERE id = ? AND deleted_at IS NULL""",
         (merged_content, new_hash, merged_tags, merged_meta_json,
          new_strength, now_ts, now.isoformat(), base.id),
     )
@@ -564,7 +564,7 @@ def _apply_merge(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> int:
     # Soft-delete others and rewrite their graph edges
     for m in others:
         conn.execute(
-            "UPDATE memories SET deleted_at = ? WHERE id = ?",
+            "UPDATE memories SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
             (now_ts, m.id),
         )
         _rewrite_graph_edges(conn, m.content_hash, new_hash)
@@ -587,7 +587,7 @@ def _flag_contradiction(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryReco
             flags.append('needs-review')
             meta['flags'] = flags
             conn.execute(
-                "UPDATE memories SET metadata = ? WHERE id = ?",
+                "UPDATE memories SET metadata = ? WHERE id = ? AND deleted_at IS NULL",
                 (json.dumps(meta, ensure_ascii=False), mem.id),
             )
 

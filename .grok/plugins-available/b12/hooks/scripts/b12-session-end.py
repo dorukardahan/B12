@@ -81,7 +81,7 @@ def main():
 
     project = os.path.basename(cwd.rstrip("/")) or "unknown"
     base_tags = [f"proj:{project}", "source:grok", "hook:session-end"]
-    meta = {"source": "grok-session-end", "source_session": session_id[:12]}
+    meta = {"source": "grok-session-end", "session_id": session_id, "source_session": session_id[:12]}
 
     items = []
     for msg in assistant_messages[-15:]:

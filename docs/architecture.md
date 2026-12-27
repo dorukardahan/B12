@@ -338,10 +338,13 @@ Hooks that interpolate user input into SQLite queries apply character-level sani
 
 ### Private memories (`memory_forget`)
 
-- `privatize` hides a memory as `memory_delete` does (`deleted_at`, which every reader respects) and marks it `private` in its metadata. The trigger `b12_private_stays_hidden` ignores each update that would bring such a row back. So no writer has to know about it: storing the same text again, an import, a hook, a plugin. The clean-ups leave it in the store. Only the mode `restore` takes the mark off
-- `forget_session` does this with all rows that name the session: `metadata.session_id`, or `metadata.source_session` with its first twelve characters, which every hook writes. It removes the summary files of the session and lists it in `forgotten-sessions` beside the store. Each hook that writes looks there first (`b12_session_forgotten` in `_b12_common.sh`, `session_forgotten()` in `shared_patterns.py`), because a session is mostly forgotten while it runs, and its hooks would write it all down again at the end
-- What an agent stored with `memory_store` does not name its session. The answer of the tool says so
-- `hard_delete` erases a row, hidden or not, with its vector and its place in the text indexes
+- `privatize` hides a memory as `memory_delete` does (`deleted_at`, which every reader respects) and marks it in its metadata: `b12_private` says what hid it (`memory`, or `session:<id>`) and whether it was deleted before. The trigger `b12_private_stays_hidden` ignores each update that would bring such a row back. So no writer has to know about it: storing the same text again, an import, a hook, a plugin. The clean-ups leave it in the store, with its vector and its graph edges. The answer names visible memories that hold the same text, because hooks store a sentence again with a label before it
+- `forget_session` does this with the rows of a session. Every hook writes the whole id (`metadata.session_id`). Rows of versions before v11.88 hold its first twelve characters (`source_session` or `session`), and those from checkpoints, compactions and Codex hold nothing. The twelve characters count only if the store knows no other session that begins with them: ids of Codex begin with the time, so sessions that start together share them
+- It also removes what the hooks noted outside the store (the summary files, the checkpoint buffer, goals, working memory, the lines of the session in `memory-logs/`) and lists the session in `forgotten-sessions` beside the store. Each hook that writes looks there first (`b12_session_forgotten` in `_b12_common.sh`, `session_forgotten()` in `shared_patterns.py`), and what works in the background looks again before it stores. A session is mostly forgotten while it runs, and its hooks would write it all down again
+- The start text of Claude Code and Codex names the session, so that an agent can forget the one it is in
+- Not reached, and the answer says so: what an agent stored with `memory_store`, which does not name its session, the daily backups of the last week, and the transcript of the host
+- `restore` brings back what one call hid. A memory that was made private before its session was forgotten stays private, one that was deleted before stays deleted, and notes outside the store do not come back
+- `hard_delete`, like `memory_delete` with `hard`, erases a row and its vector, writes the text indexes anew and empties the journal. After that the text is out of the database file
 
 ## Proactive surfacing engine
 

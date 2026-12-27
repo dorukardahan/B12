@@ -417,7 +417,7 @@ lines.append(f"# Session Summary: {project_name}")
 lines.append(f"- **Date**: {now}")
 lines.append(f"- **Directory**: {cwd}")
 lines.append(f"- **Setup**: {setup_context}")
-lines.append(f"- **Session**: {session_id[:12]}")
+lines.append(f"- **Session**: {session_id}")
 lines.append(f"- **User messages**: {len(user_messages)}")
 lines.append(f"- **Tools used**: {', '.join(sorted(tools_used)[:15]) if tools_used else 'none'}")
 lines.append(f"- **Memory ops**: {memory_stores} stores, {memory_searches} searches")
@@ -697,7 +697,7 @@ with open(summary_file, 'r') as f:
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 try:
-    from shared_patterns import is_usable_session_id
+    from shared_patterns import is_usable_session_id, session_forgotten
 except ImportError:
     # Identity validation is mandatory for canonical SessionEnd summaries.
     # Keep the on-disk summary, but fail closed before embedding or DB writes.
@@ -805,6 +805,8 @@ try:
     import numpy as np
 
     embedding_bytes = encode_texts([content])[0]
+    if session_forgotten(session_id):   # it may have happened while the model was loading
+        raise SystemExit
 
     now = datetime.now(timezone.utc)
     tags = f"proj:{project_name},user:{setup_context},session-summary,{now.strftime('%Y-%m')}"
@@ -970,6 +972,8 @@ try:
             pass
 
         micro_emb_bytes = encode_texts(micro_texts)
+        if session_forgotten(session_id):
+            raise SystemExit
         for i, text in enumerate(micro_texts):
             mem_type, imp, _section_hdr = micro_meta[i]
             m_hash = hashlib.sha256(text.strip().lower().encode('utf-8')).hexdigest()
@@ -977,7 +981,7 @@ try:
             m_metadata = json.dumps({
                 "project": project_name, "setup": setup_context,
                 "scope": "project", "type": mem_type,
-                "source_session": session_id[:12],
+                "session_id": session_id, "source_session": session_id[:12],
                 "importance_score": imp,
                 "extraction_method": "regex_v2", "whole": True,
                 "extraction_patterns": [_section_hdr.lstrip('# ')]

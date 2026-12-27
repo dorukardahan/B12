@@ -105,6 +105,9 @@ ${GOAL_BODY}
   if [ -z "$BODY" ]; then
     exit 0
   fi
+  [ "$SID" != unknown ] && BODY="${BODY}
+Session: ${SID}
+"
 
   # Tier the emission through the spillover helper. If the helper isn't
   # loaded (deployment regression — see install.sh copy_hooks fix from

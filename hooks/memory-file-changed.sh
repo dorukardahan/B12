@@ -50,6 +50,10 @@ trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 INPUT=$(cat)
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""')
 SESSION_ID12="${SESSION_ID:0:12}"
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
 FILE_PATH=$(echo "$INPUT" | jq -r '.file_path // ""')
 # FileChanged payload field naming varies across Claude Code versions:
 # code.claude.com/docs/en/hooks documents `change_type` with values

@@ -19,7 +19,10 @@ from socketserver import StreamRequestHandler, UnixStreamServer
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import b12_llm_extractor  # noqa: E402
+import b12_llm_providers  # noqa: E402
 import codex_session_end  # noqa: E402
+import shared_patterns  # noqa: E402
 
 server = pytest.importorskip("b12_mcp_server")
 sqlite_vec = pytest.importorskip("sqlite_vec")
@@ -44,13 +47,17 @@ def home(hook_env):
 
 @pytest.fixture
 def daemon(hook_env, tmp_path_factory):
-    """Stands in for the embed daemon, without which the compaction hook stores nothing."""
+    """Stands in for the embed daemon, without which the compaction hook stores nothing. Yields a list of functions, to be
+    called while it works."""
     class Handler(StreamRequestHandler):
         def handle(self):
             vector = base64.b64encode(b"\0\0\x80?" + b"\0" * 4092).decode()
-            texts = json.loads(self.rfile.readline())["texts"]
+            texts = json.loads(self.rfile.readline()).get("texts", [])
+            meanwhile(texts)
             self.wfile.write(json.dumps({"ok": True, "embeddings": [vector] * len(texts)}).encode() + b"\n")
 
+    todo = []
+    meanwhile = lambda texts: [todo.pop()() for _ in todo[:] if texts]
     folder = Path(os.environ["B12_EMBED_RUNTIME_DIR"])   # short enough for a socket
     socket = folder / f"b12-embed-{os.getuid()}.sock"
     with UnixStreamServer(str(socket), Handler) as srv:
@@ -59,9 +66,11 @@ def daemon(hook_env, tmp_path_factory):
         python.parent.mkdir(parents=True)
         python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
         python.chmod(0o755)
-        yield
+        socket.with_suffix(".pid").write_text(str(os.getpid()))
+        yield todo
         srv.shutdown()
     socket.unlink()
+    socket.with_suffix(".pid").unlink()
 
 
 def _transcript(folder, thing):
@@ -70,6 +79,11 @@ def _transcript(folder, thing):
             {"type": "assistant", "message": {"content": [{"type": "text", "text": f"{_decision(thing)} {FILLER}"}]}}]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     return str(path)
+
+
+def _file(folder, thing):
+    (folder / f"{thing}.md").write_text(f"Always paint the {thing} in blue.\n")
+    return str(folder / f"{thing}.md")
 
 
 def _decision(thing):
@@ -82,6 +96,16 @@ HOOKS = {
     "memory-checkpoint.sh": lambda folder, thing: {"tool_name": "Write", "tool_input": {"file_path": "notes.md", "content": _decision(thing)}},
     "memory-precompact.sh": lambda folder, thing: {"transcript_path": _transcript(folder, thing)},
     "memory-session-end.sh": lambda folder, thing: {"transcript_path": _transcript(folder, thing), "reason": "clear"},
+    "memory-retrieval.sh": lambda folder, thing: {"prompt": f"Which paint did we choose for the {thing} last winter?"},
+    "memory-feedback.sh": lambda folder, thing: {"tool_name": "mcp__B12__memory_search", "tool_input": {"query": f"paint for the {thing}"}},
+    "memory-prompt-expansion.sh": lambda folder, thing: {"command_name": "goal", "command_args": f"paint the {thing} before May"},
+    "memory-working-context.sh": lambda folder, thing: {"tool_name": "Grep", "tool_input": {"pattern": f"the {thing}"}},
+    "memory-file-changed.sh": lambda folder, thing: {"file_path": _file(folder, thing), "change_type": "modified"},
+    "memory-instructions-loaded.sh": lambda folder, thing: {"file_path": f"/w/the {thing}/CLAUDE.md", "load_reason": "session_start"},
+    "memory-team-create.sh": lambda folder, thing: {"tool_name": "TeamCreate", "tool_input": {"team_id": f"team-{thing}", "members": [{"name": "painter", "task": f"paint the {thing}"}]}},
+    "memory-codex-prompt-submit.sh": lambda folder, thing: {"prompt": f"/goal paint the {thing} before May"},
+    "memory-codex-stop.sh": lambda folder, thing: {"last_assistant_message": f"I painted half of the {thing}."},
+    "memory-codex-post-tool.sh": lambda folder, thing: {"tool_name": "shell", "tool_input": {"command": f"paint the {thing}"}},
 }
 
 
@@ -92,20 +116,60 @@ def _run(hooks_dir, env, hook, session, **payload):
 
 
 def _written(home):
-    """Everything below the home folder: notes, buffers and the store."""
-    return b"".join(p.read_bytes() for p in home.rglob("*") if p.is_file() and p.suffix != ".jsonl" or ".buffer-" in p.name)
+    """Everything below the home folder: the store, notes, buffers, logs. Not what the host itself writes."""
+    return b"".join(p.read_bytes() for p in home.rglob("*") if p.is_file() and not p.name.startswith(("rollout-", "chat_history")))
+
+
+def _wait_for(words, home):
+    """Some hooks work in the background."""
+    for _ in range(200):
+        if words in _written(home):
+            break
+        time.sleep(0.05)
+    assert words in _written(home)
 
 
 @pytest.mark.parametrize("hook", HOOKS)
 def test_nothing_is_written_about_a_forgotten_session(hook, home, daemon, hooks_dir, hook_env, tmp_path_factory):
-    folder = tmp_path_factory.mktemp("transcripts")
+    folder, state = tmp_path_factory.mktemp("transcripts"), Path(hook_env["B12_DATA_DIR"]) / "state"
+    state.mkdir(exist_ok=True)
+    for session in (FORGOTTEN, KEPT):   # the Stop hook of Codex notes the progress of a goal
+        (state / f"active-codex-goal-{session}.txt").write_text("Paint it.")
     _run(hooks_dir, hook_env, hook, FORGOTTEN, **HOOKS[hook](folder, "shed"))
     _run(hooks_dir, hook_env, hook, KEPT, **HOOKS[hook](folder, "fence"))
-    for _ in range(200):   # some of them work in the background
-        if b"the fence" in _written(home):
+    _wait_for(b"the fence", home)
+    _run(hooks_dir, hook_env, hook, FORGOTTEN, **HOOKS[hook](folder, "shed"))   # some files hold only the last session
+    time.sleep(0.2)
+    assert b"the shed" not in _written(home) and b"the fence" in _written(home)
+
+
+def _forget(home):
+    next(home.rglob("sqlite_vec.db")).with_name("forgotten-sessions").write_text(FORGOTTEN)
+
+
+def test_a_session_forgotten_while_the_model_loads(home, daemon, hooks_dir, hook_env, tmp_path_factory):
+    """The end of a session is stored in the background, after its text went through the model."""
+    folder = tmp_path_factory.mktemp("transcripts")
+    next(home.rglob("forgotten-sessions")).unlink()
+    daemon.append(lambda: _forget(home))
+    _run(hooks_dir, hook_env, "memory-session-end.sh", FORGOTTEN, **HOOKS["memory-session-end.sh"](folder, "shed"))
+    _run(hooks_dir, hook_env, "memory-session-end.sh", KEPT, **HOOKS["memory-session-end.sh"](folder, "fence"))
+    for _ in range(200):
+        if _sessions(home):
             break
         time.sleep(0.05)
-    assert b"the fence" in _written(home) and b"the shed" not in _written(home)
+    time.sleep(0.3)
+    assert not daemon and _sessions(home) == {KEPT} and not _sessions(home, "the shed")
+
+
+@pytest.mark.parametrize("line, listed", [(FORGOTTEN, True), (f"{FORGOTTEN}\r", True), (f"  {FORGOTTEN[:12]} ", True), ("session", False), ("", False), ("*", False)])
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_hooks_and_scripts_read_the_list_alike(line, listed, end, home, hooks_dir, hook_env, monkeypatch):
+    path = next(home.rglob("forgotten-sessions"))
+    path.write_bytes(b"\xff\n" + line.encode() + end.encode())
+    r = subprocess.run(["bash", "-c", f'. "{hooks_dir}/_b12_common.sh"; b12_session_forgotten "$1"', "-", FORGOTTEN], env=hook_env, stderr=subprocess.PIPE, text=True)
+    monkeypatch.setenv("HOME", hook_env["HOME"])
+    assert ((r.returncode == 0), shared_patterns.session_forgotten(FORGOTTEN), r.stderr) == (listed, listed, "")
 
 
 def _rollout(folder, session, thing):
@@ -125,9 +189,31 @@ def codex(home, hook_env, monkeypatch):
     return lambda session, thing: codex_session_end.process_rollout(_rollout(home, session, thing), force=True)
 
 
-def test_nothing_is_written_about_a_forgotten_codex_session(codex, home):
+def test_nothing_is_written_about_a_forgotten_codex_session(codex, home, monkeypatch):
     assert codex(FORGOTTEN, "shed")["status"] == "skip" and codex(KEPT, "fence")["status"] == "ok"
     assert b"the fence" in _written(home) and b"the shed" not in _written(home)
+    next(home.rglob("forgotten-sessions")).unlink()
+    monkeypatch.setattr(codex_session_end, "get_embedding", lambda text: _forget(home))   # while the model loads
+    assert codex(FORGOTTEN, "shed")["status"] == "skip" and not _sessions(home, "the shed")
+
+
+@pytest.mark.parametrize("when", ["never", "before", "while the provider works"])
+def test_the_extractor_stops_too(when, home, hook_env, monkeypatch):
+    """It is started when the session has ended, and a provider takes its time."""
+    asked = []
+    def extract(*_, **__):
+        asked.append(1)
+        if when != "never":
+            _forget(home)
+        return [{"type": "decision", "content": _decision("shed"), "importance": 0.7}]
+    monkeypatch.setenv("HOME", hook_env["HOME"])
+    monkeypatch.setattr(shared_patterns, "DB_PATH", str(next(home.rglob("sqlite_vec.db"))))
+    monkeypatch.setattr(b12_llm_extractor, "_encode_embedding", lambda text: b"\0\0\x80?" + b"\0" * 4092)
+    monkeypatch.setattr(b12_llm_providers, "get_provider", lambda name: type("Provider", (), {"name": "stub", "default_model": "m", "extract": staticmethod(extract)}))
+    if when != "before":
+        next(home.rglob("forgotten-sessions")).unlink()
+    b12_llm_extractor.extract_and_store(_transcript(home, "shed"), FORGOTTEN, "demo", "personal", "session_end", provider="stub")
+    assert len(asked) == (when != "before") and _sessions(home, "the shed") == ({FORGOTTEN} if when == "never" else set())
 
 
 @pytest.mark.parametrize("hook", ["b12-session-end.py", "b12-precompact.py"])
@@ -138,19 +224,26 @@ def test_nothing_is_written_about_a_forgotten_grok_session(hook, home, hook_env)
         chat.parent.mkdir(parents=True)
         chat.write_text(json.dumps({"type": "assistant", "content": _decision(thing)}) + "\n")
         subprocess.run([sys.executable, str(scripts / hook)], env=hook_env, check=True, capture_output=True, timeout=60, input=json.dumps({"session_id": session, "cwd": "/w/demo"}).encode())
-    assert _sessions(home) == {KEPT[:12]} and b"the shed" not in _written(home)
+    assert _sessions(home) == {KEPT} and b"the shed" not in _written(home)
 
 
-def _sessions(home):
+def _sessions(home, words="the fence"):
     path = next(home.rglob("sqlite_vec.db"))
     with sqlite3.connect(path) as db:
         rows = [(content, json.loads(metadata)) for content, metadata in db.execute("SELECT content, metadata FROM memories")]
-    return {(m.get("session_id") or m.get("source_session") or "")[:12] for content, m in rows if "the fence" in content}
+    return {m.get("session_id") for content, m in rows if words in content}
 
 
 def test_every_row_names_its_session(codex, home, daemon, hooks_dir, hook_env, tmp_path_factory):
+    """By its whole id: sessions of Codex that start together have the same first twelve characters."""
     folder = tmp_path_factory.mktemp("transcripts")
     _run(hooks_dir, hook_env, "memory-precompact.sh", KEPT, **HOOKS["memory-precompact.sh"](folder, "fence"))
-    assert _sessions(home) == {KEPT[:12]}
+    assert _sessions(home) == {KEPT}
     codex("codex-session-1", "fence")
-    assert _sessions(home) == {KEPT[:12], "codex-sessio"}
+    assert _sessions(home) == {KEPT, "codex-session-1"}
+    _run(hooks_dir, hook_env, "memory-session-end.sh", KEPT + "-2", **HOOKS["memory-session-end.sh"](folder, "roof"))
+    for _ in range(200):
+        if _sessions(home, "] " + _decision("roof")):   # the summary comes first
+            break
+        time.sleep(0.05)
+    assert _sessions(home, "the roof") == {KEPT + "-2"}

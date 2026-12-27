@@ -313,7 +313,7 @@ def test_llm_write_candidates_returns_zero_when_commit_fails(monkeypatch):
 
     written = b12_llm_extractor._write_candidates(
         [{"type": "fact", "content": "keep this", "importance": 0.8, "reason": "useful"}],
-        session_short="sess",
+        session_id="sess",
         project_name="demo",
         setup_context="codex",
         provider_name="stub",
