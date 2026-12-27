@@ -376,28 +376,24 @@ def score_extraction(text, category):
 
     return score
 
-# Deduplicate extracted patterns
-def dedup(items, max_count=5):
-    seen = set()
-    result = []
-    for item in items:
-        short = item[:80]
-        if short not in seen and len(result) < max_count:
-            result.append(item)
-            seen.add(short)
-    return result
+def latest(items, category, max_count=5):
+    """What says enough, each once, the last ones in the order of the session: a later decision replaces an earlier one."""
+    result = {}
+    for item in reversed(items):
+        if len(result) < max_count and score_extraction(item, category) >= 1:
+            result.setdefault(item[:80], item)
+    return list(result.values())[::-1]
 
-# Apply dedup first, then scoring filter
-decisions = [d for d in dedup(decisions) if score_extraction(d, 'decision') >= 1]
-errors_fixes = [e for e in dedup(errors_fixes) if score_extraction(e, 'error') >= 1]
-learnings = [l for l in dedup(learnings) if score_extraction(l, 'learning') >= 1]
-preferences = [p for p in dedup(preferences) if score_extraction(p, 'preference') >= 1]
-tool_prefs = [t for t in dedup(tool_prefs) if score_extraction(t, 'tool_pref') >= 1]
-arch_decisions = [a for a in dedup(arch_decisions) if score_extraction(a, 'arch') >= 1]
-workflows = [w for w in dedup(workflows) if score_extraction(w, 'workflow') >= 1]
-file_conventions = [fc for fc in dedup(file_conventions) if score_extraction(fc, 'file_conv') >= 1]
-infra_items = [i for i in dedup(infra_items) if score_extraction(i, 'infra') >= 1]
-content_items = [ci for ci in dedup(content_items) if score_extraction(ci, 'content') >= 1]
+decisions = latest(decisions, 'decision')
+errors_fixes = latest(errors_fixes, 'error')
+learnings = latest(learnings, 'learning')
+preferences = latest(preferences, 'preference')
+tool_prefs = latest(tool_prefs, 'tool_pref')
+arch_decisions = latest(arch_decisions, 'arch')
+workflows = latest(workflows, 'workflow')
+file_conventions = latest(file_conventions, 'file_conv')
+infra_items = latest(infra_items, 'infra')
+content_items = latest(content_items, 'content')
 
 # ═══════════════════════════════════════════════════════════════
 # BUILD FULL SUMMARY
