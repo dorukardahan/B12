@@ -3117,10 +3117,9 @@ verify_continue() {
 # extension and start with a shebang line. Each shim delegates to the
 # matching B12 hook and translates `additionalContext` ↔ Cline's
 # `contextModification` (camelCase JSON wire key, NOT proto's snake_case).
-# Ships: TaskStart, UserPromptSubmit, PreCompact (passive placeholder
-# until Cline finalizes PreCompact wire shape upstream).
-# Deferred to a focused follow-up: TaskComplete (needs Cline transcript
-# adapter for ~/Library/.../tasks/<id>/api_conversation_history.json).
+# Ships: TaskStart, UserPromptSubmit. Versions up to v11.87 also had a
+# PreCompact hook, which left a copy of the whole conversation in
+# memory-staging each time. Nothing read or deleted the copies.
 # ─────────────────────────────────────────────
 inject_cline_hooks() {
   local TEMPLATE_DIR="$SCRIPT_DIR/config/cline-hooks"
@@ -3131,9 +3130,12 @@ inject_cline_hooks() {
   fi
   mkdir -p "$CLINE_HOOK_DIR"
   local n=0
+  if grep -q "B12 ↔ Cline PreCompact" "$CLINE_HOOK_DIR/PreCompact" 2>/dev/null && ! b12_is_link "$CLINE_HOOK_DIR/PreCompact"; then
+    rm -f "$CLINE_HOOK_DIR/PreCompact"
+  fi
+  rm -f "${B12_DATA_DIR:-$HOME/.B12}"/memory-staging/cline-precompact-*.json
   for shim in "$TEMPLATE_DIR"/TaskStart \
-              "$TEMPLATE_DIR"/UserPromptSubmit \
-              "$TEMPLATE_DIR"/PreCompact; do
+              "$TEMPLATE_DIR"/UserPromptSubmit; do
     [ -f "$shim" ] || continue
     b12_is_link "$CLINE_HOOK_DIR/$(basename "$shim")" && continue
     cp "$shim" "$CLINE_HOOK_DIR/"
