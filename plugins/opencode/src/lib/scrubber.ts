@@ -58,17 +58,17 @@ const PATTERNS: SecretPattern[] = [
   },
   {
     label: "db_uri",
-    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:[^@\s/]+@[^\s'"]+/g,
+    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:(?![0-9]{1,5}[,;&])[^@\s/'"<>|?#]+@[^\s'"]+/g,
   },
   {
     // A password with any characters. See the Python module for what stays. `ı` and `İ`: see below.
     label: "generic",
-    re: /(password|passwd|passphrase|parola|[şs][iıİ]fre)[a-zçğıİöşü]{0,3}[`*'"]*\s*[=:][\s`*'"]*(?![^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'"]))([^\s`'"]{6,})/gi,
+    re: /(password|passwd|passphrase|parola|[şs][iıİ]fre)[a-zçğıİöşü]{0,3}[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?!https?:\/\/|[^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}[0-9]|[^\s`'"*][^\s`'"]{0,200}[!@#$%^&*+~?][^\s`'"])([^\s`'"]{6,})/gi,
   },
   {
     // DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY.
     label: "generic",
-    re: /((?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9ıİ_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-zıİ_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-zıİ])([A-Za-z0-9ıİ_\-+=/.]{12,})['"]?/gi,
+    re: /((?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url|endpo[iıİ]nt|name|env|ref|type|model|vers[iıİ]on|at|exp[iıİ]res|exp[iıİ]ry)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9ıİ_\-]{1,30})?[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?=[A-Za-zıİ_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-zıİ])([A-Za-z0-9ıİ_\-+=/.]{12,})['"]?/gi,
   },
   {
     // Leading boundary: Python's `\b` is Unicode-aware, but JS `\b` is ASCII-only

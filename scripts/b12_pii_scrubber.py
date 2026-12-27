@@ -59,26 +59,28 @@ _PATTERNS = [
         r"[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"
     )),
     # Addresses carrying inline credentials (scheme://user:pass@host, or redis://:pass@host).
-    # Requires the `:pass@` segment so credential-free URIs are left alone.
+    # Requires the `:pass@` segment so credential-free URIs are left alone, also when an e-mail address follows
+    # the port of one ("http://localhost:3000","me@x.org").
     ("db_uri", re.compile(
         r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?)://"
-        r"[^:\s/@]*:[^@\s/]+@[^\s'\"]+"
+        r"[^:\s/@]*:(?![0-9]{1,5}[,;&])[^@\s/'\"<>|?#]+@[^\s'\"]+"
     )),
     # The next three share a label: the keyword stays, the value goes.
-    # A password can be short and hold any character. It has a digit, or a symbol that is not at its end;
-    # a plain word ("password: required") and code ("password=${NAME}") stay.
-    # The look ahead is bounded, so that a long text without blanks costs no time.
+    # A password can be short and hold any character. It has a digit, or a symbol between other characters. A plain
+    # word ("password: required!"), code ("password=${NAME}", "=$NAME", ": !secret name") and an address stay.
+    # Everything is bounded, so that a long row of the same character costs no time.
     ("generic", re.compile(
-        r"(?i)(password|passwd|passphrase|parola|[şs]ifre)[a-zçğıöşü]{0,3}[`*'\"]*\s*[=:][\s`*'\"]*"
-        r"(?![^\s`'\"]{0,200}[(){}<>\[\]])(?=[^\s`'\"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'\"]))"
+        r"(?i)(password|passwd|passphrase|parola|[şs]ifre)[a-zçğıöşü]{0,3}[`*'\"]{0,9}\s{0,40}[=:][\s`*'\"]{0,40}"
+        r"(?!https?://|[^\s`'\"]{0,200}[(){}<>\[\]])"
+        r"(?=[^\s`'\"]{0,200}[0-9]|[^\s`'\"*][^\s`'\"]{0,200}[!@#$%^&*+~?][^\s`'\"])"
         r"([^\s`'\"]{6,})"
     )),
     # DB_PASSWORD, XAI_API_KEY, client_secret, SECRET_KEY: keywords inside of a longer name. The value has letters
-    # and digits, unlike a word or a count. A name that says where the key lies (api_key_path) stays with its value.
+    # and digits, unlike a word or a count. A name that says something about the key (api_key_path) keeps its value.
     ("generic", re.compile(
         r"(?i)((?:api|access|private|secret)[_\- ]?key|password|passwd|secret|token)"
-        r"(?![A-Za-z0-9_\-]{0,30}[_\-](?:path|file|dir|folder|url)[`*'\"]*\s*[=:])(?:[_\-][A-Za-z0-9_\-]{1,30})?"
-        r"[`*'\"]*\s*[=:][\s`*'\"]*(?=[A-Za-z_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z])"
+        r"(?![A-Za-z0-9_\-]{0,30}[_\-](?:path|file|dir|folder|url|endpoint|name|env|ref|type|model|version|at|expires|expiry)[`*'\"]*\s*[=:])(?:[_\-][A-Za-z0-9_\-]{1,30})?"
+        r"[`*'\"]{0,9}\s{0,40}[=:][\s`*'\"]{0,40}(?=[A-Za-z_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z])"
         r"([A-Za-z0-9_\-+=/.]{12,})['\"]?"
     )),
     # Generic `api_key=...`, `password=...`, `secret=...` — fallback catch.

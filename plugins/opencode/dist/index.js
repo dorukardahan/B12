@@ -57,15 +57,15 @@ var PATTERNS = [
   },
   {
     label: "db_uri",
-    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:[^@\s/]+@[^\s'"]+/g
+    re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|https?):\/\/[^:\s/@]*:(?![0-9]{1,5}[,;&])[^@\s/'"<>|?#]+@[^\s'"]+/g
   },
   {
     label: "generic",
-    re: /(password|passwd|passphrase|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}[`*'"]*\s*[=:][\s`*'"]*(?![^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'"]))([^\s`'"]{6,})/gi
+    re: /(password|passwd|passphrase|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?!https?:\/\/|[^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}[0-9]|[^\s`'"*][^\s`'"]{0,200}[!@#$%^&*+~?][^\s`'"])([^\s`'"]{6,})/gi
   },
   {
     label: "generic",
-    re: /((?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9\u0131\u0130_\-]{0,30}[_\-](?:path|f[i\u0131\u0130]le|d[i\u0131\u0130]r|folder|url)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9\u0131\u0130_\-]{1,30})?[`*'"]*\s*[=:][\s`*'"]*(?=[A-Za-z\u0131\u0130_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z\u0131\u0130])([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
+    re: /((?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9\u0131\u0130_\-]{0,30}[_\-](?:path|f[i\u0131\u0130]le|d[i\u0131\u0130]r|folder|url|endpo[i\u0131\u0130]nt|name|env|ref|type|model|vers[i\u0131\u0130]on|at|exp[i\u0131\u0130]res|exp[i\u0131\u0130]ry)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9\u0131\u0130_\-]{1,30})?[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?=[A-Za-z\u0131\u0130_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z\u0131\u0130])([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
   },
   {
     label: "generic",

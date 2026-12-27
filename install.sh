@@ -3528,7 +3528,7 @@ deploy_grok_plugin() {
 
   b12_is_link "$PLUGIN_DEST" && return 0
   rm -rf "$PLUGIN_DEST"
-  if ! { mkdir -p "$PLUGIN_DEST" && cp -R "$PLUGIN_SRC/." "$PLUGIN_DEST/"; }; then
+  if ! { mkdir -p "$PLUGIN_DEST/hooks" && cp "$PLUGIN_SRC/README.md" "$PLUGIN_DEST/" && cp "$PLUGIN_SRC/hooks/hooks.json" "$PLUGIN_DEST/hooks/"; }; then
     warn "The B12 Grok plugin could not be written to $PLUGIN_DEST"
     return 1
   fi
