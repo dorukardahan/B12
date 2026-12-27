@@ -38,8 +38,9 @@ that Claude Code and Antigravity use too. It writes
 
 This happens in the background and takes a few seconds. Grok quits without waiting for it. After `/new` Grok ends all
 sessions of the terminal together; each one gets its own summary, and the note tells of the one you spoke in last.
-Turns that you took back with `/rewind` are left out. The session of a subagent writes nothing of its own. After
-"forget this session" nothing is written about it.
+Turns that you took back with `/rewind` are left out; what a compaction or an earlier end had stored of them stays in
+the memory. The session of a subagent writes nothing of its own. After "forget this session" nothing is written about
+it.
 
 ## What Grok does not allow
 
