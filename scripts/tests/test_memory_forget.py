@@ -252,14 +252,16 @@ def test_a_forgotten_session(name, store):
     (data / "state" / "team-1.json").write_text(json.dumps({"caller_session_id": "another-session"}))
     log = "".join(json.dumps({"session_id": s, "query": q}, ensure_ascii=False) + "\n" for s, q in ((SESSION, "blue\u2028pot"), ("another-session", "new roof"), (SESSION[:12], "pot")))
     (data / "memory-logs").mkdir()
-    (data / "memory-logs" / "feedback.jsonl").write_text(log)
+    logs = [data / "memory-logs" / "feedback.jsonl", data / "memory-staging" / "feedback.jsonl"]   # the second one is of OpenCode
+    for path in logs:
+        path.write_text(log)
     everything = store.live()
     answer = store.call("memory_forget", name, mode="forget_session")
     assert store.live() == ["The roof is new."] and "restore" in answer
     assert sorted(p.name for p in store.notes.iterdir()) == ["demo-history.md", "shop-handoff.md", "shop-latest.md"]
     assert (store.notes / "demo-history.md").read_text() == "# First\n- **Session**: another-sess"
-    assert sorted(p.name for folder in ("memory-staging", "state") for p in (data / folder).rglob("*")) == [".buffer-another-sess2.jsonl", "checkpoint", "demo", "team-1.json"]
-    assert (data / "memory-logs" / "feedback.jsonl").read_text() == log.split("\n")[1] + "\n"
+    assert sorted(p.name for folder in ("memory-staging", "state") for p in (data / folder).rglob("*")) == [".buffer-another-sess2.jsonl", "checkpoint", "demo", "feedback.jsonl", "team-1.json"]
+    assert [path.read_text() for path in logs] == [log.split("\n")[1] + "\n"] * 2
     assert store.forgotten.read_text().split() == [SESSION]   # the hooks read this
     store.call("memory_forget", name, mode="restore")
     assert store.live() == everything and store.forgotten.read_text() == ""   # what was deleted before stays deleted

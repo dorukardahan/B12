@@ -2059,7 +2059,7 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
                 shutil.rmtree(path, ignore_errors=True)
             else:
                 path.unlink(missing_ok=True)
-    for log in [*(data / "memory-logs").glob("*.jsonl"), data / "memory-logs" / "codex-post-tool.log"]:
+    for log in [*(data / "memory-logs").glob("*.jsonl"), data / "memory-logs" / "codex-post-tool.log", data / "memory-staging" / "feedback.jsonl"]:
         lines = text(log).split("\n")
         others = [line for line in lines if not names_it(line)]
         if len(others) < len(lines):
