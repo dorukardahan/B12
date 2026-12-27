@@ -16,6 +16,11 @@ All notable changes to B12 are documented in this file.
 - The OpenCode plugin did not load, in any version so far: no memory came up in a session and nothing of it was stored, and nothing said so. Now it works, in the terminal and with `opencode run`. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too.
 - The OpenCode plugin needs neither Bun nor a native module on your machine, writes to `memory-logs/memory-errors.log` when it cannot open the memory store, and leaves the thinking settings of Claude models alone.
 - The health check no longer calls an OpenCode plugin fine whose `package.json` names a file that is not there.
+- Small files that the hooks keep for each session are deleted a month after their last use. They used to stay for ever, 10,000 of them after seven months.
+- Codex: the log of file changes names the files again. It said `files=` for every patch.
+
+### Removed
+- The Cline hook for a compaction. It left a copy of the whole conversation in `memory-staging` each time, which nothing read or deleted, and the current Cline does not call it. `install.sh --cline` removes the hook and the copies.
 
 ## [v11.87.0] — 2026-12-27
 
