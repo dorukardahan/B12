@@ -16,6 +16,8 @@ import sys
 import time
 from datetime import datetime
 
+from shared_patterns import IS_PRIVATE
+
 
 def get_db_path() -> str:
     if sys.platform == "darwin":
@@ -95,7 +97,7 @@ def collect(db_path: str, age_days: int, dry_run: bool, vacuum: bool,
     vec_loaded = _load_sqlite_vec(conn, logger)
     try:
         rows = conn.execute(
-            "SELECT id FROM memories WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+            f"SELECT id FROM memories WHERE deleted_at IS NOT NULL AND deleted_at < ? AND NOT {IS_PRIVATE}",
             (cutoff_ts,),
         ).fetchall()
         ids = [r[0] for r in rows]
@@ -232,6 +234,8 @@ def collect_one(db_path: str, memory_id: int,
         saved_triggers = _swap_fts_delete_triggers(conn)
         try:
             if vec_loaded:
+                # sqlite-vec only marks the place of a deleted vector as free.
+                conn.execute("UPDATE memory_embeddings SET content_embedding = zeroblob(length(content_embedding)) WHERE rowid = ?", (memory_id,))
                 cur = conn.execute(
                     "DELETE FROM memory_embeddings WHERE rowid = ?", (memory_id,)
                 )

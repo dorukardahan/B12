@@ -31,6 +31,7 @@ COMMAND_NAME=$(echo "$INPUT" | jq -r '.command_name // ""')
 COMMAND_ARGS=$(echo "$INPUT" | jq -r '.command_args // ""')
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""')
 SESSION_ID12="${SESSION_ID:0:12}"
+b12_session_forgotten "$SESSION_ID" && exit 0
 
 # Always log the navigation event (helps analyse which commands drive
 # recall patterns). `/clear` is a special case below — it also clears
@@ -130,6 +131,7 @@ try:
 except OSError:
     pass
 PYEOF
+b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
         } >/dev/null 2>&1 &
         disown
       fi
@@ -178,6 +180,7 @@ try:
 except OSError:
     pass
 PYEOF
+b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE" "$ACTIVE_GOAL_FILE"   # it may have waited for the lock, or for the model
       } >/dev/null 2>&1 &
       disown
     fi

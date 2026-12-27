@@ -28,7 +28,10 @@ Asked "What did we decide in the previous session about authentication?", search
 | Keep something that is settled | `memory_store` with `content` and `metadata` |
 | Change tags, type, metadata or strength | `memory_update` with `content_hash` |
 | Remove one memory | `memory_delete`, soft and reversible by default |
-| Remove a captured secret for good | `memory_forget` with mode `hard_delete`; its other modes only add the tag `private`, and searches still show the memory |
+| Hide a memory for good, also when its text turns up again | `memory_forget` with the `content_hash` |
+| Forget a whole session, also the running one | `memory_forget` with mode `forget_session` and the id of the session (`Session: …` in the start text); then each memory you stored in it by its hash |
+| Take that back | `memory_forget` with mode `restore` |
+| Remove a captured secret for good | `memory_forget` with mode `hard_delete` |
 | Merge duplicates, check health, back up | `memory_consolidate`, `memory_quality`, `memory_dashboard`, `memory_export` / `memory_import`, when the user asks |
 
 To correct a text, find the old memory, soft-delete it, then store the corrected version. Delete for good only when the user explicitly requires it or a captured secret must go.

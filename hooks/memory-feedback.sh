@@ -17,6 +17,9 @@
 
 set -o pipefail 2>/dev/null || true
 
+# shellcheck disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
+
 # ── Self-timeout watchdog ─────────────────────────────────────
 ( sleep 5 && kill -TERM $$ 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 _WATCHDOG=$!
@@ -25,6 +28,10 @@ trap "kill $_WATCHDOG 2>/dev/null; wait $_WATCHDOG 2>/dev/null" EXIT
 INPUT=$(cat)
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // ""')
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""')
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
 CWD=$(echo "$INPUT" | jq -r '.cwd // ""')
 
 # Central data directory — override with B12_DATA_DIR env var for custom setups
@@ -122,6 +129,8 @@ elif [ "$TOOL_NAME" = "mcp__B12__memory_update" ]; then
   jq -nc --argjson ts "$TIMESTAMP" --arg action "update" --arg project "$PROJECT_NAME" --arg session "$SESSION_ID" \
     '{ts: $ts, action: $action, project: $project, session: $session}' >> "$FEEDBACK_FILE"
 fi
+b12_take_back "$SESSION_ID" "$FEEDBACK_FILE"
+b12_session_forgotten "$SESSION_ID" && rm -f "$FEEDBACK_DIR/.search-seq-${SESSION_ID}"
 
 # Keep feedback file reasonable (max 5000 lines). Codex PR #24 P2:
 # concurrent rotations can race; tail-then-mv stomps each other's writes.

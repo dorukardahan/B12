@@ -127,6 +127,28 @@ def get_db_path() -> str:
                             "mcp-memory", "sqlite_vec.db")
 
 
+# True for a row that memory_forget made private. It is hidden like a deleted one, and only memory_forget brings it back.
+IS_PRIVATE = "(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.b12_private.by') END IS NOT NULL)"
+
+# True for a row of a session that memory_forget was told to forget; memory_forget fills the table. A row names its session by
+# the id in its metadata, by a tag, or in older versions by the first twelve characters of the id. That is `short`, which is
+# empty if another session begins like it. An `id` of twelve characters stands for whatever begins with them.
+IS_FORGOTTEN = """EXISTS (
+    SELECT 1 FROM b12_forgotten_sessions AS f, (SELECT CASE WHEN json_valid(metadata) THEN CAST(COALESCE(json_extract(metadata, '$.session_id'),
+        json_extract(metadata, '$.source_session'), json_extract(metadata, '$.session')) AS TEXT) END AS s)
+    WHERE s IN (f.id, f.short) OR length(f.id) = 12 AND substr(s, 1, 12) = f.id
+       OR instr(',' || replace(tags, ' ', '') || ',', ',session:' || f.id || CASE length(f.id) WHEN 12 THEN '' ELSE ',' END) > 0)"""
+
+
+def session_forgotten(session_id: str) -> bool:
+    """Was memory_forget told to forget this session? As b12_session_forgotten in hooks/_b12_common.sh."""
+    try:
+        with open(os.path.join(os.path.dirname(get_db_path()), "forgotten-sessions"), encoding="utf-8", errors="replace") as f:
+            return not {session_id, session_id[:12]}.isdisjoint(f.read().split())
+    except OSError:
+        return False
+
+
 DB_PATH = get_db_path()
 
 

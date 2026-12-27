@@ -25,6 +25,10 @@ case "$TOOL_NAME" in
   TeamCreate) ;;
   *) echo '{}'; exit 0 ;;
 esac
+if b12_session_forgotten "$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)"; then
+  echo '{}'
+  exit 0
+fi
 
 B12_BASE="${B12_DATA_DIR:-$HOME/.B12}"
 STATE_DIR="$B12_BASE/state"

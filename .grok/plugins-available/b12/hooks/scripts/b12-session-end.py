@@ -19,6 +19,7 @@ from _b12_grok_core import (  # noqa: E402
     extract_gotchas,
     extract_learnings,
     extract_preferences,
+    session_forgotten,
     store_items,
 )
 
@@ -38,7 +39,7 @@ def main():
     if not isinstance(cwd, str) or not cwd:
         cwd = os.getcwd()
     print(f"[b12-session-end] SessionEnd | session={session_id[:12]}", file=sys.stderr)
-    if not session_id:
+    if not session_id or session_forgotten(session_id):
         sys.exit(0)
     if not CORE_OK:
         print(f"[b12-session-end] shared core unavailable: {IMPORT_ERROR}", file=sys.stderr)
@@ -80,7 +81,7 @@ def main():
 
     project = os.path.basename(cwd.rstrip("/")) or "unknown"
     base_tags = [f"proj:{project}", "source:grok", "hook:session-end"]
-    meta = {"source": "grok-session-end", "session": session_id[:12]}
+    meta = {"source": "grok-session-end", "session_id": session_id, "source_session": session_id[:12]}
 
     items = []
     for msg in assistant_messages[-15:]:

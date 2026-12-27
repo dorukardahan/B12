@@ -36,6 +36,7 @@ from shared_patterns import (
     DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
     IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
     TOOL_PREF_RE, CORRECTION_RE, clip, extract_statements,
+    session_forgotten, IS_PRIVATE,
 )
 
 
@@ -262,6 +263,9 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
         ).fetchone()
         if existing:
             return existing[0]  # Already stored
+        # The hash above has a salt, so the store does not know the text of a private memory by it.
+        if conn.execute(f"SELECT 1 FROM memories WHERE {IS_PRIVATE} AND lower(content) = lower(?)", (content,)).fetchone():
+            return None
 
         cursor = conn.execute(
             """INSERT INTO memories (content, metadata, tags, content_hash, memory_type,
@@ -410,6 +414,8 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
 
     if not info.session_id:
         return {"status": "skip", "reason": "no session_id"}
+    if session_forgotten(info.session_id):
+        return {"status": "skip", "reason": "forgotten"}
 
     # Round 0 fix #4 — defensive skip for external-agent-sessions imports.
     if _is_imported_from_claude(info):
@@ -473,7 +479,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
     summary_lines.append(f"- **Date**: {info.timestamp or 'unknown'}")
     summary_lines.append(f"- **Directory**: {info.cwd}")
     summary_lines.append(f"- **Platform**: Codex CLI ({info.cli_version})")
-    summary_lines.append(f"- **Session**: {info.session_id[:12]}")
+    summary_lines.append(f"- **Session**: {info.session_id}")
     summary_lines.append(f"- **User messages**: {len(user_msgs)}")
     summary_lines.append(f"- **Files modified**: {len(files_modified)}")
     if cloud_tasks:
@@ -574,6 +580,8 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
             "importance_score": mv["importance"],
             "platform": "codex",
             "extraction_method": "macro_verbs",
+            "session_id": info.session_id,
+            "source_session": info.session_id[:12],
             "source_role": mv["source"],
             "git_branch": info.git_branch,
             "git_repo_url": info.git_repo_url,
@@ -601,6 +609,8 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
                 "importance_score": importance,
                 "platform": "codex",
                 "extraction_method": "codex_v2",
+                "session_id": info.session_id,
+                "source_session": info.session_id[:12],
                 "whole": True,
                 "git_branch": info.git_branch,
                 "git_repo_url": info.git_repo_url,
@@ -614,6 +624,8 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
                 micro_count += 1
 
     # Write summary file (same location as Claude Code summaries)
+    if session_forgotten(info.session_id):   # while the model was working; the store refuses such rows itself
+        return {"status": "skip", "reason": "forgotten"}
     summary_dir = os.path.join(get_data_dir(), 'memory-summaries')
     os.makedirs(summary_dir, exist_ok=True)
     summary_file = os.path.join(summary_dir, f"{project_name}-codex-latest.md")

@@ -23,6 +23,13 @@ INPUT=$(cat)
 IFS=$'\x1f' read -r TOOL_NAME SESSION_ID FILE_PATH PATTERN \
   < <(printf '%s' "$INPUT" 2>/dev/null | jq -r '[.tool_name // "", .session_id // "", (.tool_input.file_path // ""), (.tool_input.pattern // "")] | join("\u001f")' 2>/dev/null)
 
+# shellcheck disable=SC1091
+. "${B12_HOOK_DIR:-$HOME/.B12/hooks}/_b12_common.sh"
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
+
 B12_BASE="${B12_DATA_DIR:-$HOME/.B12}"
 STAGING_DIR="$B12_BASE/memory-staging"
 WM_FILE="$STAGING_DIR/working-memory.json"
@@ -136,6 +143,7 @@ with open(tmp, 'w') as f:
     json.dump(wm, f)
 os.rename(tmp, wm_file)
 PYEOF
+b12_session_forgotten "$SESSION_ID" && grep -qF "\"$SESSION_ID\"" "$WM_FILE" && rm -f "$WM_FILE"   # it may have waited for the lock
 } >/dev/null 2>&1 &
 disown
 

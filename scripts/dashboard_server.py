@@ -261,7 +261,7 @@ def _collect_changed_memory_events(
         events.append({
             "content_hash": row["content_hash"],
             "memory_type": row["memory_type"],
-            "preview": (row["preview"] or "").replace("\n", " "),
+            "preview": "" if row["deleted_at"] else (row["preview"] or "").replace("\n", " "),
             "event": event_type,
             "timestamp": timestamp,
         })

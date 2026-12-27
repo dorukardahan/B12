@@ -425,10 +425,18 @@ def _analyze_cluster(
 
 # ── Apply actions to DB ──────────────────────────────────────────
 
+def _all_visible(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> bool:
+    """A run reads all memories at its start. Since then one may have been deleted or made private."""
+    ids = [m.id for m in memories]
+    return conn.execute(f"SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL AND id IN ({','.join('?' * len(ids))})", ids).fetchone()[0] == len(ids)
+
+
 def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> int:
     """Deduplicate: keep the older memory (its id and timestamps are the
     original record), soft-delete the newer one with a pointer to the kept row.
     Returns the kept memory's ID."""
+    if not _all_visible(conn, [a, b]):
+        return min(a.id, b.id)
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
 
@@ -445,7 +453,7 @@ def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> 
     keep.tags = ",".join(tags)
 
     conn.execute(
-        "UPDATE memories SET metadata = ?, tags = ?, updated_at = ?, updated_at_iso = ? WHERE id = ?",
+        "UPDATE memories SET metadata = ?, tags = ?, updated_at = ?, updated_at_iso = ? WHERE id = ? AND deleted_at IS NULL",
         (meta_json, keep.tags, now_ts, now.isoformat(), keep.id),
     )
 
@@ -453,7 +461,7 @@ def _apply_dedup(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryRecord) -> 
     removed_meta = remove.metadata
     removed_meta["duplicate_of"] = keep.id
     conn.execute(
-        "UPDATE memories SET deleted_at = ?, metadata = ? WHERE id = ?",
+        "UPDATE memories SET deleted_at = ?, metadata = ? WHERE id = ? AND deleted_at IS NULL",
         (now_ts, json.dumps(removed_meta, ensure_ascii=False), remove.id),
     )
 
@@ -469,6 +477,8 @@ def _apply_merge(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> int:
     Strategy: use the strongest memory as the base, append unique content
     from others, preserve all tags and metadata.
     """
+    if not _all_visible(conn, memories):
+        return memories[0].id
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
 
@@ -528,7 +538,7 @@ def _apply_merge(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> int:
         """UPDATE memories
            SET content = ?, content_hash = ?, tags = ?, metadata = ?,
                strength = ?, updated_at = ?, updated_at_iso = ?
-           WHERE id = ?""",
+           WHERE id = ? AND deleted_at IS NULL""",
         (merged_content, new_hash, merged_tags, merged_meta_json,
          new_strength, now_ts, now.isoformat(), base.id),
     )
@@ -564,7 +574,7 @@ def _apply_merge(conn: sqlite3.Connection, memories: List[MemoryRecord]) -> int:
     # Soft-delete others and rewrite their graph edges
     for m in others:
         conn.execute(
-            "UPDATE memories SET deleted_at = ? WHERE id = ?",
+            "UPDATE memories SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
             (now_ts, m.id),
         )
         _rewrite_graph_edges(conn, m.content_hash, new_hash)
@@ -587,7 +597,7 @@ def _flag_contradiction(conn: sqlite3.Connection, a: MemoryRecord, b: MemoryReco
             flags.append('needs-review')
             meta['flags'] = flags
             conn.execute(
-                "UPDATE memories SET metadata = ? WHERE id = ?",
+                "UPDATE memories SET metadata = ? WHERE id = ? AND deleted_at IS NULL",
                 (json.dumps(meta, ensure_ascii=False), mem.id),
             )
 

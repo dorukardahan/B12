@@ -49,8 +49,13 @@ STAGING_DIR="$B12_BASE/memory-staging"
 CHECKPOINT_DIR="$STAGING_DIR/checkpoint"
 mkdir -p "$CHECKPOINT_DIR" 2>/dev/null
 
-COUNTER_FILE="$CHECKPOINT_DIR/.call-counter-${SESSION_ID:0:12}"
 BUFFER_FILE="$CHECKPOINT_DIR/.buffer-${SESSION_ID:0:12}.jsonl"
+if b12_session_forgotten "$SESSION_ID"; then
+  echo '{}'
+  exit 0
+fi
+
+COUNTER_FILE="$CHECKPOINT_DIR/.call-counter-${SESSION_ID:0:12}"
 LAST_FLUSH="$CHECKPOINT_DIR/.last-flush-${SESSION_ID:0:12}"
 
 # (Stale-file cleanup runs inside the backgrounded worker below, collapsed into
@@ -143,7 +148,7 @@ find "$CHECKPOINT_DIR" \( \
     -o \( -name '*.lock' -mtime +7 \) \
   \) -delete 2>/dev/null || true
 
-python3 - "$SCAN_TEXT" "$BUFFER_FILE" "$B12_SCRIPTS" "$PROJECT_NAME" "$NOW" "$LAST_FLUSH" "$_Q5_TELEMETRY_LOG" "$_Q5_SESSION_ID12" "$TOOL_NAME" << 'PYEOF'
+python3 - "$SCAN_TEXT" "$BUFFER_FILE" "$B12_SCRIPTS" "$PROJECT_NAME" "$NOW" "$LAST_FLUSH" "$_Q5_TELEMETRY_LOG" "$_Q5_SESSION_ID12" "$TOOL_NAME" "$SESSION_ID" << 'PYEOF'
 import sys
 import os
 import json
@@ -413,6 +418,8 @@ try:
         metadata = validate_metadata({
             "type": item["category"],
             "source": "checkpoint",
+            "session_id": sys.argv[10],
+            "source_session": _q5_sid12,
             "whole": bool(item.get("whole")),   # a sentence, not a raw excerpt (see prompt_recall.py)
             "importance_score": importance_score,
             "project": project_name,
@@ -536,6 +543,7 @@ if _inserted_hashes and os.access(_venv_python, os.X_OK):
         pass
 
 PYEOF
+b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
 } >/dev/null 2>&1 &
 disown
 
