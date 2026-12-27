@@ -612,6 +612,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.88.0 (2026-12-27)
+
+- `memory_forget` hides, forgets and erases what it says, also for the session you are in. The OpenCode plugin loads now and stores whole sentences: run `./install.sh --opencode` once. A session starts with what you stored on purpose for its project, and quoted words are no longer taken for your own. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.87.0 (2026-12-27)
 
 - Codex sessions get their notes back after a compaction too, and in Claude Code these notes are as new as the compaction. A starting session no longer kills the background work of others, and version 2 of the MCP SDK works. See [CHANGELOG.md](CHANGELOG.md) for details.
