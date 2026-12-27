@@ -2037,7 +2037,7 @@ def _drop_notes_of(names: list[str], everything: bool = True) -> None:
     would start, and with `everything` also what waits to be stored, its goals and its lines in the logs."""
     data = Path(os.environ.get("B12_DATA_DIR") or Path.home() / ".B12")
     name = "(?:" + "|".join(re.escape(n) for n in names) + r")(?![\w-])"
-    names_it, is_of_it = re.compile(name).search, re.compile(rf"\bSession(?:\*\*)?: {name}").search
+    names_it, is_of_it = re.compile(name).search, re.compile(rf"(?m)^(?:- \*\*Session\*\*|Project: .*\| Session): {name}").search
 
     def text(file: Path) -> str:
         return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else ""

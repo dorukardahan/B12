@@ -239,7 +239,8 @@ def test_a_forgotten_session(name, store):
     _session_rows(store)
     line = f"- **Session**: {SESSION[:12]}"
     for file, text in {"demo-latest.md": line, "demo-handoff.md": "**Asked last**: paint the pot", "demo-exec.md": "The pot.", "global-latest.md": line,
-                       "shop-latest.md": f"- **Session**: another-sess\nIt went on with the work of {SESSION}.", "shop-handoff.md": "**Asked last**: the roof",
+                       "shop-latest.md": f"- **Session**: another-sess\nIt went on with the work of Session: {SESSION}.", "shop-handoff.md": "**Asked last**: the roof",
+                       "code-latest.md": f"# Session Summary (2026-01-01)\nProject: code | Session: {SESSION}\n",   # as OpenCode writes it
                        "demo-history.md": f"# First\n- **Session**: another-sess\n\n<!-- SESSION_BREAK -->\n\n# Second\n{line}"}.items():
         (store.notes / file).write_text(text)
     data = store.notes.parent
