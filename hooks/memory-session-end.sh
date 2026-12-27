@@ -424,8 +424,8 @@ content_items = latest(content_items, 'content')
 now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
 TIME_FORMAT = '%Y-%m-%d %H:%M:%S UTC'   # sorts as text
 right_now = datetime.now(timezone.utc).strftime(TIME_FORMAT)
-try:   # not later than now, whatever the clock was that wrote it
-    last_activity = min(right_now, datetime.fromisoformat(active_at.replace('Z', '+00:00')).astimezone(timezone.utc).strftime(TIME_FORMAT))
+try:
+    last_activity = datetime.fromisoformat(active_at.replace('Z', '+00:00')).astimezone(timezone.utc).strftime(TIME_FORMAT)
 except (ValueError, TypeError, AttributeError, OverflowError):   # the host writes no times
     last_activity = right_now
 lines = []
@@ -637,9 +637,7 @@ except OSError as e:
     sys.stderr.write(f"SessionEnd: no summary for the memory store: {e}\n")
 
 lock = notes_lock(os.path.dirname(summary_dir))   # one session at a time, until this process ends
-if session_forgotten(session_id):   # while it waited
-    if os.path.exists(own_summary):
-        os.unlink(own_summary)
+if session_forgotten(session_id):   # while it waited; the store refuses its summary by itself
     raise SystemExit
 
 def is_the_latest(name):

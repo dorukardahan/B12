@@ -100,7 +100,7 @@ APPLE, BANANA = [typed("Paint the apple.", 0), said("The apple is red."), DONE],
     ([*APPLE, *BANANA, typed("Go on.", 2), said("Done."), DONE, BACK], ["Paint the apple.", "The apple is red."]),
     ([*APPLE, *BANANA, typed("Go on.", 2), said("Done."), DONE, BACK, typed("Paint the cherry.", 1), said("First."), said("hm", "agent_thought_chunk"), said("Then."), DONE, typed("Stop.", 2), said("Yes."), DONE, _back(2)],
      ["Paint the apple.", "The apple is red.", "Paint the cherry.", "First.", "Then."]),
-    ([*APPLE, typed("Paint the banana.", 1), said("We decided to"), BACK], ["Paint the apple.", "The apple is red."]),
+    ([*APPLE, typed("Paint the banana.", 1), said("The banana is bent. We decided to"), BACK], ["Paint the apple.", "The apple is red."]),
     ([*APPLE, *BANANA, _back(9)], ["Paint the apple.", "The apple is red.", "Paint the banana.", "We decided to keep the banana bent."]),
 ], ids=["the last turn", "and then another one", "two turns", "and again", "in the middle of a reply", "to a turn that is not there"])
 def test_what_was_taken_back_with_rewind_was_never_said(rows, left):
