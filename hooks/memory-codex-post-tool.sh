@@ -80,7 +80,7 @@ tool_input = data.get("tool_input") or {}
 if tool_name == "apply_patch":
     patch = ""
     if isinstance(tool_input, dict):
-        patch = tool_input.get("input") or tool_input.get("patch") or ""
+        patch = tool_input.get("command") or tool_input.get("input") or tool_input.get("patch") or ""
     # apply_patch payload is freeform text starting with `*** Begin Patch`.
     # Extract the `*** Update File:` / `*** Add File:` / `*** Delete File:`
     # markers which name the affected paths.

@@ -63,7 +63,7 @@ The diagram below shows Claude Code, which has the richest lifecycle hook surfac
 Claude Code Session (full hook automation)
     │
     ├── SessionStart ──────────> Inject: sprint handoff / last session summary
-    │                             + scope instructions + memory pre-fetch
+    │                             + scope instructions + latest project memories
     │                             + cross-project hints + feedback alerts
     │                             + content guardrails + version compat
     │                             + setup routing warnings
@@ -143,7 +143,7 @@ B12's MCP server works with any tool that supports MCP stdio. The installer hand
 | Codex CLI | `--codex` | **Automatic** (7 lifecycle hooks: SessionStart/SessionEnd/UserPromptSubmit/Stop/PreToolUse/PostToolUse/PreCompact) | ~/.codex/config.toml | ~/.codex/AGENTS.md |
 | Antigravity CLI | `--antigravity` | **Automatic** (installed native plugin: PreInvocation/PostToolUse/Stop) | ~/.gemini/config/mcp_config.json + Antigravity plugin profile | AGENTS.md + plugin rules |
 | Gemini CLI | `--gemini` | **Automatic** (legacy Gemini CLI hook adapters; enterprise/paid API-key users) | ~/.gemini/settings.json | ~/.gemini/GEMINI.md |
-| Cline | `--cline` | **Automatic** (TaskStart/UserPromptSubmit/PreCompact) | VS Code globalStorage/.../cline_mcp_settings.json | ~/Documents/Cline/Rules/b12-memory.md + ~/Documents/Cline/Hooks/ |
+| Cline | `--cline` | **Automatic** (TaskStart/UserPromptSubmit) | VS Code globalStorage/.../cline_mcp_settings.json | ~/Documents/Cline/Rules/b12-memory.md + ~/Documents/Cline/Hooks/ |
 | Continue.dev | `--continue` | **Automatic** (hooks) | ~/.continue/mcpServers/b12.yaml | ~/.continue/rules/b12-memory.md |
 | OpenCode | `--opencode` | **Automatic** (TS plugin) | ~/.config/opencode/opencode.json | ~/.config/opencode/AGENTS.md + TypeScript plugin (auto-deployed) |
 | Grok CLI | `--grok` | **Automatic** (PreCompact/SessionEnd plugin) | ~/.grok/config.toml + `.grok/plugins/b12/` | plugin + skill (see [docs/grok-integration.md](docs/grok-integration.md)) |
@@ -428,6 +428,7 @@ B12/
 │   ├── check_readme_platforms.py   #   CI guard for README platform badge/list count drift
 │   ├── compat.json                 #   Host version compatibility database (v12)
 │   ├── shared_patterns.py          #   Shared regex patterns + content hash (EN + TR)
+│   ├── start_memories.py           #   The memories a session starts with
 │   ├── session_note.py             #   Handoff note and notes after a compaction, from the transcript (Claude + Codex)
 │   ├── transcript_adapter.py       #   Unified transcript parser (Claude + Codex)
 │   ├── codex_session_end.py        #   Codex session-end memory extraction
@@ -572,11 +573,11 @@ Failure modes are silent: API outage, rate limit, missing key, or malformed outp
 
 ### Context injection limits
 
-SessionStart injects behavioral instructions + variable data (profile, session summary, pre-fetch, etc.). A hard cap of **6000 characters** prevents context bloat. When exceeded, variable sections are trimmed in priority order: pre-fetch first, then cross-project hints, then feedback digest, then hard truncation.
+SessionStart injects behavioral instructions + variable data (profile, session summary, project memories, etc.). A hard cap of **6000 characters** prevents context bloat. The optional parts are added in the order of their value (feedback digest, cross-project hints, Cursor rules, likely files, project memories), and one that does not fit is left out as a whole.
 
 ## How Memory Works
 
-**Session start** — the SessionStart hook loads your user profile, last session's summary, cross-project hints, and pre-fetches relevant memories from the database using FTS5 + tag queries. All of this is injected as `additionalContext`.
+**Session start** — the SessionStart hook loads your user profile, last session's summary, cross-project hints, and the latest memories somebody stored on purpose for this project. All of this is injected as `additionalContext`.
 
 **During conversation** — every user message triggers the retrieval hook. It shows memories that share a name with the message and mean something similar, and nothing when none fits; for anything else the assistant can call `memory_search`. The PreToolUse hook ensures every `memory_store` call has proper scope tags.
 

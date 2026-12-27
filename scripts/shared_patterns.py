@@ -586,13 +586,16 @@ def _is_whole(sentence, begins, ends):
 
 
 # What stands in quotation marks is somebody else's word or an example ("Always use pnpm." is dropped as code).
-# A straight ' opens only after a blank or a bracket: it is an apostrophe in don't, B12'nin and `x`'s. And 27" is a size.
-_QUOTED_RE = re.compile(r"""(?<!\w)"[^"]+\"|“[^”]+”|„[^“”]+[“”]|«[^»]+»|‘[^’]+’(?!\w)|(?<![^\s(\[])'(?=\S)[^']+(?<=\S)'(?!\w)""")
+# Code stays as it is, also with a mark in it. A ' after a letter or after code is an apostrophe (don't, `x`'s), and
+# a " after a number or before a blank is an inch. A quotation in '...' over two sentences is not found.
+_QUOTED_RE = re.compile(
+    r"""(`[^`]*`)|(?<!\w)"(?=\S)[^"]+"|“[^“”]+”|„[^„“”]+[“”]|«[^«»]+»|‘(?:[^‘’]|(?<=\w)’(?=\w))+’"""
+    r"""|(?<![^\W_])(?<![`'"’)\]])'(?=\S)(?:[^']|(?<=\w)'(?=\w))+(?<=\S)'""")
 
 
 def _without_quotes(sentence):
     """As long as before, so that places in it stay the same."""
-    return _QUOTED_RE.sub(lambda m: re.sub(r'\w', 'x', m.group()), sentence)
+    return _QUOTED_RE.sub(lambda m: m.group() if m.group(1) else re.sub(r'\w', 'x', m.group()), sentence)
 
 
 def _match_begins(regex, text, end):
