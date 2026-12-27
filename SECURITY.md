@@ -47,15 +47,24 @@ itself is trusted, but acknowledges three realistic risks:
    it on every future search. The PII scrubber
    (`scripts/b12_pii_scrubber.py`) detects common secret patterns
    (keys of Anthropic, OpenAI, GitHub, GitLab, Slack, Telegram, AWS, Google,
-   Stripe, xAI, Groq, Perplexity, Hugging Face and npm, Bearer tokens, JWT,
-   PEM private-key blocks, addresses with a password in them, and the value
-   after `api_key=`, `password=`, `secret=`, `token=`, `DB_PASSWORD=` and
-   names like these — including Turkish `parola=` / `şifre=` /
-   `gizli anahtar=`) and rewrites matches to
-   `[REDACTED:<type>]` **before INSERT on every write path** — the MCP
-   `memory_store` tool, the SessionEnd / PreCompact / checkpoint hooks, the
-   write-time merge path, and Codex session-end. The scrubber can be
-   disabled with `B12_DISABLE_PII_SCRUB=1` (not recommended).
+   Stripe, xAI, Groq, Perplexity, Hugging Face, npm, OpenRouter, Kimi,
+   ElevenLabs, SendGrid, Notion, Linear, DigitalOcean, Discord and Azure,
+   Bearer and Basic tokens, JWT, PEM private-key blocks, webhook addresses
+   of Slack and Discord, addresses with a password in them,
+   `curl -u name:password`, seed phrases, the value after `api_key=`,
+   `password=`, `secret=`, `token=`, `DB_PASS=` and names like these —
+   including Turkish `parola=` / `şifre=` / `gizli anahtar=` — and a password
+   in a sentence, "the password of the server is ..." or "şifresi ...") and
+   rewrites matches to
+   `[REDACTED:<type>]` **before INSERT on every write path** — the tools of
+   the MCP server (text, tags, metadata, reasons), all hooks, the write-time
+   merge path, and Codex session-end. The files and logs that the hooks keep
+   under `~/.B12` get the same treatment. It knows shapes, not meanings: a
+   password or key of letters only looks like any other word and stays. So
+   do a kind of key that is not in this list and has no name before it, and
+   a short password without a symbol in the middle of a sentence.
+   The scrubber can be disabled with
+   `B12_DISABLE_PII_SCRUB=1` (not recommended).
 2. **Supply-chain attack on Python deps.** B12 honors the
    "Mini Shai-Hulud" rule from the user's global Claude Code config:
    global `npm config set ignore-scripts true`, `resolution-mode=time-based`

@@ -172,7 +172,19 @@ try:
 except ImportError:
     def _pii_scrub(_s):
         return _s
+
+# Other hooks may have stored the same sentence, under their own label
+from shared_patterns import statement_is_known
+db = sqlite3.connect(db_path, timeout=10)
+try:
+    high_value = [(cat, text) for cat, text in high_value if not statement_is_known(db, _pii_scrub(text), project_name)]
+    db.commit()
+except sqlite3.Error:
+    pass
+db.close()
 texts = [f"[{cat}] {_pii_scrub(text)}" for cat, text in high_value]
+if not texts:
+    sys.exit(0)
 
 # Get embeddings (skip entirely if daemon unavailable)
 embeddings = daemon_encode(texts)

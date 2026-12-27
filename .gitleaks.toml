@@ -28,6 +28,10 @@ regexes = [
   # in any path — including a reintroduced one — is still caught. (Only the weekly
   # full-history scan flagged it; PR/push scans see new commits only.)
   '''claude-haiku-4-5-20251001''',
+  # Invented values of the scrubber tests (test_server_covers_keys.py and test_opencode_scrubber.py). The second one is a
+  # template: "{}" stands where the test puts its password.
+  '''^a1B2c3D4e5F6g7H8$''',
+  '''^admin:\{\}$''',
 ]
 paths = [
   '''scripts/tests/test_b12_pii_scrubber\.py''',

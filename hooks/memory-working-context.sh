@@ -70,21 +70,20 @@ if [ "$ENTITY_TYPE" != "search" ]; then
   esac
 fi
 
-# Truncate search patterns
-if [ "$ENTITY_TYPE" = "search" ]; then
-  ENTITY=$(echo "$ENTITY" | head -c 80)
-fi
-
 # S1 (P-SPEED): the working-memory JSON update is side-effect only and the
 # hook emits an empty `{}` either way. Run the Python heredoc in a backgrounded
 # disown'd subshell so the foreground returns instantly.
 {
-python3 - "$WM_FILE" "$ENTITY" "$ENTITY_TYPE" "$SESSION_ID" "$NOW" << 'PYEOF'
+python3 - "$WM_FILE" "$ENTITY" "$ENTITY_TYPE" "$SESSION_ID" "$NOW" "$_B12_HOOK_DIR/scripts" << 'PYEOF'
 import sys, json, os
+sys.path.insert(0, sys.argv[6])
+from b12_pii_scrubber import scrub
 
 wm_file = sys.argv[1]
 entity = sys.argv[2]
 entity_type = sys.argv[3]
+if entity_type == "search":
+    entity = scrub(entity)[:80]   # somebody may look for a key that has leaked
 session_id = sys.argv[4]
 now = int(sys.argv[5])
 

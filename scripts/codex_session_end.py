@@ -36,7 +36,7 @@ from shared_patterns import (
     DECISION_RE, ERROR_RE, LEARNING_RE, PREFERENCE_RE,
     IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
     TOOL_PREF_RE, CORRECTION_RE, clip, extract_statements,
-    session_forgotten, IS_PRIVATE,
+    session_forgotten, rows_with_statement, IS_PRIVATE,
 )
 
 
@@ -299,6 +299,23 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
         conn.close()
 
 
+def _is_known(db_path, text, project_name, git_tags):
+    """Another hook, or an earlier end of this session, may have stored the sentence with a label, so the hash does not tell.
+    What was decided in another repository or on another branch is a memory of its own, as in store_memory."""
+    mine = {tag for tag in git_tags.split(",") if tag}
+
+    def fits(tags):
+        theirs = {tag for tag in tags.split(",") if tag.startswith(("git:", "repo:"))}
+        return theirs == mine if theirs else f"proj:{project_name}" in tags.split(",")
+    db = sqlite3.connect(db_path, timeout=10)
+    try:
+        return any(fits(tags) for _, tags, _ in rows_with_statement(db, text))
+    except sqlite3.Error:
+        return False   # store_memory will say what is wrong
+    finally:
+        db.close()
+
+
 def log_error(msg):
     """Log error to B12 error log."""
     log_dir = os.path.join(get_data_dir(), 'memory-logs')
@@ -402,6 +419,11 @@ def _extract_cloud_tasks(info) -> list:
             if isinstance(files, list):
                 entry["files"] = [_scrub_text(f) for f in files][:5]
     return list(by_id.values())
+
+
+def _latest(items, count):
+    """The last ones, each once, in the order of the session: a later decision replaces an earlier one."""
+    return list(dict.fromkeys(reversed(items)))[:count][::-1]
 
 
 def process_rollout(rollout_path: str, force: bool = False) -> dict:
@@ -508,25 +530,25 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
 
     if decisions:
         summary_lines.append("## Decisions")
-        for d in decisions[:5]:
+        for d in _latest(decisions, 5):
             summary_lines.append(f"- {d}")
         summary_lines.append("")
 
     if errors:
         summary_lines.append("## Errors & Fixes")
-        for e in errors[:5]:
+        for e in _latest(errors, 5):
             summary_lines.append(f"- {e}")
         summary_lines.append("")
 
     if learnings:
         summary_lines.append("## Learnings")
-        for l in learnings[:5]:
+        for l in _latest(learnings, 5):
             summary_lines.append(f"- {l}")
         summary_lines.append("")
 
     if blockers:
         summary_lines.append("## Blockers")
-        for b in blockers[:5]:
+        for b in _latest(blockers, 5):
             summary_lines.append(f"- {b}")
         summary_lines.append("")
 
@@ -602,7 +624,9 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
         ("learning", learnings, 0.7),
         ("preference", preferences, 0.7),
     ]:
-        for item in items[:3]:  # Max 3 per category
+        for item in _latest(items, 3):
+            if _is_known(db_path, item, project_name, git_tags):
+                continue
             micro_tags = f"proj:{project_name},user:codex,{category},platform:codex{tag_suffix}"
             micro_meta = json.dumps({
                 "type": category,

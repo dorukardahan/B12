@@ -1,8 +1,8 @@
 #!/bin/bash
 # B12 Memory System — Proactive Surfacing Hook (v2 — daemon-route)
 #
-# Surfaces relevant memories when the user reads/edits files or hits errors.
-# Fires on: PreToolUse (Read/Edit/Write), PostToolUse (Bash with errors).
+# Surfaces relevant memories when a file is read or edited.
+# Fires on: PreToolUse (Read/Edit/Write).
 #
 # v2 changes (2026-05-18, P-FOUNDATION):
 # - Daemon-route: removes the Python heredoc that ate ~200-300ms per fire.
@@ -21,19 +21,18 @@ _B12_HOOK_DIR="${B12_HOOK_DIR:-$HOME/.B12/hooks}"
 # shellcheck disable=SC1091
 . "$_B12_HOOK_DIR/_b12_common.sh"
 
-# S3 sync cap: this hook hits on EVERY Read/Edit/Write PreToolUse + every
-# Bash PostToolUse, so a slow fire is user-visible. Default 1.0s; override
-# via B12_PROACTIVE_CAP_S for benchmarks.
+# S3 sync cap: this hook hits on EVERY Read/Edit/Write PreToolUse, so a slow
+# fire is user-visible. Default 1.0s; override via B12_PROACTIVE_CAP_S for benchmarks.
 b12_sync_watchdog "${B12_PROACTIVE_CAP_S:-1.0}" memory-proactive-surface
 
 INPUT=$(cat)
 # Single-pass scalar extraction: ONE jq fork instead of one per field on this
-# PostToolUse hot path. Fields are joined by U+001F (unit separator) rather than
+# hot path. Fields are joined by U+001F (unit separator) rather than
 # @tsv because TAB is an IFS-whitespace char, so `IFS=$'\t' read` collapses runs
 # of tabs and DROPS empty fields (an absent hook_event_name would shift
 # session_id into the wrong variable). U+001F is non-whitespace, so read
 # preserves every (possibly empty) field. SCALARS ONLY — the tool_input OBJECT
-# (below) and any multi-line tool_result keep their own jq.
+# (below) keeps its own jq.
 IFS=$'\x1f' read -r TOOL_NAME HOOK_EVENT SESSION_ID FILE_PATH \
   < <(printf '%s' "$INPUT" 2>/dev/null | jq -r '[.tool_name // "", .hook_event_name // "", .session_id // "", (.tool_input.file_path // "")] | join("\u001f")' 2>/dev/null)
 SESSION_ID12="${SESSION_ID:0:12}"
@@ -108,14 +107,6 @@ if [ "$HOOK_EVENT" = "PreToolUse" ]; then
       TRIGGER_CONTEXT="$FILE_PATH"  # from the single-pass read above
       ;;
   esac
-elif [ "$HOOK_EVENT" = "PostToolUse" ]; then
-  if [ "$TOOL_NAME" = "Bash" ]; then
-    TOOL_RESULT=$(echo "$INPUT" | jq -r '.tool_result // ""' 2>/dev/null)
-    if echo "$TOOL_RESULT" | grep -qiE '(error|failed|exception|traceback|errno|permission denied|not found|command not found)' 2>/dev/null; then
-      TRIGGER_TYPE="error"
-      TRIGGER_CONTEXT=$(echo "$TOOL_RESULT" | head -5 | head -c 500)
-    fi
-  fi
 fi
 
 if [ -z "$TRIGGER_TYPE" ] || [ -z "$TRIGGER_CONTEXT" ] || [ "$TRIGGER_CONTEXT" = "null" ]; then
@@ -172,16 +163,7 @@ if [ "$TOOL_CALLS" -lt 5 ] || [ "$ELAPSED" -lt 60 ]; then
 fi
 
 # ── Build query string from trigger context ─────────────────
-QUERY=""
-case "$TRIGGER_TYPE" in
-  file)
-    QUERY=$(basename "$TRIGGER_CONTEXT" 2>/dev/null)
-    ;;
-  error)
-    # First non-empty line is usually the actual error line.
-    QUERY=$(echo "$TRIGGER_CONTEXT" | grep -m1 -E '\S' | head -c 200)
-    ;;
-esac
+QUERY=$(basename "$TRIGGER_CONTEXT" 2>/dev/null)
 
 if [ -z "$QUERY" ] || [ "${#QUERY}" -lt 4 ]; then
   echo '{}'
@@ -189,7 +171,7 @@ if [ -z "$QUERY" ] || [ "${#QUERY}" -lt 4 ]; then
 fi
 
 # ── DB path ────────────────────────────────────────────────
-DB_PATH="$(b12_get_db_path)"   # P3: cached resolver (avoids a python3 spawn every Read/Edit/Write/Bash)
+DB_PATH="$(b12_get_db_path)"   # P3: cached resolver (avoids a python3 spawn every Read/Edit/Write)
 # Helper: reset the rate-limit counter when an expensive attempt finishes
 # (hit or miss) so we don't pay the daemon round-trip on every subsequent fire
 # until something actually hits. last_surfaced_at is NOT bumped on a miss —
@@ -305,18 +287,11 @@ fi
 echo "{\"last_surfaced_at\":${NOW},\"tool_calls\":0}" > "${SURFACE_STATE}.tmp" 2>/dev/null && \
   mv "${SURFACE_STATE}.tmp" "$SURFACE_STATE" 2>/dev/null
 
-# The hook fires on BOTH PreToolUse (Read/Edit/Write) and PostToolUse (Bash
-# with errors). Claude Code's consumer filters injections by hookEventName, so
-# echoing the actual event the script saw is required — hardcoding PreToolUse
-# silently drops the inject on the error-surfacing path. Default to PreToolUse
-# only when the input did not carry an event (defensive — should not happen).
-_EVENT_OUT="${HOOK_EVENT:-PreToolUse}"
 # Flag stdout as "primary output" so a late-firing sync-cap watchdog
 # doesn't append a `{}` and corrupt the JSON we're about to emit.
 # See _b12_common.sh:_b12_sync_cap_handler.
 b12_mark_output_emitted 2>/dev/null || _B12_OUTPUT_EMITTED=1
 printf '%s' "$_CAND_CONTEXT" | \
-  jq -Rs --arg ev "$_EVENT_OUT" \
-    '{hookSpecificOutput:{hookEventName:$ev,additionalContext:.}}'
+  jq -Rs '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:.}}'
 
 exit 0

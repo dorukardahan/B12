@@ -27,7 +27,8 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:  # pragma: no cover — SDK v2, which CI starts too
     from mcp.server.mcpserver import MCPServer as FastMCP
-from shared_patterns import IS_FORGOTTEN, IS_PRIVATE, drop_notes, is_usable_identity_dimension, is_usable_session_id
+from b12_pii_scrubber import scrub, scrub_all
+from shared_patterns import IS_FORGOTTEN, IS_IMPORTANT, IS_PRIVATE, drop_notes, is_usable_identity_dimension, is_usable_session_id
 
 if os.environ.get("B12_DATA_DIR", "").startswith("~"):   # Grok hands it on as it stands in its config
     os.environ["B12_DATA_DIR"] = os.path.expanduser(os.environ["B12_DATA_DIR"])
@@ -758,7 +759,7 @@ def _flush_session_tracker(db: sqlite3.Connection | None, tracker: dict | None =
 
         # Topics searched (reveals what user was working on)
         if tracker["search_queries"]:
-            unique = list(dict.fromkeys(tracker["search_queries"][-10:]))
+            unique = list(dict.fromkeys(map(scrub, tracker["search_queries"][-10:])))
             parts.append(f"Searched: {', '.join(unique[:5])}")
 
         if tracker["stored_count"] > 0:
@@ -1201,6 +1202,10 @@ def _unified_score(row, relevance: float) -> float:
     # Phase 1 design. importance ∈ [0,1] computed just above.
     eff_stability = strength * (1.0 + _AGING_ALPHA * importance)
     decay = max(1.0 / (1.0 + age_days / (9.0 * eff_stability)), 0.01)
+    # What is marked as important never leaves the search, so its age must not push it behind everything newer: the best
+    # match by meaning stood at place 80. With 0.7 it is among the first ten, and ordinary searches hardly change.
+    if "important" in row.keys() and row["important"]:
+        decay = max(decay, 0.7)
 
     w = _DEFAULT_WEIGHTS
     return (
@@ -1211,6 +1216,8 @@ def _unified_score(row, relevance: float) -> float:
     )
 
 
+# A memory for _unified_score, with the answer to whether it is marked as important
+_ROW = f"m.*, (SELECT {IS_IMPORTANT} FROM memories WHERE id = m.id) AS important"
 SEARCH_COLLAPSE_COSINE = 0.95
 SEARCH_REFILL_POOL_MAX = 300  # deepest candidate pool for the refill pass
 
@@ -1300,20 +1307,12 @@ async def memory_store(content: str, metadata: dict | None = None) -> str:
     # (mirrors write_time_merge.py:644 & codex_session_end.py:171). All MCP
     # clients — Claude Code, Cursor, Codex, Gemini, Kimi, OpenCode, Grok —
     # share this path. Honors B12_DISABLE_PII_SCRUB=1 for explicit raw capture.
-    # Scrubs the content AND user-supplied metadata values + tags: a client can
-    # smuggle secrets via metadata={"token":"sk-ant-..."} or tags="password=...".
+    # Scrubs the content AND user-supplied metadata values + tags, also in lists
+    # and nested: a client can smuggle secrets via metadata={"token":"sk-ant-..."}
+    # or tags=["password=..."].
     # Runs after the fragment gate (gate sees the original) and before
     # classify/hash/insert/embed so the redacted text is what gets stored.
-    try:
-        from b12_pii_scrubber import scrub as _pii_scrub
-    except ImportError:
-        _pii_scrub = None
-    if _pii_scrub is not None:
-        content = _pii_scrub(content)
-        metadata = {
-            k: (_pii_scrub(v) if isinstance(v, str) else v)
-            for k, v in metadata.items()
-        }
+    content, metadata = scrub(content), scrub_all(metadata)
 
     # Detect project from tags
     if not tracker["project"]:
@@ -1600,7 +1599,7 @@ async def memory_search(
         # ── Exact substring search ─────────────────────────────
         if mode == "exact" and query:
             exact_rows = db.execute(
-                f"""SELECT * FROM memories m
+                f"""SELECT {_ROW} FROM memories m
                     WHERE m.content LIKE ? AND {where_sql}
                     ORDER BY m.created_at DESC LIMIT ?""",
                 [f"%{query}%"] + params + [pool],
@@ -1634,7 +1633,7 @@ async def memory_search(
                             '"' + w.replace('"', '""') + '"' for w in words
                         )
                     fts_rows = db.execute(
-                        f"""SELECT m.*, rank
+                        f"""SELECT {_ROW}, rank
                             FROM {_fts_table} fts
                             JOIN memories m ON m.id = {_fts_join_col}
                             WHERE fts.content MATCH ? AND {where_sql}
@@ -1672,7 +1671,7 @@ async def memory_search(
             def _semantic_merge(db):
                 for hit in resp["results"]:
                     row = db.execute(
-                        f"SELECT * FROM memories m WHERE m.id = ? AND {where_sql}",
+                        f"SELECT {_ROW} FROM memories m WHERE m.id = ? AND {where_sql}",
                         [hit["id"]] + params,
                     ).fetchone()
                     if row:
@@ -1692,7 +1691,7 @@ async def memory_search(
         # ── Fallback: recent memories if no query ────────────────
         if not query:
             rows = db.execute(
-                f"""SELECT * FROM memories m
+                f"""SELECT {_ROW} FROM memories m
                     WHERE {where_sql}
                     ORDER BY m.created_at DESC LIMIT ?""",
                 params + [pool],
@@ -1810,6 +1809,7 @@ async def memory_update(
     """Update metadata, tags, or type of an existing memory. Content and hash are immutable."""
     _require_db()
     _current_session_tracker()["tool_calls"] += 1
+    updates = scrub_all(updates)
 
     def _update_op(db):
         # Codex review PR #58 P1: when caller is restoring a soft-deleted
@@ -1929,10 +1929,11 @@ async def memory_delete(
     _current_session_tracker()["tool_calls"] += 1
 
     now_ts, now_iso = _now()
+    reason = scrub(reason or "")   # the reason for deleting a key can hold the key
     audit_payload: dict = {
         "mode": "hard" if hard else "soft",
         "target": content_hash[:64],
-        "reason": reason or "",
+        "reason": reason,
         "ts_iso": now_iso,
     }
 
@@ -1969,7 +1970,7 @@ async def memory_delete(
                 # post-block audit insert handles the success path.
                 _audit_content = (
                     f"[delete-audit] mode=hard target={content_hash[:16]} "
-                    f"id={mem_id} ERROR={hard_error[:120]} reason={(reason or '').strip()[:120]}"
+                    f"id={mem_id} ERROR={hard_error[:120]} reason={reason.strip()[:120]}"
                 )
                 _audit_hash = hashlib.sha256(
                     f"{_audit_content}|{now_iso}".encode("utf-8")
@@ -2031,7 +2032,7 @@ async def memory_delete(
         audit_content = (
             f"[delete-audit] mode={'hard' if hard else 'soft'} "
             f"target={content_hash[:16]} id={mem_id} "
-            f"reason={(reason or '').strip()[:120]}"
+            f"reason={reason.strip()[:120]}"
         )
         audit_hash = hashlib.sha256(
             f"{audit_content}|{now_iso}".encode("utf-8")
@@ -2253,7 +2254,7 @@ async def memory_forget(
                    created_at, created_at_iso, updated_at, updated_at_iso, strength)
                VALUES (?, ?, 'forget-audit,system', 'system', ?, ?, ?, ?, ?, 1.0)""",
             (audit, hashlib.sha256(f"{audit}|{now_iso}".encode("utf-8")).hexdigest(),
-             json.dumps({"mode": mode, "target": session[:64], "reason": reason or "", "ts_iso": now_iso,
+             json.dumps({"mode": mode, "target": session[:64], "reason": scrub(reason or ""), "ts_iso": now_iso,
                          "affected_ids": [row["id"] for row in found]}, ensure_ascii=False),
              now_ts, now_iso, now_ts, now_iso))
         count = f"{done} {'memory' if done == 1 else 'memories'}"
@@ -2309,7 +2310,7 @@ async def memory_quality(
             meta["quality_score"] = new_score
             meta["quality_provider"] = "user"
             if feedback:
-                meta["quality_feedback"] = feedback
+                meta["quality_feedback"] = scrub(feedback)
 
             now_ts, now_iso = _now()
             db.execute(

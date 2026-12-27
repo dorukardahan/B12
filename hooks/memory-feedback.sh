@@ -76,8 +76,8 @@ elif [ "$TOOL_NAME" = "mcp__B12__memory_search" ]; then
   # Track search patterns — query text, result count, sequence, empty detection
   QUERY=$(echo "$INPUT" | jq -r '.tool_input.query // ""' 2>/dev/null)
   QUERY_LEN=${#QUERY}
-  # Truncated query text for analysis (first 120 chars, sanitized for JSON)
-  QUERY_TEXT=$(printf '%s' "$QUERY" | head -c 120 | jq -Rs '.' 2>/dev/null | sed 's/^"//;s/"$//')
+  # Truncated query text for analysis (first 120 chars, sanitized for JSON), without a key that stands in it
+  QUERY_TEXT=$(printf '%s' "$QUERY" | b12_scrub | head -c 120 | jq -Rs '.' 2>/dev/null | sed 's/^"//;s/"$//')
   # "Found N memories" in the answer of the server. Claude Code sends it as `tool_response`, other
   # hosts as `tool_output`. An answer without a count is logged as unknown, not as empty.
   RESULTS=$(echo "$INPUT" | jq -c '(.tool_response // .tool_output // "") | tostring | .[0:600]

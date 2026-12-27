@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import consolidation_engine as ce  # noqa: E402
 from shared_patterns import IS_IMPORTANT  # noqa: E402
-from test_memory_forget import store  # noqa: E402,F401
+from test_memory_forget import server as b12_server, store  # noqa: E402,F401
 
 PLAIN = "We keep PostgreSQL, because two programs write at once."
 
@@ -54,3 +54,18 @@ def test_the_nightly_job_keeps_the_marked_one_of_two_copies(marks, kept, store):
                 for i, h, c, t, m in db.execute("SELECT id, content_hash, content, tags, metadata FROM memories ORDER BY id")]
         assert ce._apply_dedup(db, *pair) == pair[kept - 1].id
         assert db.execute("SELECT content FROM memories WHERE deleted_at IS NULL").fetchall() == [(f"{PLAIN} {kept}",)]
+
+
+@pytest.mark.parametrize("daemon, how", [(True, {}), (True, {"mode": "semantic"}), (False, {}), (False, {"stemmed": True}), (False, {"mode": "exact"})])
+def test_an_old_important_memory_is_found(daemon, how, store, monkeypatch):  # noqa: F811
+    """It was the best match by meaning and stood behind everything that was newer."""
+    store.add("The archive with the invoices lies in the bank.", importance_score=1.5)
+    store.add("The archive with the other invoices lies in the attic.")
+    for n in range(20):
+        store.add(f"The gate was painted again on day {n}, and no invoices came.")
+    with store.opened() as db:
+        db.execute("UPDATE memories SET created_at = created_at - CASE WHEN content LIKE '%archive%' THEN 250 ELSE 30 END * 86400, last_accessed_at = NULL")
+    hits = {"ok": True, "results": [{"id": i, "score": 0.75 if i == 1 else 0.45} for i in range(1, 23)]}
+    monkeypatch.setattr(b12_server, "daemon_request", lambda op, *_, **__: hits if daemon and op == "semantic_search" else None)
+    answer = store.call("memory_search", query="invoices", **how)
+    assert "Found 10 memories" in answer and "in the bank" in answer and "in the attic" not in answer

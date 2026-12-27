@@ -110,6 +110,11 @@ if b12_session_forgotten "$SESSION_ID"; then
   exit 0
 fi
 
+# What the Stop and SubagentStop hooks have picked up and no tool call has brought to the store yet.
+store_what_waits() {
+  python3 "$_B12_HOOK_DIR/scripts/capture_buffer.py" store "$STAGING_DIR/checkpoint/.buffer-${SESSION_ID:0:12}.jsonl" "$PROJECT_NAME" "$SESSION_ID"
+}
+
 # ── Idle-timeout heuristic (v6, 2026-05-19) ─────────────────────
 # Claude Code emits SessionEnd with .reason ∈ {clear, logout,
 # prompt_input_exit, other}. The first three are explicit user
@@ -123,7 +128,8 @@ fi
 # B12_IDLE_TIMEOUT_SECONDS (default 1800 = 30min), treat the
 # event as an idle walk-away and skip the heavy extraction.
 # Staging is still cleaned, a log line is still written, and the
-# hook still exits 0 — only the storage path is short-circuited.
+# hook still exits 0. What the other hooks have picked up from finished
+# replies is stored all the same.
 #
 # Disable with B12_IDLE_TIMEOUT_SECONDS=0.
 B12_IDLE_TIMEOUT_SECONDS="${B12_IDLE_TIMEOUT_SECONDS:-1800}"
@@ -155,6 +161,8 @@ case "$REASON" in
 esac
 
 if [ "$_idle_skip" = "true" ]; then
+  store_what_waits </dev/null >/dev/null 2>&1 &
+  disown
   echo "{\"session\":\"$SESSION_ID\",\"project\":\"$PROJECT_NAME\",\"setup\":\"$SETUP_CONTEXT\",\"reason\":\"$REASON\",\"idle_skip\":true,\"idle_seconds\":$_idle_seconds,\"threshold\":$B12_IDLE_TIMEOUT_SECONDS,\"time\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" >> "$LOG_DIR/sessions.jsonl" 2>/dev/null
   # Mirror end-of-script log pruning so idle-heavy envs don't grow unbounded.
   if [ -f "$LOG_DIR/sessions.jsonl" ]; then
@@ -708,8 +716,8 @@ fi
 VENV_PYTHON="$HOME/.local/b12-venv/bin/python3"
 
 if [ -s "$OWN_SUMMARY" ] && [ -x "$VENV_PYTHON" ]; then
-  # Clean up what earlier sessions left behind when their background work was cut off
-  find "$LOG_DIR" \( -name "embed-*.py" -o -name "summary-*.md" \) -mmin +30 -delete 2>/dev/null
+  # Clean up what earlier sessions left behind when their background work was cut off. Their summaries are stored below.
+  find "$LOG_DIR" \( -name "embed-*.py" -mmin +30 -o -name "summary-*.md" -mtime +14 \) -delete 2>/dev/null
 
   # Write embed script to LOG_DIR (not /tmp/ — system cleanup could race)
   # Avoids 9.4s blocking (import: 4.9s + model load: 4.5s + encode: 0.01s)
@@ -720,19 +728,24 @@ warnings.filterwarnings('ignore')
 os.environ['TOKENIZERS_PARALLELISM'] = 'false'
 
 summary_file = sys.argv[1]
-project_name = sys.argv[2]
-setup_context = sys.argv[3]
-session_id = sys.argv[4]
-
-with open(summary_file, 'r') as f:
+with open(summary_file, 'r', errors='replace') as f:
     content = f.read().strip()
+
+# Its head names what it belongs to; it can be the summary of another session, which could not be stored then
+import re as _re
+def _head(line, default):
+    found = _re.search(rf'^{line}(.+)$', content, _re.MULTILINE)
+    return found[1].strip() if found else default
+project_name = _head('# Session Summary: ', 'unknown')
+setup_context = _head(r'- \*\*Setup\*\*: ', 'personal')
+session_id = _head(r'- \*\*Session\*\*: ', '')
 
 # PII / secret scrub before hash+embed+insert (parity with write_time_merge & codex).
 # Honors B12_DISABLE_PII_SCRUB=1 (handled inside scrub()).
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 try:
-    from shared_patterns import is_usable_session_id
+    from shared_patterns import is_usable_session_id, session_forgotten, statement_is_known, without_label
 except ImportError:
     # Identity validation is mandatory for canonical SessionEnd summaries.
     # Keep the on-disk summary, but fail closed before embedding or DB writes.
@@ -827,9 +840,16 @@ def encode_texts(texts):
     embeddings = _model[0].encode(texts, convert_to_numpy=True)
     return [emb.astype(np.float32).tobytes() for emb in embeddings]
 
-try:
-    import sqlite_vec
+def store():
     conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        store_with(conn)
+    finally:
+        conn.close()   # a try that failed in the middle would keep its lock, and nobody could store anything any more
+
+def store_with(conn):
+    """Can be repeated: each step finds what an earlier try has stored. No step asks the model while it holds the store."""
+    import sqlite_vec
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
     conn.enable_load_extension(True)
@@ -841,7 +861,7 @@ try:
 
     embedding_bytes = encode_texts([content])[0]
 
-    now = datetime.now(timezone.utc)
+    now = datetime.fromtimestamp(os.path.getmtime(summary_file), timezone.utc)   # when the session ended
     tags = f"proj:{project_name},user:{setup_context},session-summary,{now.strftime('%Y-%m')}"
 
     # Importance scoring based on content richness
@@ -870,43 +890,50 @@ try:
         "scope": "project",
         "type": "session-summary",
         "session_id": session_id,
+        "ended_at": now.timestamp(),
         "importance_score": importance,
         "extraction_method": "regex_v2"
     })
 
-    from write_time_merge import upsert_session_summary
-    row_id = upsert_session_summary(
-        conn,
-        session_id=session_id,
-        content=content,
-        tags=tags,
-        metadata=metadata,
-        embedding_bytes=embedding_bytes,
-        now=now,
-    )
-    content_hash = conn.execute(
-        "SELECT content_hash FROM memories WHERE id = ?", (row_id,)
-    ).fetchone()[0]
+    from write_time_merge import merge_or_insert, upsert_session_summary
+    # An end of this session that came later may have been faster, or this is what an earlier one has left. It keeps the store's newer summary.
+    conn.execute("BEGIN IMMEDIATE")   # nobody comes in between the question and the answer
+    # One that was deleted since counts too. Older versions did not write when the session ended.
+    if not conn.execute("SELECT 1 FROM memories WHERE memory_type = 'session_summary' AND json_valid(metadata) AND json_extract(metadata, '$.session_id') = ?"
+                        " AND COALESCE(json_extract(metadata, '$.ended_at'), updated_at) > ?", (session_id, now.timestamp())).fetchone():
+        row_id = upsert_session_summary(
+            conn,
+            session_id=session_id,
+            content=content,
+            tags=tags,
+            metadata=metadata,
+            embedding_bytes=embedding_bytes,
+            now=now,
+        )
+        content_hash = conn.execute(
+            "SELECT content_hash FROM memories WHERE id = ?", (row_id,)
+        ).fetchone()[0]
 
-    # Link to previous session summary for this project (temporal chain)
-    prev = conn.execute("""
-        SELECT content_hash FROM memories
-        WHERE memory_type = 'session_summary'
-          AND tags LIKE ?
-          AND content_hash != ?
-        ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 1
-    """, (f'%proj:{project_name}%', content_hash)).fetchone()
+        # Link to previous session summary for this project (temporal chain)
+        prev = conn.execute("""
+            SELECT content_hash FROM memories
+            WHERE memory_type = 'session_summary'
+              AND tags LIKE ?
+              AND content_hash != ?
+            ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 1
+        """, (f'%proj:{project_name}%', content_hash)).fetchone()
 
-    if prev:
-        conn.execute("""
-            INSERT OR IGNORE INTO memory_graph
-            (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
-            VALUES (?, ?, 0.5, '["temporal","session_sequence"]', ?, ?, 'follows')
-        """, (content_hash, prev[0], json.dumps({"project": project_name}), now.timestamp()))
+        if prev:
+            conn.execute("""
+                INSERT OR IGNORE INTO memory_graph
+                (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
+                VALUES (?, ?, 0.5, '["temporal","session_sequence"]', ?, ?, 'follows')
+            """, (content_hash, prev[0], json.dumps({"project": project_name}), now.timestamp()))
+    conn.commit()
 
     # ─── Micro-memory extraction (v5.2) ──────────────────────
-    # Store individual decisions/errors/learnings as separate searchable memories
-    import re as _re
+    # Store individual decisions/errors/learnings as separate searchable memories. "What Was Done" only counts
+    # tools and files, so it stays in the summary.
     MICRO_SECTIONS = {
         '## Decisions Made': ('decision', 1.5),
         '## Decisions': ('decision', 1.5),
@@ -916,7 +943,6 @@ try:
         '## Key Learnings': ('learning', 1.0),
         '## Learned': ('learning', 1.0),
         '## Takeaways': ('learning', 1.0),
-        '## What Was Done': ('progress', 0.7),
         '## Tool Preferences': ('general', 1.2),
         '## Architecture Decisions': ('general', 1.3),
         '## Workflow Patterns': ('general', 1.1),
@@ -926,6 +952,7 @@ try:
     }
     micro_texts = []
     micro_meta = []
+    taken = set()   # a sentence can tell of a decision and of an error at once, and it stands in both sections then
 
     for section_hdr, (mem_type, imp) in MICRO_SECTIONS.items():
         if section_hdr not in content:
@@ -961,16 +988,12 @@ try:
                 return False
             if tl.startswith('|') or tl.startswith('#'):
                 return False
-            # Skip progress noise: tool lists, stored/modified counts
-            if tl.startswith('[progress] used:') or tl.startswith('[progress] stored') or tl.startswith('[progress] modified'):
-                return False
             # Minimum word count — very short items are usually noise
             if len(tl.split()) < 5:
                 return False
             # Require technical/actionable signals
             # Removed overly generic: 'used', 'stored', 'created', 'modified',
-            # 'deleted', 'added', 'removed', 'updated' (match noise like
-            # "[Progress] Used: Bash, Edit..." and "Stored 9 memories")
+            # 'deleted', 'added', 'removed', 'updated'
             SIGNALS = ['file', 'error', 'bug', 'fix', 'api', 'config', 'hook',
                        'script', 'sql', 'python', 'bash', 'git', 'docker',
                        '.py', '.sh', '.json', '.md', 'command', 'function',
@@ -983,27 +1006,20 @@ try:
             return any(sig in tl for sig in SIGNALS)
 
         prefix_map = {'decision': 'Decision', 'error_fix': 'Error Fix',
-                      'learning': 'Learning', 'progress': 'Progress',
+                      'learning': 'Learning',
                       'infra': 'Infrastructure', 'content_decision': 'Content Decision',
                       'general': section_hdr.lstrip('# ')}
         for bullet in bullets[:5]:
-            if not is_actionable(bullet):
+            sentence = without_label(bullet).lower()
+            if sentence in taken or not is_actionable(bullet) or statement_is_known(conn, bullet, project_name):   # other hooks pick up the same ones
                 continue
+            taken.add(sentence)
             prefixed = f"[{prefix_map.get(mem_type, mem_type)}] {bullet}"
             micro_texts.append(prefixed)
             micro_meta.append((mem_type, imp, section_hdr))
+    conn.commit()   # statement_is_known may have written a tag
 
     if micro_texts:
-        # Try to import write-time merge (graceful degradation if unavailable)
-        _USE_MERGE = False
-        try:
-            _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
-            sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
-            from write_time_merge import merge_or_insert
-            _USE_MERGE = True
-        except ImportError:
-            pass
-
         micro_emb_bytes = encode_texts(micro_texts)
         for i, text in enumerate(micro_texts):
             mem_type, imp, _section_hdr = micro_meta[i]
@@ -1019,39 +1035,24 @@ try:
             })
             m_emb = micro_emb_bytes[i]
 
-            if _USE_MERGE:
-                result = merge_or_insert(
-                    conn, content=text, content_hash=m_hash,
-                    tags=m_tags, memory_type=mem_type,
-                    metadata=m_metadata, embedding_bytes=m_emb, now=now,
-                    db_path=DB_PATH
-                )
-                # result.action: "inserted", "merged", or "noop_duplicate"
-                # Log contradictions as graph edges (Phase 2)
-                if hasattr(result, 'contradictions') and result.contradictions:
-                    for c in result.contradictions:
-                        conn.execute("""
-                            INSERT OR REPLACE INTO memory_graph
-                            (source_hash, target_hash, similarity, connection_types,
-                             metadata, created_at, relationship_type)
-                            VALUES (?, ?, ?, '["nli","store_time"]', ?, ?, 'contradicts')
-                        """, (m_hash, c['hash'], c['score'],
-                              json.dumps({"detected_by": "session_end_nli",
-                                          "snippet": c.get('snippet', '')[:60]}),
-                              now.timestamp()))
-            else:
-                # Fallback: direct INSERT (original behavior)
-                if conn.execute("SELECT 1 FROM memories WHERE content_hash = ?", (m_hash,)).fetchone():
-                    continue
+            result = merge_or_insert(
+                conn, content=text, content_hash=m_hash,
+                tags=m_tags, memory_type=mem_type,
+                metadata=m_metadata, embedding_bytes=m_emb, now=now,
+                db_path=DB_PATH
+            )
+            # Log contradictions as graph edges (Phase 2)
+            for c in result.contradictions or ():
                 conn.execute("""
-                    INSERT INTO memories (content, content_hash, tags, memory_type, metadata,
-                                          created_at, updated_at, created_at_iso, updated_at_iso)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (text, m_hash, m_tags, mem_type, m_metadata,
-                      now.timestamp(), now.timestamp(), now.isoformat(), now.isoformat()))
-                m_row = conn.execute("SELECT id FROM memories WHERE content_hash = ?", (m_hash,)).fetchone()[0]
-                conn.execute("INSERT INTO memory_embeddings (rowid, content_embedding) VALUES (?, ?)",
-                             (m_row, m_emb))
+                    INSERT OR REPLACE INTO memory_graph
+                    (source_hash, target_hash, similarity, connection_types,
+                     metadata, created_at, relationship_type)
+                    VALUES (?, ?, ?, '["nli","store_time"]', ?, ?, 'contradicts')
+                """, (m_hash, c['hash'], c['score'],
+                      json.dumps({"detected_by": "session_end_nli",
+                                  "snippet": c.get('snippet', '')[:60]}),
+                      now.timestamp()))
+            conn.commit()
 
     # (Identity-correction cascade removed 2026-06: it was dead code — `user_messages`
     # was never defined in this embed script, so the whole block raised NameError into
@@ -1061,12 +1062,13 @@ try:
     # properly designed + tested version can be reintroduced if the feature is wanted.)
 
     # ─── Progress memory TTL: expire progress entries after 14 days ───
+    # Counted from the first end of a session after one was stored; the next ends do not put it off.
     try:
-        _ttl_cutoff = (now + timedelta(days=14)).isoformat()
+        _ttl_cutoff = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
         conn.execute("""
             UPDATE memories SET valid_until = ?
             WHERE memory_type = 'progress'
-              AND (valid_until IS NULL OR valid_until > datetime('now'))
+              AND valid_until IS NULL
               AND deleted_at IS NULL
               AND tags LIKE ?
         """, (_ttl_cutoff, f'%proj:{project_name}%'))
@@ -1079,27 +1081,47 @@ try:
     # Keep retention audit-only in this lifecycle path.
 
     conn.commit()
-    conn.close()
 
-except Exception as e:
-    # Log error instead of silent failure
-    import traceback
-    log_dir = os.path.join(os.environ.get('B12_DATA_DIR', os.path.expanduser('~/.B12')), 'memory-logs')
-    os.makedirs(log_dir, exist_ok=True)
-    with open(os.path.join(log_dir, "memory-errors.log"), 'a') as ef:
-        ef.write(f"[{__import__('datetime').datetime.now().isoformat()}] SessionEnd embed error: {e}\n")
-        ef.write(traceback.format_exc() + "\n")
+# Several sessions can end together, or another program holds the store: about five minutes of tries, each of which waits
+# ten seconds by itself. When the file is gone, a later end of this session has stored a newer summary.
+import time
+tries = 20
+while os.path.exists(summary_file) and not session_forgotten(session_id):
+    try:
+        store()
+        break
+    except Exception as e:
+        if session_forgotten(session_id):   # meanwhile, and so the store refused it
+            break
+        tries -= 1
+        # An IntegrityError: another end of the session has stored the same sentence between a question and its answer.
+        if not (tries and (isinstance(e, sqlite3.IntegrityError) or isinstance(e, sqlite3.OperationalError) and 'locked' in str(e))):
+            import traceback
+            log_dir = os.path.join(os.environ.get('B12_DATA_DIR', os.path.expanduser('~/.B12')), 'memory-logs')
+            os.makedirs(log_dir, exist_ok=True)
+            with open(os.path.join(log_dir, "memory-errors.log"), 'a') as ef:
+                ef.write(f"[{__import__('datetime').datetime.now().isoformat()}] SessionEnd embed error: {e}\n")
+                ef.write(traceback.format_exc() + "\n")
+            sys.exit(1)
+    time.sleep(5)
 
 MEMPYEOF
-  # Launch in background: subshell runs Python then cleans up temp file + daemon
+  # In the background. A summary goes when it is stored, and with it any older one of this session. One that could not be
+  # stored, because the store was busy for minutes or the computer was switched off, is stored at the end of another session.
   (
-    "$VENV_PYTHON" "$EMBED_SCRIPT" "$OWN_SUMMARY" "$PROJECT_NAME" "$SETUP_CONTEXT" "$SESSION_ID"
-    rm -f "$EMBED_SCRIPT" "$OWN_SUMMARY"
+    store_what_waits
+    "$VENV_PYTHON" "$EMBED_SCRIPT" "$OWN_SUMMARY" && find "$LOG_DIR" -name "summary-*-$SESSION_ID.md" ! -newer "$OWN_SUMMARY" -delete
+    find "$LOG_DIR" -name "summary-*.md" -mmin +30 | head -5 | while IFS= read -r _left; do
+      "$VENV_PYTHON" "$EMBED_SCRIPT" "$_left" </dev/null && rm -f "$_left"
+    done
+    rm -f "$EMBED_SCRIPT"
     # Daemon stays alive for concurrent sessions — relies on IDLE_TIMEOUT (2h)
-  ) > /dev/null 2>&1 &
+  ) </dev/null > /dev/null 2>&1 &
   disown 2>/dev/null
 else
   rm -f "$OWN_SUMMARY"
+  store_what_waits </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null
 fi
 
 # ── LLM extraction (background, opt-in) ─────────────────────────────

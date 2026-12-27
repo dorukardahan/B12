@@ -217,6 +217,11 @@ b12_take_back() {
   if [ $? -lt 2 ]; then mv "$2.$$" "$2"; else rm -f "$2.$$"; fi   # 1: no line is left
 }
 
+# ── b12_scrub < TEXT ─────────────────────────────────────────
+# Covers keys and passwords, before a hook cuts the text (half a key looks like no key any more) and writes it into a file.
+# Nothing comes out when that is not possible.
+b12_scrub() { python3 "$_B12_HOOK_DIR/scripts/b12_pii_scrubber.py" "$@" 2>/dev/null; }
+
 # ── b12_should_skip_trivial TOOL_NAME TOOL_INPUT_JSON ─────────
 # S4 trivial-call whitelist. Returns 0 (skip the hook) for cheap
 # operations where surfacing memory is more cost than value. Caller

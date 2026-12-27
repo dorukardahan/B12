@@ -64,14 +64,8 @@
   # re-surface it.
   START_RE='^[[:space:]]*/goal[[:space:]]+'
   if printf '%s' "$FIRST_LINE" | grep -Eqi "$START_RE"; then
-    # Strip /goal verb from the first line, keep subsequent lines as-is.
-    HEAD_BODY=$(printf '%s' "$FIRST_LINE" | sed -E 's|^[[:space:]]*/goal[[:space:]]+||')
-    TAIL=$(printf '%s' "$PROMPT" | sed -n '2,$p')
-    if [ -n "$TAIL" ]; then
-      printf '%s\n%s\n' "$HEAD_BODY" "$TAIL" > "$ACTIVE_GOAL_FILE" 2>/dev/null || true
-    else
-      printf '%s\n' "$HEAD_BODY" > "$ACTIVE_GOAL_FILE" 2>/dev/null || true
-    fi
+    # Strip /goal verb from the first line, keep subsequent lines as-is, and cover keys.
+    printf '%s\n' "$PROMPT" | sed -E '1s|^[[:space:]]*/goal[[:space:]]+||' | b12_scrub > "$ACTIVE_GOAL_FILE" 2>/dev/null || true
   fi
 
 } 2>/dev/null || true

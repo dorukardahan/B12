@@ -62,14 +62,6 @@ CRITICAL_HOOKS: list[tuple[str, dict]] = [
         },
     ),
     (
-        "memory-file-changed.sh",
-        {
-            "file_path": "/tmp/CLAUDE.md",
-            "cwd": "/tmp",
-            "session_id": "smoke-test-session",
-        },
-    ),
-    (
         "memory-turn-end.sh",
         {
             "cwd": "/tmp",

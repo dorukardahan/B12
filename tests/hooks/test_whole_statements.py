@@ -190,6 +190,12 @@ WHOLE = [  # stored exactly as written
     ("We changed the address in the settings because of\n```\nregion = 2\n```\nsince the old region closes in March.", []),
     ("Should we use Postgres instead of SQLite because of the load?", []),
     ("I'll use the review skill for this because the diff is large.", []),
+    # In Turkish the verb at the end tells what the agent is about to do. A recommendation, or what it cannot do, has the same form.
+    *[(text, []) for text in ("Test ise hata verip durmuş, nedenine bakıyorum.", "Eski sunucu yerine yeni sunucuyu yarın deneyeceğim.", "Kopya bozuk çıktı, bu yedek yerine öbürünü kuruyorum…",
+                              "Eski adı bırakmaya karar verdik ve belgeleri buna göre düzelteceğim.", "Bu yedek yerine öbürünü kurmayacağım.")],
+    *[(text, [text]) for text in ("Bu sunucu yerine küçük olanı öneriyorum.", "Bu sunucu yerine küçük olanı tavsiye ediyorum.", "İzin eksik olduğu için eski sunucu yerine yenisini kuramıyorum.",
+                                  "Bu sunucu yerine küçük olanı önermiyorum.", "Eski sürüm yerine yenisini kurmanı tavsiye etmiyorum.", "Yetkim olmadığı için eski anahtar yerine yenisini kuramayacağım.",
+                                  "Eski sunucu yerine yenisini kurdum.", 'Metinde "yazıyorum" yerine "yazacağım" kullandık.')],
     ("This is slower, because every row is read twice.", []),
     # Somebody else's words and examples are no statement, own words around them are one.
     *[(text, []) for text in ('"We decided to use PostgreSQL instead of SQLite, because ..." is never found.', "The title says 'We decided to keep SQLite' in small letters.",

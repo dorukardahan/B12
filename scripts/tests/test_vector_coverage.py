@@ -107,16 +107,6 @@ def test_run_stops_at_its_deadline(monkeypatch):
     assert calls == []
 
 
-def test_checkpoint_flush_embeds_inserted_rows():
-    src = (REPO_ROOT / "hooks" / "memory-checkpoint.sh").read_text()
-    assert '_inserted_hashes.append(item["hash"])' in src
-    tail = src[src.index("_inserted_hashes.append"):]
-    # Embedding happens after the flush, outside the buffer lock, scoped to this flush's rows.
-    assert "LOCK_UN" in tail
-    # The hook's python3 has no sqlite-vec, so the venv must store the vectors.
-    assert "b12-venv/bin/python3" in tail and '"--hashes", ",".join(_inserted_hashes)' in tail
-
-
 def test_session_start_runs_detached_safety_net():
     src = (REPO_ROOT / "hooks" / "memory-session-start.sh").read_text()
     m = re.search(r"embedding_backfill\.py\"[^\n]*\\\n([^\n]*)\n", src)

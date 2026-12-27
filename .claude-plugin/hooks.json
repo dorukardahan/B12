@@ -57,18 +57,6 @@
         ]
       }
     ],
-    "FileChanged": [
-      {
-        "matcher": "CLAUDE.md|CLAUDE.local.md|MEMORY.md",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.B12/hooks/memory-file-changed.sh",
-            "timeout": 9
-          }
-        ]
-      }
-    ],
     "UserPromptSubmit": [
       {
         "hooks": [
@@ -162,16 +150,6 @@
           {
             "type": "command",
             "command": "~/.B12/hooks/memory-working-context.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.B12/hooks/memory-proactive-surface.sh",
             "timeout": 10
           }
         ]

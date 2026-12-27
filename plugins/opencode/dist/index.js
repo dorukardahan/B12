@@ -29,6 +29,46 @@ function effectiveSearchMode(mode) {
 
 // src/lib/scrubber.ts
 var IMPORTANCE_BASELINE = 0.5;
+var QUOTE = String.raw`[\x60'\"]`;
+var CLOSED = String.raw`(?:[\x60'\"*,;:.)}\]>]{0,6}(?:\s|$)|[,;:)}\]>]{1,4}\\{0,3}[\x60'\"{\[<]|/?>|\)[.;,)\]]` + String.raw`|[,;&]\s?[a-z\u0131\u0130_]{2,30}[=:]|\\[nrt])`;
+var STOP = String.raw`(?=[;,.:)}\]>*]{0,6}(?:\s|$|\\[nrt]|\\{0,3}${QUOTE}${CLOSED}))`;
+var NEXT = String.raw`\\{0,3}[\x60'\"][a-z0-9\u0131\u0130_.$ \-]{1,40}\\{0,3}[\x60'\"]\s{0,3}:`;
+var CHAR = String.raw`(?:[^\s\x60'\",{]|[,{](?!${NEXT})|${QUOTE}(?!${CLOSED}))`;
+var KEY_CHAR = String.raw`(?:[^\s\x60'\"\\,;{]|[,;](?!\s|$|${NEXT}|[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{1,30}[=:])|{(?!${NEXT})` + String.raw`|\\(?!\\{0,3}${QUOTE}${CLOSED})|${QUOTE}(?!${CLOSED}))`;
+var IS = String.raw`[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])`;
+var IS_LONG = String.raw`[\s\x60*'\"]{0,40}`;
+var ALIAS = String.raw`[ \t]{1,9}\*[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}${STOP}`;
+var ARGUMENT = String.raw`(?:\"[^\"\n]{0,80}\"|'[^'\n]{0,80}'|[^\s()\[\]'\"]` + String.raw`|(?<=[,=+|:*/?&%<>\-])\s{1,30}(?!\s)|(?<![,=+|:*/?&%<>\-\s])\s(?=[=+|*/?&%<>:\-]))`;
+var ARGUMENTS = String.raw`(?:${ARGUMENT}|\(${ARGUMENT}{0,80}\)|\[${ARGUMENT}{0,80}\]){0,200}`;
+var BRACKETS = String.raw`(?:\(${ARGUMENTS}\)|\[${ARGUMENTS}\]|<(?:[a-z0-9\u0131\u0130_.,|?\[\] ]|<[a-z0-9\u0131\u0130_.,|?\[\] ]{0,60}>){0,60}>)`;
+var NAME = String.raw`[a-z\u0131\u0130_]{1,40}(?:[0-9]{1,3}[a-z\u0131\u0130_]{1,40}){0,2}[0-9]{0,3}`;
+var CALL = String.raw`${NAME}(?:\.${NAME}){0,5}${BRACKETS}(?:\.${NAME}|${BRACKETS}){0,5}${STOP}`;
+var PARTS = String.raw`_{0,2}[a-z\u0131\u0130]{2,30}[0-9]{0,3}(?:[._]{1,2}[a-z\u0131\u0130]{1,30}(?:[0-9]{1,3}[a-z\u0131\u0130]{1,30})?[0-9]{0,3}){1,6}`;
+var LONG_CALL = String.raw`${PARTS}(?:${BRACKETS}(?:\.${NAME}|${BRACKETS}){0,5}${STOP}|[(\[]\s{0,3}(?:[\r\n]|$))`;
+var IN_BRACES = String.raw`(?:\"[^\"\n]{0,80}\"|'[^'\n]{0,80}'|[^\s{}'\"]|(?<=[,=+|:?{])\s{1,30}(?!\s)|(?<![,=+|:?{\s])\s(?=[|=+?:}]))`;
+var PLACEHOLDER = String.raw`\[REDACTED:|r?fr?['\"][^\n'\"]{0,80}\{[a-z\u0131\u0130_]|<[^<>\n\x60'\"]{1,80}>${STOP}|</[a-z\u0131\u0130]|\$\(\s?[a-z0-9\u0131\u0130_./\-]{1,60}[\s)]|\$\{{1,2}\s?[a-z\u0131\u0130_]|%\([a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}\)s` + String.raw`|[$#%@]?\{(?:${IN_BRACES}|\{${IN_BRACES}{0,60}\}){0,60}\}${STOP}`;
+var DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[t_ ][0-9]{2}:?[0-9]{2}(?::?[0-9]{2})?(?:\.[0-9]{1,9})?(?:z|[+\-][0-9]{2}:?[0-9]{2})?)?${STOP}|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:z|am|pm)?${STOP}`;
+var UNIT = String.raw`(?:[kmgbtxshd%$\u20AC\u00A3\u20BA]|[kmg]i?b|ms|sec|min|px)?`;
+var COUNT = String.raw`[~+\-]?[$\u20AC\u00A3\u20BA]?[0-9][0-9.,_]{0,20}${UNIT}(?:[/:+\-][$\u20AC\u00A3\u20BA]?[0-9][0-9.,_]{0,20}${UNIT}){0,3}(?:/[a-z\u0131\u0130]{1,6}[0-9]{0,3}|\([a-z0-9\u0131\u0130]{1,6}\))?${STOP}` + String.raw`|v?[0-9]{1,4}(?:\.[0-9x]{1,4}){1,3}(?:[.+\-]?[a-z\u0131\u0130]{1,6}[.\-]?[0-9]{0,3})?${STOP}`;
+var HOST = String.raw`(?:[a-z\u0131\u0130]{1,25}[0-9]{0,3}(?:-[a-z0-9\u0131\u0130]{1,15}){0,4}\.){1,5}(?:com|org|net|io|dev|ai|app|co|cloud|edu|gov|local|internal|test|example|tr|de|uk)`;
+var ADDRESS = String.raw`[a-z\u0131\u0130][a-z0-9\u0131\u0130+.\-]{1,20}://|(?:[a-z0-9\u0131\u0130._+\-]{1,64}@)?${HOST}(?::[0-9]{1,5})?(?:/[^\s\x60'\"]{0,200})?${STOP}|localhost[:/]`;
+var FOLDERS = String.raw`\.?[a-z\u0131\u0130]{1,30}[0-9]{0,5}(?:[._\-/]{1,2}[a-z\u0131\u0130]{1,30}[0-9]{0,5}|[._\-/][0-9]{1,5}){0,12}`;
+var PATH = String.raw`[a-z\u0131\u0130]:[\\/]|/(?:etc|home|users|usr|var|run|tmp|opt|srv|mnt|app|data|dev|private|library|volumes|root|workspace|keys|secrets|config|api)/` + String.raw`|(?:~|\.{1,2})/${FOLDERS}/?(?::[0-9]{1,6})?${STOP}` + String.raw`|id_(?:rsa|dsa|ecdsa|ed25519)(?:_[a-z0-9\u0131\u0130_]{1,30})?${STOP}` + String.raw`|/?${FOLDERS}\.(?:json|ya?ml|toml|ini|conf|cfg|env|pem|key|crt|pub|p12|txt|md|csv|log|html?|py|sh|js|ts|tsx|go|rs|rb|java)(?::[0-9]{1,6})?${STOP}`;
+var ELSEWHERE = String.raw`(?:process|import\.meta)\.env\b|os\.environ\b`;
+var WORDS = String.raw`/?[a-z\u0131\u0130]{2,30}[0-9]{0,2}(?:[._\-/][a-z\u0131\u0130]{1,30}[0-9]{0,2}|[._\-/][0-9]{1,2}[a-z\u0131\u0130]?){1,8}/?${STOP}`;
+var NO_LONG_KEY = String.raw`${DATE}|${ADDRESS}|${PATH}|${ELSEWHERE}|${LONG_CALL}`;
+var NO_KEY = String.raw`${PLACEHOLDER}|${CALL}|${NO_LONG_KEY}|${COUNT}|${WORDS}|[$&][a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}${STOP}|%[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}%${STOP}` + String.raw`|![a-z\u0131\u0130_]{2,30}(?:\s|$)|[a-z\u0131\u0130_.]{1,40}\)[.,;:)]|[a-z0-9\u0131\u0130_.~%+\-]{0,7}&[a-z\u0131\u0130_]{2,30}=`;
+var NEXT_NAME = String.raw`[&;,][a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{1,30}[=:]|\\[nrt]`;
+var NO_PASSWORD = String.raw`https?://|[$*&][a-z\u0131\u0130_]{1,60}(?=[;,.]{0,3}(?:[\s\x60'\"]|$))` + String.raw`|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s` + String.raw`|\*{0,3}(?:${PLACEHOLDER}|${CALL})`;
+var BRACKET = String.raw`(?<=[a-z\u0131\u0130])[(){}<>\[\]]{1,3}[a-z\u0131\u0130]`;
+var PLAIN = String.raw`[^\s\x60'\"\\0-9!@#$%^&*+~?(){}<>\[\],;]`;
+var A_PASSWORD = String.raw`(?=(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET}))` + String.raw`(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
+var LETTER = String.raw`[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]`;
+var TERM = String.raw`(?:1password|[0-9]{1,4}[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{4,20}|(?:sha|aes|rsa|md|base|utf|rfc|iso|hmac|pbkdf|argon|blake|hs|rs|es|ps|x|ed|curve|secp|p|cp|windows|office|oauth|web|html|css|http|ipv` + String.raw`|v|level|type|version|python|php|ubuntu|ios|cve|tls|ssl)[\-_]?[0-9]{1,5}(?:[a-z\u0131\u0130]{1,4}[0-9]?)?)(?:[\-/']${LETTER}{1,20}){0,3}[!?]{0,3}${STOP}`;
+var SENTENCE_CHAR = String.raw`(?:(?![.,;:?](?:\s|$)|\)[.,;:?]{0,2}(?:\s|$)|\*{1,3}(?:[\s.,;:]|$))${CHAR})`;
+var LIKE_A_PASSWORD = String.raw`(?!${PLACEHOLDER}|${TERM}|${ADDRESS}|${PATH}|/|\$[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}${STOP}|%[0-9]|[a-z\u0131\u0130]{1,10}#[0-9]{1,6}${STOP})` + String.raw`(?=${SENTENCE_CHAR}{0,60}?${LETTER})(?=${SENTENCE_CHAR}{0,60}?[0-9])` + String.raw`(?=${SENTENCE_CHAR}{0,60}?(?:[!@#$%^&+~]|[*?](?=[a-z0-9\u0131\u0130])|[a-z\u0131\u0130][0-9]{1,20}[a-z\u0131\u0130]{1,20}[0-9])|${LETTER}{2,30}[0-9]{3}` + String.raw`|(?:${LETTER}|[0-9]){8,60}${STOP}|(?:${LETTER}|[0-9]){6}(?:-(?:${LETTER}|[0-9]){6}){2}${STOP}|(?:${LETTER}|[0-9]){6,60}(?:[\x60\"]|'(?!${LETTER})|[.,;!?)*]{0,3}(?:[\r\n]|$)|[.,;]\s))` + String.raw`(${SENTENCE_CHAR}{6,})`;
+var WORD = String.raw`(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|were|been|its|his|her|their|them|these|those|than|after|could|should|would` + String.raw`|some|most|many|each|every|everyone|without|within|through|unless|while|who|why|how|does|did|out|down|take|taken|made|makes|store|stored|paste` + String.raw`|nobody|user|users|uses|using|words|wallet|names)(?![a-z\u0131\u0130]))[a-z\u0131\u0130]{3,8}(?![a-z0-9\u0131\u0130]|['\"]\s{0,2}:)`;
+var POINT = String.raw`(?:(?:[0-9]{1,2}[.):]?|[*+\-])\s{0,3})?`;
 var PATTERNS = [
   { label: "anthropic", re: /\bsk-ant-[A-Za-z0-9_\-]{40,}\b/g },
   { label: "openai_project", re: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{40,}\b/g },
@@ -41,19 +81,47 @@ var PATTERNS = [
     label: "vendor_key",
     re: /\b(?:(?:xai|pplx)-[A-Za-z0-9]{40,}|(?:gsk|hf|npm)_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_\-]{20,})\b/g
   },
-  { label: "openai", re: /\bsk-[A-Za-z0-9]{40,}\b/g },
+  { label: "openai", re: /\bsk-[A-Za-z0-9]{32,}/g },
+  {
+    label: "vendor_key",
+    re: new RegExp(String.raw`\b(?:sk-or-(?:v[0-9]-)?[A-Za-z0-9]{40,}|sk-kimi-[A-Za-z0-9_\-]{32,}|sk_[0-9a-f]{48,}|SG\.[A-Za-z0-9_\-]{16,32}\.[A-Za-z0-9_\-]{32,64}` + String.raw`|ntn_[A-Za-z0-9]{40,}|lin_(?:api|oauth)_[A-Za-z0-9]{32,}|do[opr]_v1_[0-9a-f]{64}|whsec_[A-Za-z0-9+/]{24,}={0,2}|GOCSPX-[A-Za-z0-9_\-]{24,})`, "g")
+  },
+  {
+    label: "azure",
+    re: new RegExp(String.raw`(?<![A-Za-z0-9_.~\-])[A-Za-z0-9_.~\-]{3}[0-9]Q~[A-Za-z0-9_.~\-]{31,34}`, "g")
+  },
+  {
+    label: "discord",
+    re: new RegExp(String.raw`(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]{0,75}[0-9])[MNO][A-Za-z0-9_\-]{22,27}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,45}`, "g")
+  },
+  {
+    label: "webhook",
+    re: new RegExp(String.raw`https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_\-/]{20,}` + String.raw`|https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v[0-9]{1,2}/)?webhooks/[0-9]{5,25}/[A-Za-z0-9_\-]{20,}`, "g")
+  },
   { label: "aws_access", re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
   {
     label: "aws_secret",
     re: /aws[_\-]?secret[_\-]?(?:access[_\-]?)?key\s*[=:]\s*['"]?([A-Za-z0-9/+=]{40})['"]?/gi
   },
   { label: "bearer", re: /\bBearer\s+[A-Za-z0-9_\-.]{20,}\b/gi },
+  {
+    label: "basic",
+    re: new RegExp(String.raw`((?:[Aa]uthorization|AUTHORIZATION)[\x60*'\"]{0,4}\s{0,5}[:=]\s{0,5}[\x60'\"]{0,2}(?:[Bb]asic|BASIC)\s{1,5})` + String.raw`(?!(?:[A-Za-z]?[a-z]{1,40}|[A-Z0-9_]{1,40})(?![A-Za-z0-9+/=_\-]))([A-Za-z0-9+/_\-]{6,}={0,2})`, "g")
+  },
+  {
+    label: "basic",
+    re: new RegExp(String.raw`(\b(?:[Bb]asic|BASIC)[ \t]{1,5})(?![A-Z]?[a-z]{2,30}(?:/?[A-Z][a-z]{2,30}|/[a-z]{2,30}){0,6}[0-9]{0,4}(?![A-Za-z0-9+/=]))` + String.raw`(?=[A-Za-z0-9+/]{0,200}[a-z])(?=[A-Za-z0-9+/]{0,200}[A-Z])(?=[A-Za-z+/]{0,200}[0-9=])` + String.raw`((?:[A-Za-z0-9+/]{4}){3,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})(?![A-Za-z0-9+/=_\-]))`, "g")
+  },
+  {
+    label: "curl_user",
+    re: new RegExp(String.raw`(\b[Cc]url\b(?:(?![Cc]url|(?:&&|[|;])\s)(?:[^\n\\]|\\\n?)){0,400}?\s(?:-[A-Za-z]{0,5}u|--user)[\s=]{0,3}\\{0,3}['\"]?(?![0-9]{1,6}:[0-9]{1,6}${STOP})[^\s:'\"\\]{0,80}:)` + String.raw`(?!\$[A-Za-z_({]|<[^<>\n]{1,80}>|\[REDACTED:)(${KEY_CHAR}+)`, "g")
+  },
   { label: "jwt", re: /\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b/g },
   { label: "google_api", re: /\bAIza[A-Za-z0-9_\-]{35}\b/g },
   { label: "stripe", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
   {
     label: "pem_private_key",
-    re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----(?:[^-]|-(?!----))*(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----)?/g
+    re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[^-]*(?:-(?!----(?:BEGIN |END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY))[^-]*)*(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----)?/g
   },
   {
     label: "db_uri",
@@ -64,19 +132,45 @@ var PATTERNS = [
     re: /\bhttps?:\/\/[^:\s/@]*:(?![0-9]{1,5}[,;&'"<>|?#()])[^@\s/"<>]+@[^\s'"]+/g
   },
   {
-    label: "generic",
-    re: /(password|passwd|passphrase|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?!https?:\/\/|[$*&][a-z_]{1,60}(?=[;,.]{0,3}(?:[\s`'"]|$))|!(?:secret|vault|env|env_var|ref|sub|include|reference)\s|[^\s`'"]{0,200}[(){}<>[\]])(?=[^\s`'"]{0,200}(?:[0-9]|[!@#$%^&*+~?][^\s`'"]))([^\s`'"]{6,})/gi
+    label: "seed_phrase",
+    re: new RegExp(String.raw`((?:(?:seed|recovery|secret)[_\- ]?(?:phrase|words)|mnemonic(?:[_\- ]?phrase)?|kurtarma[_\- ](?:kel[i\u0131\u0130]meler[i\u0131\u0130]|[i\u0131\u0130]fades[i\u0131\u0130])[a-z\u0131\u0130]{0,4}|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]kel[i\u0131\u0130]meler[a-z\u0131\u0130]{0,5})` + String.raw`(?:[ \t]?\([^()\n]{1,20}\))?[\x60*'\"\\]{0,9}\s{0,9}(?:[=:]|is[\s:])(?:[ \t]?[|>][+\-]?)?[\s\x60*'\"\[\\]{0,20})` + String.raw`(${POINT}${WORD}(?:(?:[\s,;]{1,6}|\\?${QUOTE},\s{0,6}\\?${QUOTE})${POINT}${WORD}){11,23})`, "gi")
   },
   {
     label: "generic",
-    re: /((?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|password|passwd|secret|token)(?![A-Za-z0-9\u0131\u0130_\-]{0,30}[_\-](?:path|f[i\u0131\u0130]le|d[i\u0131\u0130]r|folder|url|endpo[i\u0131\u0130]nt|name|env|ref|type|model|vers[i\u0131\u0130]on|at|exp[i\u0131\u0130]res|exp[i\u0131\u0130]ry)[`*'"]*\s*[=:])(?:[_\-][A-Za-z0-9\u0131\u0130_\-]{1,30})?[`*'"]{0,9}\s{0,40}[=:][\s`*'"]{0,40}(?=[A-Za-z\u0131\u0130_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[A-Za-z\u0131\u0130])([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
+    re: new RegExp(String.raw`((?:[\u00F6o]zel[_\- ]?anahtar[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,6}|pr[i\u0131\u0130]vate[_\- ]?key)[\x60*'\"]{0,9}\s{0,9}(?:[=:]|is\s)?[\s\x60*'\"]{0,20})` + String.raw`((?:0x)?[0-9a-f]{64}(?![0-9a-z]))`, "gi")
   },
   {
     label: "generic",
-    re: /(?<![A-Za-z0-9_])(ap[i\u0131\u0130][_\-]?key|password|passwd|secret|token|parola|\u015F[i\u0131\u0130]fre|s[i\u0131\u0130]fre|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)[`*'"]*\s*[=:][\s`*'"]*([A-Za-z0-9\u0131\u0130_\-+=/.]{12,})['"]?/gi
+    re: new RegExp(String.raw`((?:password|passwd|passphrase|parola|[\u015Fs][i\u0131\u0130]fre)[a-z\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC]{0,3}${IS})(?!${NO_PASSWORD})${A_PASSWORD}`, "gi")
+  },
+  {
+    label: "generic",
+    re: new RegExp(String.raw`((?:(?<!render)(?<!multi)(?<!single)(?<!first)(?<!second)(?<!last)(?<!next)(?<!high)(?<!low)(?<!band)(?<!all)(?<!does)(?<!did)(?<!must)(?<!boarding)[_\-]pass` + String.raw`|(?<!old)pwd(?!${IS}(?:[a-z0-9\u0131\u0130_.\-]{1,30}/){1,8}[a-z0-9\u0131\u0130_.\-]{0,30}${STOP}))${IS})(?!${NO_PASSWORD}|${DATE}|(?![0-9]{1,20}${STOP})(?:${COUNT})|[~.]{0,2}/|[a-z\u0131\u0130]:\\|\$[a-z\u0131\u0130_][a-z0-9\u0131\u0130_]{0,60}(?:/|${STOP}))${A_PASSWORD}`, "gi")
+  },
+  {
+    label: "generic",
+    re: new RegExp(String.raw`((?:(?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|secret|token|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)(?!${QUOTE}{0,2}\s{0,3}(?:::|=>)|[\x60*'\"]{0,9}\s{0,40}:${ALIAS})${IS})` + String.raw`(?!\*{0,3}(?:${NO_KEY}))(?=${KEY_CHAR}{0,200}?[a-z\u0131\u0130])(?=\*{0,3}(?!\*)(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${KEY_CHAR}){0,40}?(?:[0-9]|[!@#$%^&*+~?][a-z0-9\u0131\u0130]|${BRACKET}))` + String.raw`([a-z0-9\u0131\u0130_\-.~%+/=]{8,200}(?=${NEXT_NAME})|${KEY_CHAR}{8,})`, "gi")
+  },
+  {
+    label: "generic",
+    re: new RegExp(String.raw`((?:(?:ap[i\u0131\u0130]|access|pr[i\u0131\u0130]vate|secret)[_\- ]?key|password|passwd|secret|token)` + String.raw`(?![a-z0-9\u0131\u0130_\-]{0,30}[_\-](?:path|f[i\u0131\u0130]le|d[i\u0131\u0130]r|folder|url|endpo[i\u0131\u0130]nt|name|env|ref|type|model|vers[i\u0131\u0130]on|at|exp[i\u0131\u0130]res|exp[i\u0131\u0130]ry)[\x60*'\"]*\s*[=:])(?:[_\-][a-z0-9\u0131\u0130_\-]{1,30})?` + String.raw`[\x60*'\"]{0,9}\s{0,40}[=:](?!${ALIAS})${IS_LONG})(?!${NO_LONG_KEY})(?=[a-z\u0131\u0130_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[a-z\u0131\u0130])(?=[a-z0-9\u0131\u0130_\-+=/.]{12})` + String.raw`([a-z0-9\u0131\u0130_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`, "gi")
+  },
+  {
+    label: "generic",
+    re: new RegExp(String.raw`((?<![a-z0-9_\u0131\u0130\u00E7\u011F\u00F6\u015F\u00FC])(?:(?:ap[i\u0131\u0130][_\-]?key|secret|token|g[i\u0131\u0130]zl[i\u0131\u0130][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` + String.raw`|(?:password|passwd|parola|[\u015Fs][i\u0131\u0130]fre)[\x60*'\"]*\s*[=:](?!${IS_LONG}${LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9\u0131\u0130_\-+=/.]{12})` + String.raw`([a-z0-9\u0131\u0130_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`, "gi")
+  },
+  {
+    label: "generic",
+    re: new RegExp(String.raw`((?<![a-z0-9_\u00E7\u011F\u0131\u0130\u00F6\u015F\u00FC])(?:(?:password|passwd|passphrase|pwd)(?:[ \t]{1,3}(?:of|for|to|on|in|at)[ \t](?:[^\n.!?]|[.!?](?!\s)){1,40}?)?[ \t]{1,3}is(?:[ \t]{1,3}now)?:?` + String.raw`|(?:parola|[\u015Fs][i\u0131\u0130]fre)(?:s[i\u0131\u0130](?:n[i\u0131\u0130])?|m[i\u0131\u0130]z|n[i\u0131\u0130]z|y[i\u0131\u0130]|m|n)?)[ \t]{1,3}[\x60*'\"(]{0,4})${LIKE_A_PASSWORD}`, "gi")
   }
 ];
-var VALUE_GROUP = { aws_secret: 1, generic: 2 };
+var VALUE_GROUP = {
+  aws_secret: 1,
+  basic: 2,
+  curl_user: 2,
+  seed_phrase: 2,
+  generic: 2
+};
 function scrubDisabled() {
   const v = typeof process !== "undefined" && process.env && process.env.B12_DISABLE_PII_SCRUB || "";
   return ["1", "true", "yes"].includes(String(v).toLowerCase());
@@ -976,9 +1070,9 @@ import { homedir as homedir2 } from "os";
 function runPython(script, args, input, timeout) {
   const hookDir = process.env.B12_HOOK_DIR || join3(homedir2(), ".B12", "hooks");
   const venvPython = join3(homedir2(), ".local", "b12-venv", "bin", "python3");
-  const { PATH, HOME, B12_DISABLE_PII_SCRUB } = process.env;
+  const { PATH: PATH2, HOME, B12_DISABLE_PII_SCRUB } = process.env;
   return new Promise((resolve, reject) => {
-    const child = execFile(existsSync3(venvPython) ? venvPython : "python3", [join3(hookDir, "scripts", script), ...args], { timeout, maxBuffer: Infinity, env: { PATH, HOME, B12_DISABLE_PII_SCRUB, PYTHONUTF8: "1" } }, (err, stdout, stderr) => {
+    const child = execFile(existsSync3(venvPython) ? venvPython : "python3", [join3(hookDir, "scripts", script), ...args], { timeout, maxBuffer: Infinity, env: { PATH: PATH2, HOME, B12_DISABLE_PII_SCRUB, PYTHONUTF8: "1" } }, (err, stdout, stderr) => {
       if (!err)
         resolve(stdout);
       else if (err.killed)

@@ -72,5 +72,5 @@ case "$TEAM_ID" in
   *[!A-Za-z0-9_-]*) echo '{}'; exit 0 ;;
 esac
 
-printf '%s\n' "$TEAM_PAYLOAD" >"$STATE_DIR/team-${TEAM_ID}.json" 2>/dev/null || true
+printf '%s\n' "$TEAM_PAYLOAD" | b12_scrub --json >"$STATE_DIR/team-${TEAM_ID}.json" 2>/dev/null || true   # a task can hold a key
 echo '{}'

@@ -101,16 +101,27 @@ def test_only_known_b12_names_count_as_legacy_b12_hooks(tmp_path):
     assert not any(h["command"] in commands for h in legacy)
 
 
-def test_the_retired_failure_hook_is_unregistered(tmp_path):
-    # It stored the raw output of failed commands. A hook of another tool for the same event stays.
+@pytest.mark.parametrize("event, name", [("PostToolUseFailure", "memory-tool-failure.sh"), ("FileChanged", "memory-file-changed.sh")])
+@pytest.mark.parametrize("folder", ["~/.B12/hooks", "~/.claude/hooks"])
+def test_a_retired_hook_is_unregistered(event, name, folder, tmp_path):
+    # They stored the raw output of failed commands, and the first lines of an edited CLAUDE.md. A hook of another tool for the same event stays.
     setup = tmp_path / ".claude"
     setup.mkdir()
-    mine = {"type": "command", "command": "/opt/tools/on-failure"}
-    (setup / "settings.json").write_text(json.dumps({"hooks": {"PostToolUseFailure": [
-        {"hooks": [{"type": "command", "command": "~/.B12/hooks/memory-tool-failure.sh", "timeout": 8}, mine]}]}}))
-    assert _install(setup, tmp_path)["hooks"]["PostToolUseFailure"] == [{"hooks": [mine]}]
-    plugin = json.loads((REPO_ROOT / ".claude-plugin" / "hooks.json").read_text())["hooks"]
-    assert not any("memory-tool-failure" in c for c in _commands(TEMPLATE_HOOKS) + _commands(plugin))
+    mine = {"type": "command", "command": "/opt/tools/my-hook"}
+    (setup / "settings.json").write_text(json.dumps({"hooks": {event: [{"hooks": [{"type": "command", "command": f"{folder}/{name}", "timeout": 8}, mine]}]}}))
+    assert _install(setup, tmp_path)["hooks"][event] == [{"hooks": [mine]}]
+    for hooks in REGISTERED:
+        assert not any(name in c for c in _commands(hooks))
+
+
+REGISTERED = [TEMPLATE_HOOKS, *(json.loads((REPO_ROOT / path).read_text())["hooks"] for path in (".claude-plugin/hooks.json", "hooks/hooks.json"))]
+
+
+@pytest.mark.parametrize("hooks", REGISTERED, ids=["settings", "plugin", "plugin with its own hooks"])
+def test_no_lookup_after_a_command(hooks):
+    # It read a field that Claude Code does not send, so it never found an error. Files are still looked up, before they are read.
+    asks = lambda event: [g.get("matcher") for g in hooks[event] if "memory-proactive-surface" in str(g)]
+    assert asks("PostToolUse") == [] and len(asks("PreToolUse")) == 1
 
 
 def test_merge_is_idempotent(tmp_path):

@@ -90,16 +90,6 @@
         ]
       },
       {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "B12_HOOK_DIR=${CLAUDE_PLUGIN_ROOT}/hooks ${CLAUDE_PLUGIN_ROOT}/hooks/memory-proactive-surface.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
         "hooks": [
           {
             "type": "command",

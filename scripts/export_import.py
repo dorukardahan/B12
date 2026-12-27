@@ -22,7 +22,7 @@ from typing import Callable, Optional
 try:
     from shared_patterns import content_hash as _content_hash
     from shared_patterns import exact_tag_param, exact_tag_predicate
-    from b12_pii_scrubber import scrub as _scrub_pii
+    from b12_pii_scrubber import scrub as _scrub_pii, scrub_all as _scrub_json_value
 except ImportError:
     import hashlib
     def _content_hash(text: str) -> str:
@@ -35,6 +35,7 @@ except ImportError:
         return f"%,{escaped.strip()},%"
     def _scrub_pii(text: str) -> str:
         return text
+    _scrub_json_value = _scrub_pii
 
 B12_VERSION = "11.74.0"
 SCHEMA_VERSION = 1
@@ -466,16 +467,6 @@ def _import_memory(
         ),
     )
     return conn.total_changes > 0
-
-
-def _scrub_json_value(value):
-    if isinstance(value, str):
-        return _scrub_pii(value)
-    if isinstance(value, list):
-        return [_scrub_json_value(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _scrub_json_value(item) for key, item in value.items()}
-    return value
 
 
 def _scrub_tags(tags) -> str:

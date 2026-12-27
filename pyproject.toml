@@ -80,6 +80,7 @@ py-modules = [
     "b12_scheduler",
     "b12_token_budget",
     "build_classifier_corpus",
+    "capture_buffer",
     "codex_session_end",
     "consolidation_engine",
     "contradiction_resolver",

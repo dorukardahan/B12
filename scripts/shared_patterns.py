@@ -226,6 +226,33 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.strip().lower().encode("utf-8")).hexdigest()
 
 
+_LABEL_RE = re.compile(r"^\[[^\]]{2,60}\]\s+")
+
+
+def without_label(text: str) -> str:
+    """The statement alone, without the "[Decision] " or "[subagent:Explore] " that a hook has put before it."""
+    return _LABEL_RE.sub("", text.strip())
+
+
+def rows_with_statement(db, text: str) -> list:
+    """id, tags and deleted_at of the memories that hold this statement, under whatever label, without those that have left the
+    search by their age."""
+    return db.execute(
+        "SELECT id, COALESCE(tags, ''), deleted_at FROM memories WHERE (deleted_at IS NOT NULL OR valid_until IS NULL OR valid_until > datetime('now'))"
+        " AND lower(CASE WHEN content LIKE '[%] %' THEN ltrim(substr(content, instr(content, '] ') + 2)) ELSE content END) = lower(?)",
+        (without_label(text),)).fetchall()
+
+
+def statement_is_known(db, text: str, project: str) -> bool:
+    """True when the store has this statement: several hooks pick up the same sentence. One that was deleted or made private
+    does not come back either; one that has left the search by its age may be stored again. When only another project has it,
+    the memory gets the tag of this one as well, so that a search in either finds it. The caller commits."""
+    rows, tag = rows_with_statement(db, text), f"proj:{project}"
+    if rows and project and not any(deleted or "proj:" not in tags or f",{tag}," in f",{tags}," for _, tags, deleted in rows):
+        db.execute("UPDATE memories SET tags = tags || ',' || ? WHERE id = ?", (tag, rows[0][0]))
+    return bool(rows)
+
+
 def escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -571,6 +598,11 @@ _LEANS_BACK_RE = re.compile(
 _NEXT_STEP_RE = re.compile(
     r"^(?:(?:now |next,? )?(?:I['’]ll|I will|I['’]m going to|let me)|if you (?:want|like)|şimdi|birazdan|istersen)\b",
     re.IGNORECASE)
+# In Turkish the verb stands at the end, so there it shows: "..., nedenine bakıyorum.", "... yarın deneyeceğim." What the
+# agent recommends or thinks, and what it can or cannot do, says something in the same form.
+_NEXT_STEP_AT_END_RE = re.compile(
+    r"(?<!öner)(?<!önerm)(?<!düşün)(?<!düşünm)(?<!tavsiye ed)(?<!tavsiye etm)(?<!tercih ed)(?<!tercih etm)(?<![ae]bil)(?<![ae]m)(?<![ae]m[ae]y)"
+    r"(?:[ıiuü]yorum|[ae]c[ae][ğg][ıi]m)\W*$", re.IGNORECASE)
 
 
 _CUT_RE = re.compile(r'(?<=[.!?…])([%s]*)\s|()\n(?=\s*\n|\s*[-*•] )' % re.escape(_CLOSERS))
@@ -724,7 +756,8 @@ def extract_statements(text, patterns, limit=20, max_len=450, min_words=4, lates
             while first and i - first < 8 and _LEANS_BACK_RE.match(sentences[first].lstrip(_OPENERS)):
                 first -= 1
             opening, statement = sentences[first].lstrip(_OPENERS), ' '.join(sentences[first:i + 1])
-            if (_LEANS_BACK_RE.match(opening) or (_NEXT_STEP_RE.match(opening) and patterns[rank][1] != 'next_step')
+            next_step = _NEXT_STEP_RE.match(opening) or _NEXT_STEP_AT_END_RE.search(own_words[i])
+            if (_LEANS_BACK_RE.match(opening) or (next_step and patterns[rank][1] != 'next_step')
                     or not (first == i or _is_whole(sentences[first].replace('?', '.'), begins and not first, False))
                     or not 5 * min_words <= len(statement) <= max_len or len(statement.split()) < min_words
                     or looks_like_code(re.sub(r'`[^`]*`', 'x', statement), min_words)):

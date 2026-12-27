@@ -43,6 +43,7 @@ if [ -f "$ACTIVE_GOAL_FILE" ] && [ -n "$LAST" ]; then
   PROG_FILE="$STATE_DIR/codex-goal-progress-${SID}.log"
   {
     printf '\n[%s] turn=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${TURN_ID:-?}"
+    LAST=$(printf '%s' "$LAST" | b12_scrub)
     printf '%s\n' "${LAST:0:600}"
   } >> "$PROG_FILE" 2>/dev/null || true
 fi

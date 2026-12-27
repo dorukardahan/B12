@@ -76,12 +76,12 @@ def _buffer_after(tmp_path: Path, payload: dict) -> list[str]:
 
 def test_hook_keeps_the_reason_and_drops_command_pieces(tmp_path):
     items = _buffer_after(tmp_path, {
-        "session_id": "cp-prose-test", "cwd": str(tmp_path), "tool_name": "Bash",
-        "tool_input": {"command": "slack_export.py C0 --since 2026-07-16 --full 2>&1 | tail -8 && "
-                                  "git commit -m 'Pin the cache because the old key leaked into the logs'"},
-        "tool_result": ("We kept SQLite because it needs no server and the data fits on one machine.\n"
-                        "rerun: since 2026-09-20 --full --no-meta 2>&1 | tail -2\n"),
+        "session_id": "cp-prose-test", "cwd": str(tmp_path), "tool_name": "Write",
+        "tool_input": {"file_path": "/w/notes.md", "command": "git commit -m 'Pin the cache because the old key leaked into the logs'",
+                       "content": ("We kept SQLite because it needs no server and the data fits on one machine.\n"
+                                   "rerun: since 2026-09-20 --full --no-meta 2>&1 | tail -2\n")},
+        # A file or a web page that a tool returns: nobody of this session has said it
+        "tool_result": "We moved to MariaDB because the old server is too slow for all the reports.",
+        "tool_response": "We moved to MariaDB because the old server is too slow for all the reports.",
     })
-    assert any("because it needs no server" in i for i in items), items
-    assert not any("2026-07-16" in i or "2>&1" in i for i in items), items
-    assert not any("old key leaked" in i for i in items), items  # commands are not scanned at all
+    assert items == ["We kept SQLite because it needs no server and the data fits on one machine."]
