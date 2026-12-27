@@ -216,9 +216,6 @@ def store_memory(db_path, content, metadata_str, tags, embedding=None, memory_ty
     except Exception:
         pass  # keep caller metadata if the scorer is unavailable (prior behavior)
 
-    if session_forgotten(str(json.loads(metadata_str).get("session_id") or "")):   # while the model was working
-        return None
-
     hash_input = content.strip().lower().encode() + b"|" + (hash_salt or "").encode()
     content_hash = hashlib.sha256(hash_input).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
@@ -562,8 +559,6 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
         "git_repo_url": info.git_repo_url,
     })
     embedding = get_embedding(summary[:1000])
-    if session_forgotten(info.session_id):   # it may have happened while the model was loading
-        return {"status": "skip", "reason": "forgotten"}
     summary_id = store_memory(
         db_path, summary, metadata, tags, embedding,
         memory_type='session_summary', hash_salt=git_tags,
@@ -629,7 +624,7 @@ def process_rollout(rollout_path: str, force: bool = False) -> dict:
                 micro_count += 1
 
     # Write summary file (same location as Claude Code summaries)
-    if session_forgotten(info.session_id):
+    if session_forgotten(info.session_id):   # while the model was working; the store refuses such rows itself
         return {"status": "skip", "reason": "forgotten"}
     summary_dir = os.path.join(get_data_dir(), 'memory-summaries')
     os.makedirs(summary_dir, exist_ok=True)

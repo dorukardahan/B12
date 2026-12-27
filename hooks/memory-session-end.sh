@@ -699,7 +699,7 @@ with open(summary_file, 'r') as f:
 _hook_dir = os.environ.get('B12_HOOK_DIR', os.path.expanduser('~/.B12/hooks'))
 sys.path.insert(0, os.path.join(_hook_dir, 'scripts'))
 try:
-    from shared_patterns import is_usable_session_id, session_forgotten
+    from shared_patterns import is_usable_session_id
 except ImportError:
     # Identity validation is mandatory for canonical SessionEnd summaries.
     # Keep the on-disk summary, but fail closed before embedding or DB writes.
@@ -807,8 +807,6 @@ try:
     import numpy as np
 
     embedding_bytes = encode_texts([content])[0]
-    if session_forgotten(session_id):   # it may have happened while the model was loading
-        raise SystemExit
 
     now = datetime.now(timezone.utc)
     tags = f"proj:{project_name},user:{setup_context},session-summary,{now.strftime('%Y-%m')}"
@@ -974,8 +972,6 @@ try:
             pass
 
         micro_emb_bytes = encode_texts(micro_texts)
-        if session_forgotten(session_id):
-            raise SystemExit
         for i, text in enumerate(micro_texts):
             mem_type, imp, _section_hdr = micro_meta[i]
             m_hash = hashlib.sha256(text.strip().lower().encode('utf-8')).hexdigest()

@@ -179,6 +179,7 @@ try:
 except OSError:
     pass
 PYEOF
+b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
 } >/dev/null 2>&1 &
 disown
 

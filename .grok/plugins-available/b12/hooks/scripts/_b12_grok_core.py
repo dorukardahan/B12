@@ -222,8 +222,6 @@ def store_items(items):
                 ).rowcount
                 continue
             emb = _daemon_encode(content)
-            if session_forgotten(json.loads(meta_str).get("session_id") or ""):   # while the model was working
-                break
             try:
                 if emb is not None and vec_ok:
                     result = merge_or_insert(conn, content, ch, tags, memory_type, metadata, emb, now, db_path=db_path)

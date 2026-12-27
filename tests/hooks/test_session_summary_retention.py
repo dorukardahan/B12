@@ -136,9 +136,6 @@ def is_usable_session_id(value):
         and value == value.strip()
         and value.lower() not in UNUSABLE
     )
-
-def session_forgotten(session_id):
-    return False
 """,
         encoding="utf-8",
     )

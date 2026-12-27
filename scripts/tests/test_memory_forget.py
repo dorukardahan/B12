@@ -87,15 +87,20 @@ def test_a_private_memory_is_seen_nowhere(store):
 WAYS_BACK = {
     "stored again": lambda s, digest: s.call("memory_store", KEY, {"tags": ["proj:demo"]}),
     "undeleted": lambda s, digest: s.call("memory_update", digest, {"deleted_at": None}),
-    "imported": lambda s, digest: _import(s, "merge"),
-    "imported in place of all": lambda s, digest: _import(s, "replace"),
+    "imported": lambda s, digest: _import(s, "merge") and None,
+    "imported in place of all": lambda s, digest: _import(s, "replace") and None,
 }
 
 
-def _import(store, mode):
-    archive = store.path.with_name("old.b12")
-    archive.write_text("\n".join(json.dumps(r) for r in ({"_type": "manifest", "count": 1, "schema": 1}, {"_type": "memory", "content": KEY, "tags": "proj:demo", "memory_type": "decision"})))
-    export_import.import_memories(str(store.path), str(archive), mode)
+def _import(store, mode, *more):
+    """An archive with KEY, a memory that nobody has hidden, and `more`. Returns how many were imported."""
+    records = [{"_type": "manifest", "count": 2 + len(more), "schema": 1}, *({"_type": "memory", "tags": "proj:demo", "memory_type": "decision", **r} for r in ({"content": KEY}, {"content": "The oven is new."}, *more))]
+    with gzip.open(store.path.with_name("old.b12"), "wt") as archive:
+        archive.write("\n".join(map(json.dumps, records)))
+    done = export_import.import_memories(str(store.path), str(store.path.with_name("old.b12")), mode)
+    assert not done.errors and "The oven is new." in store.live()
+    store.call("memory_delete", store.rows("SELECT content_hash FROM memories WHERE content = 'The oven is new.'")[0][0])
+    return done.memories_imported
 
 
 @pytest.mark.parametrize("way", WAYS_BACK)
@@ -489,11 +494,29 @@ def test_a_start_does_not_wait_for_a_writer(store):
         assert not [sql for sql in asked if sql.lstrip().startswith("UPDATE")]
 
 
+@pytest.mark.parametrize("listed", [SESSION, SESSION[:12]])
+def test_the_store_refuses_late_rows_of_a_forgotten_session(listed, store):
+    """From a hook that waited for the model, from a plugin, from an import."""
+    store.call("memory_forget", listed, mode="forget_session")
+    insert = "INSERT {} INTO memories (content, content_hash, metadata) VALUES ('The pot is blue.', 'h1', ?)"
+    row = json.dumps({"session_id": SESSION})
+    with store.opened() as db:
+        with pytest.raises(sqlite3.IntegrityError, match="told to forget"):
+            db.execute(insert.format(""), (row,))
+        with pytest.raises(sqlite3.IntegrityError, match="told to forget"):
+            upsert_session_summary(db, session_id=SESSION, content="The pot was painted.", tags="", metadata={}, embedding_bytes=None, now=1.0)
+    assert _import(store, "merge", {"content": "The pot was imported.", "metadata": {"session_id": SESSION}}) == 2 and store.live() == [KEY]
+    with pytest.raises(Exception, match="told to forget"):
+        store.add("The pot is mine.", session_id=SESSION)
+    store.call("memory_forget", listed, mode="restore")
+    with store.opened() as db:
+        db.execute(insert.format("OR IGNORE"), (row,))
+    assert "The pot is blue." in [r[0] for r in store.rows("SELECT content FROM memories WHERE deleted_at IS NULL")]
+
+
 def test_a_count_of_what_was_imported_leaves_out_what_stays_hidden(store):
     store.call("memory_forget", store.add(KEY))
-    archive = store.path.with_name("old.b12")
-    archive.write_text("\n".join(json.dumps(r) for r in ({"_type": "manifest", "count": 1, "schema": 1}, {"_type": "memory", "content": KEY, "tags": "proj:demo", "memory_type": "decision"})))
-    assert [export_import.import_memories(str(store.path), str(archive), mode).memories_imported for mode in ("merge", "replace")] == [0, 0]
+    assert [_import(store, mode) for mode in ("merge", "replace")] == [1, 1] and store.live() == []
 
 
 @pytest.mark.parametrize("step", ["_flag_contradiction", "_apply_dedup", "_apply_merge"])

@@ -424,6 +424,17 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
             SELECT RAISE(IGNORE);
         END
     """)
+    # A hook that waited for the model, or a plugin, can still bring a row when its session has been forgotten.
+    db.execute("CREATE TABLE IF NOT EXISTS b12_forgotten_sessions (id TEXT PRIMARY KEY)")
+    db.execute("""
+        CREATE TRIGGER IF NOT EXISTS b12_forgotten_sessions_stay_out
+        BEFORE INSERT ON memories
+        WHEN CASE WHEN json_valid(NEW.metadata) THEN EXISTS (SELECT 1 FROM b12_forgotten_sessions
+            WHERE id IN (json_extract(NEW.metadata, '$.session_id'), substr(json_extract(NEW.metadata, '$.session_id'), 1, 12))) END
+        BEGIN
+            SELECT RAISE(ABORT, 'B12: memory_forget was told to forget this session');
+        END
+    """)
     # Up to v11.87 memory_forget only set the tag `private`, and every search still showed the memory. The audit rows of
     # those versions name what they tagged and have a key that later ones do not. It is taken away here, so that this
     # happens once: a tag `private` that somebody chooses later hides nothing.
@@ -2030,18 +2041,24 @@ def _metadata_value(*keys: str) -> str:
     return f"CASE WHEN json_valid(metadata) THEN CAST(COALESCE({values}, NULL) AS TEXT) END"
 
 
-def _forgotten_sessions(new: list[str] | None = None) -> list[str]:
-    """The sessions about which the hooks note nothing (b12_session_forgotten in hooks/_b12_common.sh): the id of one per
-    line, or the first twelve characters of it, in a file beside the store, which all setups of a user share."""
+def _forgotten_sessions(db, new: list[str] | None = None) -> list[str]:
+    """The sessions of which nothing is stored any more (trigger b12_forgotten_sessions_stay_out): the id of each, or the
+    first twelve characters of it. The hooks read a copy of the table in a file beside the store, which all setups of a
+    user share (b12_session_forgotten in hooks/_b12_common.sh)."""
     path = Path(DB_PATH).with_name("forgotten-sessions")
     if new is not None:
+        db.execute("DELETE FROM b12_forgotten_sessions")
+        db.executemany("INSERT INTO b12_forgotten_sessions VALUES (?)", [(s,) for s in new])
         path.write_bytes("".join(f"{s}\n" for s in new).encode())
-    return path.read_text(encoding="utf-8", errors="replace").split() if path.exists() else []
+        return new
+    listed = [r[0] for r in db.execute("SELECT id FROM b12_forgotten_sessions ORDER BY rowid")]
+    copy = path.read_text(encoding="utf-8", errors="replace").split() if path.exists() else []
+    return listed + [s for s in copy if s not in listed]
 
 
 def _known_sessions(db) -> set[str]:
     """The ids that rows, tags and the list of forgotten sessions name."""
-    known = {r[0] for r in db.execute(f"SELECT DISTINCT {_metadata_value('session_id')} FROM memories")} | set(_forgotten_sessions())
+    known = {r[0] for r in db.execute(f"SELECT DISTINCT {_metadata_value('session_id')} FROM memories")} | set(_forgotten_sessions(db))
     for (tags,) in db.execute("SELECT tags FROM memories WHERE tags LIKE '%session:%'"):
         known |= {tag.strip()[8:] for tag in tags.split(",") if tag.strip().startswith("session:")}
     return known - {None}
@@ -2134,7 +2151,7 @@ async def memory_forget(
         its_session, hidden_by = _metadata_value("session_id"), _metadata_value("b12_private.by")
         rows = f"SELECT *, {its_session} AS session, {hidden_by} AS hidden_by FROM memories WHERE"
         session, by, more = target, "memory", ""
-        listed = _forgotten_sessions()
+        listed = _forgotten_sessions(db)
         if mode in ("forget_session", "restore") and len(target) == 12:
             whole = sorted(s for s in _known_sessions(db) if s.startswith(target))
             if len(whole) > 1:
@@ -2144,7 +2161,7 @@ async def memory_forget(
             by, names = f"session:{session}", _names_of_session(db, session)
             found = db.execute(f"{rows} deleted_at IS NULL AND ({_metadata_value('session_id', 'source_session', 'session')} IN (?, ?) "
                                "OR instr(',' || replace(tags, ' ', '') || ',', ',session:' || ? || ',') > 0)", (session, names[-1], session)).fetchall()
-            _forgotten_sessions([s for s in listed if s != session] + [session])
+            _forgotten_sessions(db, [s for s in listed if s != session] + [session])
             _drop_notes_of(names)
             if len(names) == 1:
                 more = " Another session begins with the same 12 characters, so files that name it only by these were left."
@@ -2153,7 +2170,7 @@ async def memory_forget(
                                (target, f"session:{session}", f"session:{session[:12]}")).fetchall()
             others = [s for s in listed if s not in (session, session[:12])]
             if len(others) < len(listed):
-                _forgotten_sessions(others)
+                _forgotten_sessions(db, others)
                 more = " The hooks note again what happens in the session."
             elif not found:
                 return f"Nothing private found: {target[:16]}"

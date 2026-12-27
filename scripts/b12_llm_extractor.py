@@ -408,8 +408,6 @@ def _write_candidates(
             if emb is None:
                 _log_error("embedding unavailable; skipping insert")
                 continue
-            if session_forgotten(session_id):   # while the provider or the model was working
-                break
 
             tags = ",".join(
                 [

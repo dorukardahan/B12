@@ -51,7 +51,6 @@ mkdir -p "$CHECKPOINT_DIR" 2>/dev/null
 
 BUFFER_FILE="$CHECKPOINT_DIR/.buffer-${SESSION_ID:0:12}.jsonl"
 if b12_session_forgotten "$SESSION_ID"; then
-  rm -f "$BUFFER_FILE"   # a hook that was still at work may have written into it
   echo '{}'
   exit 0
 fi
@@ -228,19 +227,11 @@ try:
         IMPLICIT_DECISION_RE, REASON_RE, BLOCKER_RE,
         DB_PATH, content_hash, validate_metadata,
         summary_filter, classify_by_prefix, clip, extract_statements, leading_sentences,
-        session_forgotten,
     )
 except ImportError:
     # shared_patterns not available — skip silently
     _q5_final_phase = "import_fail"
     sys.exit(0)
-
-def _stop_if_forgotten():
-    """The classifier can take seconds, and memory_forget may have come in between."""
-    if session_forgotten(sys.argv[10]):
-        if os.path.exists(buffer_file):
-            os.remove(buffer_file)
-        sys.exit(0)
 
 # Scrub secrets BEFORE buffering: items are appended to .buffer-*.jsonl under
 # memory-staging and can sit there across invocations (until >=3 accumulate or
@@ -263,7 +254,6 @@ prefix_result = classify_by_prefix(scan_text)
 prefix_text = leading_sentences(scan_text) if prefix_result else ""
 if prefix_text:
     h = content_hash(prefix_text)
-    _stop_if_forgotten()
     with open(buffer_file, "a") as f:
         f.write(json.dumps({
             "content": _pii_scrub(prefix_text),
@@ -329,7 +319,6 @@ if not prefix_classified:
                 m["category"] = classified
 
     # ── Append regex matches to buffer ───────────────────────────
-    _stop_if_forgotten()
     with open(buffer_file, "a") as f:
         for m in matches:
             m["content"] = _pii_scrub(m.get("content", ""))
@@ -368,8 +357,6 @@ try:
     conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("BEGIN IMMEDIATE")   # memory_forget holds this lock while it lists a session
-    _stop_if_forgotten()
 
     # PII / secret scrub before store (parity with write_time_merge & session-end).
     # scripts_dir is already on sys.path (see above); honors B12_DISABLE_PII_SCRUB=1.
@@ -556,6 +543,7 @@ if _inserted_hashes and os.access(_venv_python, os.X_OK):
         pass
 
 PYEOF
+b12_session_forgotten "$SESSION_ID" && rm -f "$BUFFER_FILE"   # it may have waited for the lock, or for the model
 } >/dev/null 2>&1 &
 disown
 

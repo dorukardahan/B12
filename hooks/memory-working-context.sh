@@ -143,6 +143,7 @@ with open(tmp, 'w') as f:
     json.dump(wm, f)
 os.rename(tmp, wm_file)
 PYEOF
+b12_session_forgotten "$SESSION_ID" && grep -qF "$SESSION_ID" "$WM_FILE" && rm -f "$WM_FILE"   # it may have waited for the lock
 } >/dev/null 2>&1 &
 disown
 

@@ -439,28 +439,31 @@ def _import_memory(
     now_ts = time.time()
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    conn.execute(
-        """INSERT OR IGNORE INTO memories
+    try:
+        inserted = conn.execute(
+            """INSERT OR IGNORE INTO memories
            (content_hash, content, tags, memory_type, metadata,
             strength, created_at, created_at_iso, updated_at, updated_at_iso,
             valid_until, last_accessed_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            content_hash,
-            content,
-            tags,
-            record.get("memory_type", "general"),
-            json.dumps(metadata, ensure_ascii=False),
-            record.get("strength", 1.0),
-            record.get("created_at", now_ts),
-            record.get("created_at_iso", now_iso),
-            now_ts,
-            now_iso,
-            record.get("valid_until"),
-            record.get("last_accessed_at"),
-        ),
-    )
-    return conn.total_changes > 0
+            (
+                content_hash,
+                content,
+                tags,
+                record.get("memory_type", "general"),
+                json.dumps(metadata, ensure_ascii=False),
+                record.get("strength", 1.0),
+                record.get("created_at", now_ts),
+                record.get("created_at_iso", now_iso),
+                now_ts,
+                now_iso,
+                record.get("valid_until"),
+                record.get("last_accessed_at"),
+            ),
+        )
+    except sqlite3.IntegrityError:   # of a session that memory_forget was told to forget
+        return False
+    return inserted.rowcount > 0
 
 
 def _scrub_json_value(value):
