@@ -6,14 +6,16 @@ All notable changes to B12 are documented in this file.
 
 ### Changed
 - A session starts with up to five memories of its own project: what was stored on purpose, the newest first, each with its date. Before, it saw the same three "important" ones at every start, often old or of another project that only mentioned the name, and two for all projects. Blind readers preferred the new list at 20 real starts by 17 votes to 2. Codex and OpenCode show the same list.
-- OpenCode stores whole sentences, picked the same way as in the other tools. Before, it stored the match alone, cut at 200 or 300 characters, so it often kept half a sentence. It no longer stores sentences from files and command output, which the agent never said.
+- OpenCode stores whole sentences, picked the same way as in the other tools, and none from files and command output, which the agent never said. A session of any length keeps what was decided last.
 
 ### Fixed
 - The start text no longer shows a memory twice.
 - A `\n` in a path or a memory stays text in the start text, and a line that looks like one of its markers takes nothing with it.
 - Projects with a dot, a space or an apostrophe in their name get their memories at the start, and so does Codex in a subfolder of a project.
 - The limit of the start text counts letters again when the program that starts the session has no UTF-8 locale, as apps opened from the Dock. A long Turkish or Chinese handoff was cut early there, and other parts were lost.
-- Long OpenCode sessions: what is decided late is stored too. Once twenty statements were found, later ones of the same weight never were. And a turn reads only the new replies, not the whole session again.
+- The OpenCode plugin did not load, in any version so far: no memory came up in a session and nothing of it was stored, and nothing said so. Now it works, in the terminal and with `opencode run`. **Run `./install.sh --opencode` once and start OpenCode again.** The MCP tools worked before too.
+- The OpenCode plugin needs neither Bun nor a native module on your machine, writes to `memory-logs/memory-errors.log` when it cannot open the memory store, and leaves the thinking settings of Claude models alone.
+- The health check no longer calls an OpenCode plugin fine whose `package.json` names a file that is not there.
 
 ## [v11.87.0] — 2026-12-27
 
