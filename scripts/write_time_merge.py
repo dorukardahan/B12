@@ -957,7 +957,7 @@ def merge_or_insert(
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")   # from here on memory_forget waits
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'b12_forgotten_sessions'").fetchone() and conn.execute(
-                f"SELECT 1 FROM (SELECT ? AS metadata) WHERE {IS_FORGOTTEN}", (metadata_str,)).fetchone():
+                f"SELECT 1 FROM (SELECT ? AS metadata, ? AS tags) WHERE {IS_FORGOTTEN}", (metadata_str, tags_str)).fetchone():
             return MergeResult(action="noop_duplicate", memory_id=int(best_id), reason="forgotten")
 
         cols = _get_table_columns(conn, "memories")

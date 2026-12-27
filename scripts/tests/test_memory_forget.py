@@ -38,16 +38,19 @@ SESSION = "session-of-the-blue-pot"
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """The tools of the server on a store of their own: call(tool, ...), rows(sql, ...), add(text, ...) -> hash."""
-    path, notes = tmp_path / "store.db", tmp_path / "data" / "memory-summaries"
+    path, notes, forgotten = tmp_path / "store.db", tmp_path / "data" / "memory-summaries", tmp_path / "forgotten-sessions"
     notes.mkdir(parents=True)
     monkeypatch.setenv("B12_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("B12_DISABLE_FRAGMENT_FILTER", "1")   # short sentences do for these tests
     monkeypatch.setattr(server, "DB_PATH", str(path))
     monkeypatch.setattr(server, "daemon_request", lambda *a, **k: None)
 
-    def call(tool, *args, **kwargs):
-        tool = getattr(server, tool)
-        return asyncio.run(getattr(tool, "fn", tool)(*args, **kwargs))
+    def call(name, *args, **kwargs):
+        tool = getattr(server, name)
+        answer = asyncio.run(getattr(tool, "fn", tool)(*args, **kwargs))
+        if name == "memory_forget" and forgotten.exists():   # the list for the store, and its copy for the hooks
+            assert [r[0] for r in rows("SELECT id FROM b12_forgotten_sessions ORDER BY rowid")] == forgotten.read_text().split()
+        return answer
 
     @contextmanager
     def opened():
@@ -65,7 +68,7 @@ def store(tmp_path, monkeypatch):
         return rows("SELECT content_hash FROM memories WHERE content = ?", text)[0][0]
 
     asyncio.run(server._init_db())
-    yield SimpleNamespace(call=call, opened=opened, rows=rows, add=add, path=path, notes=notes, forgotten=tmp_path / "forgotten-sessions",
+    yield SimpleNamespace(call=call, opened=opened, rows=rows, add=add, path=path, notes=notes, forgotten=forgotten,
                           live=lambda: [r[0] for r in rows("SELECT content FROM memories WHERE deleted_at IS NULL AND memory_type != 'system' ORDER BY id")])
     asyncio.run(server._shutdown_db())
 
@@ -575,8 +578,22 @@ def test_what_was_deleted_of_a_forgotten_session_does_not_come_back(store):
             bring_back()
     assert _import(store, "merge", {"content": "The pot is old."}) == 2 and store.live() == [KEY]
     store.call("memory_forget", blue, mode="restore")   # one of its memories, while the session stays forgotten
-    assert sorted(store.live()) == ["The pot is blue.", KEY]
-    assert store.forgotten.read_text().split() == [SESSION] == [r[0] for r in store.rows("SELECT id FROM b12_forgotten_sessions")]
+    assert sorted(store.live()) == ["The pot is blue.", KEY] and store.forgotten.read_text().split() == [SESSION]
+    assert "Nothing private" in store.call("memory_forget", blue, mode="restore")
+    assert "Nothing private" in store.call("memory_forget", "f" * 64, mode="restore") and store.forgotten.read_text().split() == [SESSION]
+
+
+@pytest.mark.parametrize("listed", [SESSION, SESSION[:12]])
+def test_every_way_to_name_a_session_counts(listed, store):
+    """An archive of another machine has rows of older versions: their session stands in a tag, or as its first twelve characters."""
+    store.call("memory_forget", listed, mode="forget_session")
+    metadata, tags = lambda **m: {"metadata": m}, lambda *t: {"tags": ",".join(t)}
+    of_it = [metadata(session_id=SESSION), metadata(source_session=SESSION[:12]), metadata(session=SESSION), tags("proj:demo", f"session:{SESSION}"), tags(f" session:{SESSION} ")]
+    others = [metadata(session_id=SESSION[:12] + "-b") if listed == SESSION else {}, metadata(session_id="another-session", note=SESSION), tags(f"session:my-{SESSION}"),
+              tags(f"session:{SESSION}-2") if listed == SESSION else {}, tags(f"about:session:{SESSION}"), {"metadata": {}}, tags("")]
+    rows = [{"content": f"Row {n} {'of it' if row in of_it else 'of another one'}.", **row} for n, row in enumerate(of_it + others)]
+    assert _import(store, "merge", *rows) == 2 + len(others)
+    assert [text for text in store.live() if text != KEY] == [r["content"] for r in rows if "another" in r["content"]]
 
 
 @pytest.mark.parametrize("session, merged", [(SESSION, False), ("another-session", True)])

@@ -433,12 +433,12 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
     """)
     # A hook that waited for the model, or a plugin, can still bring a row when its session has been forgotten.
     db.execute("CREATE TABLE IF NOT EXISTS b12_forgotten_sessions (id TEXT PRIMARY KEY)")
-    of_forgotten = IS_FORGOTTEN.replace("(metadata", "(NEW.metadata")
+    of_forgotten = re.sub(r"(?<![.\w])(metadata|tags)\b", r"NEW.\1", IS_FORGOTTEN)
     session = "CASE WHEN json_valid({0}.metadata) THEN json_extract({0}.metadata, '$.session_id') END".format
     for name, event, when in (
         ("b12_forgotten_sessions_stay_out", "INSERT", of_forgotten),
         # Nor does a deleted row of it come back, or a row of another session become one of it.
-        ("b12_forgotten_sessions_stay_hidden", "UPDATE", f"NEW.deleted_at IS NULL AND {of_forgotten} AND "
+        ("b12_forgotten_sessions_stay_hidden", "UPDATE OF deleted_at, metadata", f"NEW.deleted_at IS NULL AND {of_forgotten} AND "
          f"(OLD.deleted_at IS NOT NULL OR {session('NEW')} IS NOT {session('OLD')})"),
     ):
         db.execute(f"""
@@ -2191,11 +2191,11 @@ async def memory_forget(
             found = db.execute(f"{rows} {IS_PRIVATE} AND (instr(content_hash, ?) = 1 OR {hidden_by} IN (?, ?))",
                                (target, f"session:{session}", f"session:{session[:12]}")).fetchall()
             others = [s for s in listed if s not in (session, session[:12])]
-            db.execute("DELETE FROM b12_forgotten_sessions")   # for the time of this, or its trigger would refuse a memory of a session that stays forgotten
             if len(others) < len(listed):
                 more = " The hooks note again what happens in the session."
             elif not found:
                 return f"Nothing private found: {target[:16]}"
+            db.execute("DELETE FROM b12_forgotten_sessions")   # until the end of this, or its trigger refuses a memory of a session that stays forgotten
         else:
             found = db.execute(f"{rows} content_hash = ?", (target,)).fetchall()
             if mode == "hard_delete":
