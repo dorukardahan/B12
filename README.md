@@ -611,6 +611,10 @@ Dependency update PRs are review-gated too: Dependabot can suggest updates, but 
 
 ## Changelog (recent)
 
+### v11.89.3 (2026-12-28)
+
+- Values of more than about 16,000 characters without a blank stayed readable in the OpenCode plugin. Apart from rare ones with thousands of commas or quotes they are hidden now. With OpenCode, run the installer again with `--opencode`. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ### v11.89.2 (2026-12-28)
 
 - Since v11.89.1 one kind of text could keep the scrubber busy for ever: the first line of a private key file together with a long row of digits. That is repaired, and a `0x` address after the name of a secret is covered again. Run the installer again soon, with the flags of the tools you use. See [CHANGELOG.md](CHANGELOG.md) for details.

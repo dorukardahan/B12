@@ -31,6 +31,13 @@ const CHAR = String.raw`(?:[^\s\x60'\",{]|[,{](?!${NEXT})|${QUOTE}(?!${CLOSED}))
 const KEY_CHAR =
   String.raw`(?:[^\s\x60'\"\\,;{]|[,;](?!\s|$|${NEXT}|[a-zıİ_][a-z0-9ıİ_]{1,30}[=:])|{(?!${NEXT})` +
   String.raw`|\\(?!\\{0,3}${QUOTE}${CLOSED})|${QUOTE}(?!${CLOSED}))`;
+// The rest of a value. One step takes some special signs and the whole row of ordinary ones behind them: Bun counts the steps of
+// a group, and gives a rule up without a word when there are more than about 16,000. Then a long value and the keys behind it would
+// stay readable in the plugin. Nothing may follow these parts in a rule, since a row could be read in many ways.
+const REST = String.raw`[^\s\x60'\",{]*(?:(?:[,{]+(?!${NEXT})|${QUOTE}+(?!${CLOSED}))[^\s\x60'\",{]*)*`;
+const KEY_REST =
+  String.raw`[^\s\x60'\"\\,;{]*(?:(?:[,;]+(?!\s|$|${NEXT}|[a-zıİ_][a-z0-9ıİ_]{1,30}[=:])|{+(?!${NEXT})` +
+  String.raw`|\\+(?!\\{0,3}${QUOTE}${CLOSED})|${QUOTE}+(?!${CLOSED}))[^\s\x60'\"\\,;{]*)*`;
 // Between the name and the value. Markdown and JSON put quotes, backticks or asterisks around the colon. ${NAME:-value} is a variable.
 const IS = String.raw`[\x60*'\"]{0,9}\s{0,40}(?:=|:(?![\-=?+][^\s{}\x60'\"]{0,80}\}))[\s\x60'\"]{0,40}(?:\*{1,3}[\s\x60'\"]{1,20}){0,4}(?![\s\x60'\"]|\*{1,3}[\s\x60'\"])`;
 // The same for the two older rules, without a YAML alias. A word that an asterisk closes too is in italics, and no alias.
@@ -99,7 +106,7 @@ const PASSWORD_ROW = String.raw`(?:\S{0,100}?(?:pass(?:word|wd|phrase)?|pwd|paro
 const KEY_ROW = String.raw`(?:\S{0,100}?(?:key|secret|token|anahtar)[\x60*'\"]{0,9}[=:]){3}`;
 const SHOWS = String.raw`(?:[0-9]|[!@#$%^&*+~?](?:[^\s\x60'\"]|${CHAR})|${BRACKET})`;
 const STEP = String.raw`(?:${PLAIN}{1,200}(?!${PLAIN})|(?!${PLAIN})${CHAR})`;
-const A_PASSWORD = String.raw`(?=(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,16}?${SHOWS}|(?!${PASSWORD_ROW})${STEP}{0,40}?${SHOWS})(${CHAR}{6,}|[^\s\x60'\"]{6,})`;
+const A_PASSWORD = String.raw`(?=(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${CHAR}){0,16}?${SHOWS}|(?!${PASSWORD_ROW})${STEP}{0,40}?${SHOWS})(${CHAR}{6}${REST}|[^\s\x60'\"]{6,})`;
 const KEY_SHOWS = String.raw`(?:[0-9]|[!@#$%^&*+~?][a-z0-9ıİ]|${BRACKET})`;
 const KEY_STEP = String.raw`(?:${PLAIN}{1,60}(?!${PLAIN})|(?!${PLAIN})${KEY_CHAR})`;
 const KEY_PROOF = String.raw`\*{0,3}(?!\*)(?:${KEY_STEP}{0,16}?${KEY_SHOWS}|(?!${KEY_ROW})${KEY_STEP}{0,40}?${KEY_SHOWS})`;
@@ -116,7 +123,7 @@ const LIKE_A_PASSWORD =
   String.raw`(?=${SENTENCE_CHAR}{0,60}?${LETTER})(?=${SENTENCE_CHAR}{0,60}?[0-9])` +
   String.raw`(?=${SENTENCE_CHAR}{0,60}?(?:[!@#$%^&+~]|[*?](?=[a-z0-9ıİ])|[a-zıİ][0-9]{1,20}[a-zıİ]{1,20}[0-9])|${LETTER}{2,30}[0-9]{3}` +
   String.raw`|(?:${LETTER}|[0-9]){8,60}${STOP}|(?:${LETTER}|[0-9]){6}(?:-(?:${LETTER}|[0-9]){6}){2}${STOP}|(?:${LETTER}|[0-9]){6,60}(?:[\x60\"]|'(?!${LETTER})|[.,;!?)*]{0,3}(?:[\r\n]|$)|[.,;]\s))` +
-  String.raw`(${SENTENCE_CHAR}{6,})`;
+  String.raw`(${SENTENCE_CHAR}{6}[^\s\x60'\",{.;:?)*]*(?:${SENTENCE_CHAR}[^\s\x60'\",{.;:?)*]*)*)`;
 // A word of a seed phrase, unless it is one that only a sentence has: none of these is in the word list of the wallets.
 const WORD =
   String.raw`(?!(?:the|and|are|for|with|not|has|had|but|from|your|our|which|was|were|been|its|his|her|their|them|these|those|than|after|could|should|would` +
@@ -257,7 +264,7 @@ const PATTERNS: SecretPattern[] = [
     label: "curl_user",
     re: new RegExp(
       String.raw`(\b[Cc]url\b(?:(?![Cc]url|(?:&&|[|;])\s)(?:[^\n\\]|\\\n?)){0,400}?\s(?:-[A-Za-z]{0,5}u|--user)[\s=]{0,3}\\{0,3}['\"]?(?![0-9]{1,6}:[0-9]{1,6}${STOP})[^\s:'\"\\]{0,80}:)` +
-        String.raw`(?!\$[A-Za-z_({]|<[^<>\n]{1,80}>|\[REDACTED:)(${KEY_CHAR}+)`,
+        String.raw`(?!\$[A-Za-z_({]|<[^<>\n]{1,80}>|\[REDACTED:)(${KEY_CHAR}${KEY_REST})`,
       "g",
     ),
   },
@@ -320,7 +327,7 @@ const PATTERNS: SecretPattern[] = [
     re: new RegExp(
       String.raw`((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|secret|${TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)(?!${QUOTE}{0,2}\s{0,3}(?:::|=>)|[\x60*'\"]{0,9}\s{0,40}:${ALIAS})${IS})` +
         String.raw`(?!\*{0,3}(?:${NO_KEY}))(?=${KEY_CHAR}{0,200}?[a-zıİ])(?=${KEY_PROOF})` +
-        String.raw`([a-z0-9ıİ_\-.~%+/=]{8,200}(?=${NEXT_NAME})|${KEY_CHAR}{8,})`,
+        String.raw`([a-z0-9ıİ_\-.~%+/=]{8,200}(?=${NEXT_NAME})|${KEY_CHAR}{8}${KEY_REST})`,
       "gi",
     ),
   },
@@ -331,7 +338,7 @@ const PATTERNS: SecretPattern[] = [
       String.raw`((?:(?:ap[iıİ]|access|pr[iıİ]vate|secret)[_\- ]?key|password|passwd|secret|${TOKEN})` +
         String.raw`(?![a-z0-9ıİ_\-]{0,30}[_\-](?:path|f[iıİ]le|d[iıİ]r|folder|url|endpo[iıİ]nt|name|env|ref|type|model|vers[iıİ]on|at|exp[iıİ]res|exp[iıİ]ry)[\x60*'\"]*\s*[=:])(?:[_\-][a-z0-9ıİ_\-]{1,30})?` +
         String.raw`[\x60*'\"]{0,9}\s{0,40}[=:](?!${ALIAS})${IS_LONG})(?!${NO_LONG_KEY})(?=[a-zıİ_\-+=/.]{0,200}[0-9])(?=[0-9_\-+=/.]{0,200}[a-zıİ])(?=[a-z0-9ıİ_\-+=/.]{12})` +
-        String.raw`([a-z0-9ıİ_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`,
+        String.raw`([a-z0-9ıİ_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12}${KEY_REST})`,
       "gi",
     ),
   },
@@ -347,7 +354,7 @@ const PATTERNS: SecretPattern[] = [
     re: new RegExp(
       String.raw`((?<![a-z0-9_ıİçğöşü])(?:(?:ap[iıİ][_\-]?key|secret|${A_TOKEN}|g[iıİ]zl[iıİ][_\- ]?anahtar)[\x60*'\"]*\s*[=:](?!${ALIAS}|${IS_LONG}(?:${NO_LONG_KEY}))` +
         String.raw`|(?:password|passwd|parola|[şs][iıİ]fre)[\x60*'\"]*\s*[=:](?!${IS_LONG}${LONG_CALL}))[\s\x60*'\"]*)(?=[a-z0-9ıİ_\-+=/.]{12})` +
-        String.raw`([a-z0-9ıİ_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12,})`,
+        String.raw`([a-z0-9ıİ_\-.~%+/=]{12,200}(?=${NEXT_NAME}|\){1,3}(?:[\s.,;:]|$))|${KEY_CHAR}{12}${KEY_REST})`,
       "gi",
     ),
   },
